@@ -32,6 +32,10 @@ sin depender de ninguna otra infraestructura.
 
 ## Capturas de pantalla
 
+![Un recorrido de 30 segundos: la vista Completo, las vistas previas en vivo, el visor expandido con SuperTuxKart corriendo en la GPU del host y el diálogo de nueva instancia](docs/screenshots/demo.gif)
+
+*El recorrido de arriba usa tres juegos libres de F-Droid: Mindustry, Shattered Pixel Dungeon y SuperTuxKart.*
+
 <img src="docs/screenshots/complete-view.png" width="270" alt="Pestaña Instancias, vista Completo"> <img src="docs/screenshots/viewers.png" width="270" alt="Pestaña Instancias, vista Visores"> <img src="docs/screenshots/new-instance.png" width="270" alt="Diálogo de nueva instancia">
 
 Más en [`docs/SCREENSHOTS.es.md`](docs/SCREENSHOTS.es.md): las tres vistas de Instancias, los

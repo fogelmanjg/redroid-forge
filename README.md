@@ -30,6 +30,10 @@ without depending on any other infrastructure.
 
 ## Screenshots
 
+![A 30-second tour: the Full view, the live previews, the expanded viewer with SuperTuxKart running on the host GPU, and the New instance dialog](docs/screenshots/demo.gif)
+
+*The tour above runs three open-source games from F-Droid: Mindustry, Shattered Pixel Dungeon and SuperTuxKart.*
+
 <img src="docs/screenshots/complete-view.png" width="270" alt="Instances tab, Completo view"> <img src="docs/screenshots/viewers.png" width="270" alt="Instances tab, Visores view"> <img src="docs/screenshots/new-instance.png" width="270" alt="New instance dialog">
 
 More in [`docs/SCREENSHOTS.md`](docs/SCREENSHOTS.md): the three Instances views, the instance
