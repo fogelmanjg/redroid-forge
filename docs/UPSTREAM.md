@@ -13,6 +13,14 @@ redroid-forge works around several bugs and gaps of redroid itself, applied on e
 | `wifi-interno` | No WiFi: apps that require it refuse to run | `device_redroid` + framework patches | Only after talking with the maintainer (large change) |
 | `hwenc` / `hwdec` (VA-API Codec2) | No hardware video encode or decode | [`redroid-c2`](https://github.com/remote-android/redroid-c2) (unmaintained since 2022) | Only after talking with the maintainer (large change) |
 
+## Beyond redroid
+
+Bugs found while working on the forge that belong to other projects. The forge ships no workaround for them, but they are worth fixing at the source.
+
+| Problem | Project | Fix | Status |
+|---|---|---|---|
+| On AMD GFX6-8 (Polaris and older), RADV computes the wrong pitch for mip levels above 0 of every ASTC block size except 4x4. On Android, RADV always emulates ASTC, so those textures show garbage, which varies from run to run (seen in Asphalt 9 on an RX 470). GFX9 and later are fine | Mesa (RADV, `src/amd/common/ac_surface.c`) | Also convert the pitch from blocks to pixels for non-4x4 ASTC. Validated on 11/10/2026 with standalone Vulkan reproducers and with Asphalt, on Mesa 25.0.7 cross-built for Android 15 | Pending: check whether current Mesa main still has it, then open an issue or MR on Mesa's GitLab |
+
 ## How a fix is offered
 
 - One PR per problem, against the repository and branch the images are built from.
