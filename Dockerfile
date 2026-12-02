@@ -19,7 +19,14 @@
 FROM node:22-alpine AS ffmpeg-lgpl
 RUN apk add --no-cache build-base pkgconf libva-dev nasm curl tar xz
 ARG FFMPEG_VERSION=8.0.1
-RUN curl -sL https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz | tar xJ && \
+# 1.0.1: pinned SHA-256 of the release tarball, checked before extracting (it used to be piped
+# straight into tar). Taken from a tarball whose GPG signature verified against FFmpeg's release
+# signing key (fingerprint FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8) on 02/12/2026.
+# Bumping FFMPEG_VERSION means bumping this too, by hand, after the same check.
+ARG FFMPEG_SHA256=05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41
+RUN curl -sSfLo /tmp/ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz && \
+    echo "${FFMPEG_SHA256}  /tmp/ffmpeg.tar.xz" | sha256sum -c - && \
+    tar xJf /tmp/ffmpeg.tar.xz && rm /tmp/ffmpeg.tar.xz && \
     cd ffmpeg-${FFMPEG_VERSION} && \
     ./configure --prefix=/opt/ffmpeg-lgpl \
       --disable-gpl --disable-nonfree --disable-version3 \
