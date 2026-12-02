@@ -4,6 +4,13 @@ const express = require('express');
 const path = require('path');
 // First, so the persistent log (lib/logFile.js) also gets what the requires below print.
 require('./lib/logFile').install();
+// 1.0.1: backend/data holds secrets (session key, password hashes, OIDC client secrets) and is a
+// bind mount on the host -- make it owner-only before anything reads or writes it. Installs that
+// predate this had it world-readable; see lib/jsonFileStore.js and docs/SECURITY-MODEL.md.
+{
+  const changed = require('./lib/jsonFileStore').tightenDataDir(path.join(__dirname, '..', 'data'));
+  if (changed.length) console.log(`[data] restricted permissions of ${changed.length} path(s) in backend/data to owner-only`);
+}
 const auth = require('./lib/auth');
 
 // Every host in the fleet has a global-scope IPv6 address from Tailscale (the ULA
