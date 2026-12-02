@@ -28,6 +28,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-02
+
+Open scrcpy sessions now survive updates of the app, the host-side secrets are no longer readable by
+other local users, and a security model explains exactly what redroid-forge can do on your host.
+No manual step is needed to upgrade from `1.0.0`; see the first bullet for the one-time effect of
+the upgrade itself.
+
 ### Changed
 - The shared VA-API video daemon now runs in its own long-lived container, `redroid-forge-vaapi`,
   instead of as a child process of the app (#44). Updating, rebuilding or recreating the app no
@@ -39,6 +46,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   `REDROID_FORGE_SELF_CONTAINER`, set by the new `docker-compose.yml`; without it the app keeps
   the old in-process daemon. The first update to this version still drops open sessions once,
   because the old in-process daemon goes away with the old container.
+
+### Fixed
+- The VA-API daemon no longer fills the log: the two lines it writes for every encoded frame
+  (about 13,000 an hour with hardware encode in use, ~99% of `forge.log`) are dropped instead of
+  logged as warnings; its other output is still logged (#56).
 
 ### Security
 - `backend/data/` is now owner-only: the directory `0700` and every JSON file in it `0600`. Before,
