@@ -35,6 +35,8 @@ sin depender de ninguna otra infraestructura.
 
 *El recorrido de arriba usa tres juegos libres de F-Droid: Mindustry, Shattered Pixel Dungeon y SuperTuxKart.*
 
+▶ **Video (1:21):** [las mismas instancias en un monitor, una notebook, una tablet y un teléfono a la vez](https://youtu.be/KOlhYerwk9w).
+
 <img src="docs/screenshots/complete-view.png" width="270" alt="Pestaña Instancias, vista Completo"> <img src="docs/screenshots/viewers.png" width="270" alt="Pestaña Instancias, vista Visores"> <img src="docs/screenshots/new-instance.png" width="270" alt="Diálogo de nueva instancia">
 
 Más en [`docs/SCREENSHOTS.es.md`](docs/SCREENSHOTS.es.md): las tres vistas de Instancias, los
