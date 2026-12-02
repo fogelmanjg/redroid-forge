@@ -170,6 +170,21 @@ Mientras está prendido:
 Para comprobar tu instalación, abrí la interfaz a través del proxy en una ventana privada: con el
 login activado, tiene que aparecer la pantalla de login.
 
+### Embeber la interfaz en otro sitio
+
+Solo la propia app puede mostrar la interfaz dentro de un marco, así otro sitio no puede esconderla
+en un marco invisible y engañar a un usuario logueado para que haga clic en sus botones
+(clickjacking). Para embeberla en tu propio dashboard, poné el origen de ese dashboard en `.env`:
+
+```
+REDROID_FORGE_FRAME_ANCESTORS=https://dashboard.example.org
+```
+
+Varios orígenes van separados por comas o espacios, `https://*.example.org` cubre los subdominios,
+`self` permite solo a la propia app y `*` permite cualquier sitio. Las instalaciones que existían
+antes de 1.1.0 siguen permitiendo cualquier sitio hasta que se configure, para no romper un embebido
+que ya exista; mientras tanto el Doctor avisa.
+
 ## Dónde guarda los secretos
 
 Todo está en `backend/data/` dentro de tu copia del repo:

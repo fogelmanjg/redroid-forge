@@ -98,6 +98,10 @@ services:
       # installs from before 1.1.0, switchable in Identities -> API tokens). 1 or 0 here always
       # wins. Local tools should use API tokens instead.
       - REDROID_FORGE_TRUST_LOOPBACK=${REDROID_FORGE_TRUST_LOOPBACK:-}
+      # Which sites may show the UI inside a frame (#59, docs/SECURITY-MODEL.md): "self", origins
+      # such as https://dashboard.example.org (comma or space separated), or "*" for any. Empty =
+      # only the app itself on new installs; installs from before 1.1.0 allow any site until set.
+      - REDROID_FORGE_FRAME_ANCESTORS=${REDROID_FORGE_FRAME_ANCESTORS:-}
       - REDROID_FORGE_LOCAL_ADMIN_USER=${REDROID_FORGE_LOCAL_ADMIN_USER:-}
       - REDROID_FORGE_LOCAL_ADMIN_PASSWORD=${REDROID_FORGE_LOCAL_ADMIN_PASSWORD:-}
       # Generic, MULTI-PROVIDER OIDC (NOT Keycloak-specific -- backend/src/lib/oidc.js) -- only

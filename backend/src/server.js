@@ -19,6 +19,8 @@ require('./lib/logFile').install();
 // #58: decide once whether this install keeps the legacy loopback trust (existing install: yes,
 // with a Doctor warning; new install: no). Before auth.js is loaded, which reads it.
 require('./lib/loopbackTrust').initDefault();
+// #59: same transition for the framing policy (existing install: any site, with a Doctor warning).
+require('./lib/frameAncestors').initDefault();
 const auth = require('./lib/auth');
 
 // Every host in the fleet has a global-scope IPv6 address from Tailscale (the ULA
@@ -34,6 +36,8 @@ const auth = require('./lib/auth');
 net.setDefaultAutoSelectFamilyAttemptTimeout(1500);
 
 const app = express();
+// #59: who may show this UI inside a frame (clickjacking) -- on every response, pages included.
+app.use(require('./lib/frameAncestors').middleware());
 app.use(express.json());
 
 // Recolors the tab icon per deployment (15/11/2026, "para que por el icono sepa cual ambiente

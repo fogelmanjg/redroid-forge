@@ -81,6 +81,8 @@ const DEFAULTS = {
   adbHost: null,
   // #58: legacy "loopback is admin" trust -- null until decided at startup (loopbackTrust.js).
   trustLoopback: null,
+  // #59: legacy "any site may frame the UI" -- null until decided at startup (frameAncestors.js).
+  frameAnyOrigin: null,
 };
 
 function get(file = settingsFile()) {

@@ -797,6 +797,28 @@ function checkLoopbackTrust({ authMode = require('./auth').AUTH_MODE, trust = re
   };
 }
 
+// #59: which sites may embed the UI in a frame.
+function checkFrameAncestors({ fa = require('./frameAncestors') } = {}) {
+  const p = fa.policy();
+  const bad = p.invalid.length
+    ? ` Ignored in REDROID_FORGE_FRAME_ANCESTORS (not an origin like https://dashboard.example.org): ${p.invalid.join(', ')}.`
+    : '';
+  if (p.mode === 'self') {
+    return { status: bad ? 'warn' : 'ok', detail: `Only this app itself may show the UI in a frame.${bad}` };
+  }
+  if (p.mode === 'list') {
+    return { status: bad ? 'warn' : 'ok', detail: `This app and ${p.origins.join(', ')} may show the UI in a frame.${bad}` };
+  }
+  return {
+    status: 'warn',
+    detail: (p.source === 'env' ? 'REDROID_FORGE_FRAME_ANCESTORS=* lets' : 'On (legacy): this install was set up before 1.1.0, so')
+      + ' any website can show this UI inside an invisible frame and trick a logged-in user into clicking'
+      + ' buttons in it (clickjacking).',
+    fix: 'Set REDROID_FORGE_FRAME_ANCESTORS in .env and restart: "self" if nothing embeds the UI, or the origin of the '
+      + 'dashboard that does (e.g. REDROID_FORGE_FRAME_ANCESTORS=https://dashboard.example.org).',
+  };
+}
+
 async function runAll() {
   const [
     dockerSocket, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
@@ -833,6 +855,7 @@ async function runAll() {
     { id: 'adb-port-range', label: 'ADB port range availability', ...adbPortRange },
     { id: 'locked-instances', label: 'Locked instances', ...checkLockedInstances() },
     { id: 'loopback-trust', label: 'Local requests without login (legacy)', ...checkLoopbackTrust() },
+    { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },
     ...imagePresence,
     ...grallocFix,
     ...checkAndroidIdRegistration(),
@@ -869,4 +892,4 @@ async function runForUser(instances, { all = runAll } = {}) {
 }
 
 module.exports = {
-  checkLoopbackTrust, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };
+  checkLoopbackTrust, checkFrameAncestors, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };

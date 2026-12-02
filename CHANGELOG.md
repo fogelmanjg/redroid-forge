@@ -41,6 +41,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   installs from before this version, with a Doctor warning until it is turned off from Identities
   → API tokens or with `REDROID_FORGE_TRUST_LOOPBACK=0`. It goes away in 2.0.0. Nothing changes
   for an existing install until its admin turns it off.
+- Only the app itself may show the UI inside a frame (#59, clickjacking). To embed it in a
+  dashboard, set `REDROID_FORGE_FRAME_ANCESTORS` to that dashboard's origin. Installs from before
+  this version keep allowing any site until it is set, with a Doctor warning.
 
 ### Security
 - Instance backups are owner-only (`0600`) wherever the backup directory is, also when it is

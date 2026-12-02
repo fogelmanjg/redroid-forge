@@ -166,6 +166,21 @@ While it is on:
 To check your setup, open the UI through your proxy in a private window: with login on, you must get
 the login screen.
 
+### Embedding the UI in another site
+
+Only the app itself may show the UI inside a frame, so another website cannot hide it in an
+invisible frame and trick a logged-in user into clicking its buttons (clickjacking). To embed it in
+your own dashboard, list that dashboard's origin in `.env`:
+
+```
+REDROID_FORGE_FRAME_ANCESTORS=https://dashboard.example.org
+```
+
+Several origins go separated by commas or spaces, `https://*.example.org` covers subdomains, `self`
+allows only the app itself, and `*` allows any site. Installs that existed before 1.1.0 keep
+allowing any site until this is set, so that an existing embed does not break; the Doctor warns
+meanwhile.
+
 ## Where it keeps secrets
 
 Everything is under `backend/data/` in your checkout:
