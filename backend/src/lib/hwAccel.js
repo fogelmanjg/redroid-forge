@@ -23,6 +23,23 @@ const DAEMON_START_TIMEOUT_MS = 5000;
 function log(msg) { console.log(`[hwAccel] ${msg}`); }
 function warn(msg) { console.warn(`[hwAccel] ${msg}`); }
 
+// #56: the daemon writes two lines to stderr for EVERY encoded frame ("Request: WxH, stride_y=..."
+// and "Encoded N bytes" -- redroid-hwenc's daemon.c). Forwarded as warnings they were ~99% of
+// forge.log (about 13,000 lines an hour with hardware encode in use) and buried the real ones.
+// They are routine, so they are dropped; everything else the daemon says is still logged.
+const ROUTINE_DAEMON_LINE_RE = /^(Request: \d+x\d+, stride_y=|Encoded \d+ bytes$)/;
+function isRoutineDaemonLine(line) {
+  return ROUTINE_DAEMON_LINE_RE.test(line);
+}
+// Splits a chunk of daemon output into lines and logs the non-routine ones.
+function logDaemonOutput(chunk, isErr) {
+  for (const raw of String(chunk).split('\n')) {
+    const line = raw.trim();
+    if (!line || isRoutineDaemonLine(line)) continue;
+    if (isErr) warn(line); else log(line);
+  }
+}
+
 let daemonProcess = null;
 
 // Daemon supervision: if it dies (for example, an amdgpu GPU reset aborts it with SIGABRT -- "The CS has
@@ -269,7 +286,7 @@ function myFingerprint(env = myDaemonEnv()) {
 function followSidecarLogs(sinceSec) {
   if (sidecarLogStream) { try { sidecarLogStream.destroy(); } catch { /* already closed */ } }
   sidecarLogStream = null;
-  sidecar().followLogs(SIDECAR_NAME, (line, isErr) => (isErr ? warn(line) : log(line)), sinceSec)
+  sidecar().followLogs(SIDECAR_NAME, (line, isErr) => logDaemonOutput(line, isErr), sinceSec)
     .then((s) => {
       sidecarLogStream = s;
       // The stream ends when the container stops or is replaced; a Docker restart after a crash
@@ -374,8 +391,8 @@ async function ensureDaemonRunning() {
     env: { ...process.env, REDROID_FORGE_VAAPI_SOCKET: SOCKET_PATH, REDROID_FORGE_ENCODE_BACKEND: effectiveEncodeBackend() },
   });
   daemonStartedAt = Date.now();
-  daemonProcess.stdout.on('data', (d) => log(d.toString().trim()));
-  daemonProcess.stderr.on('data', (d) => warn(d.toString().trim()));
+  daemonProcess.stdout.on('data', (d) => logDaemonOutput(d, false));
+  daemonProcess.stderr.on('data', (d) => logDaemonOutput(d, true));
   daemonProcess.on('exit', (code, signal) => {
     warn(`the VA-API daemon ended (code=${code}, signal=${signal})`);
     daemonProcess = null;
@@ -464,5 +481,5 @@ module.exports = {
   detectGpuVendor, encodeSupported, ensureDaemonRunning, stopDaemon, restartDaemonWithCurrentSettings,
   nextRestartDelay, daemonBind, queryHwdecCaps, parseHwdecCaps,
   HWDEC_COMPONENTS, VAAPI_ROOT, SOCKET_PATH, INSTANCE_VAAPI_DIR, socketAnswers, daemonStatus,
-  isAmdPolarisFamily, encodeBackendRisk, effectiveEncodeBackend,
+  isAmdPolarisFamily, encodeBackendRisk, effectiveEncodeBackend, isRoutineDaemonLine,
 };
