@@ -69,6 +69,10 @@ Mientras corre, redroid-forge puede:
   que no creó; si el host ya corre su propio `fwknopd` (por ejemplo para SSH), lo detecta y no lo
   toca;
 - **crear contenedores, imágenes y volúmenes de Docker** para las instancias, con sus nombres;
+- **crear un contenedor más, `redroid-forge-vaapi`**, con su propia imagen: corre solo el daemon
+  de video por hardware compartido, privilegiado (acceso a la GPU) y sin red. Está separado para
+  que las sesiones de video abiertas sobrevivan a las actualizaciones de la app, y por eso mismo
+  sigue corriendo después de `docker compose down` (ver "Desinstalarlo por completo");
 - **cambiar permisos** (`chmod`) de los archivos que genera para las instancias (meminfo,
   información de CPU, sockets de sus propios daemons de video).
 
@@ -124,6 +128,26 @@ cualquier descarga.
   quien le darías root en esa máquina.**
 - Las identidades OIDC nuevas empiezan **sin rol** hasta que un admin les asigna uno.
 
+### Las conexiones desde el propio host son admin, aunque el login esté activado
+
+Una conexión que llega a la app **desde `127.0.0.1` (o `::1`) sin el header `X-Forwarded-For`** se
+trata como admin, sin login, sea cual sea el modo de autenticación. Es a propósito: permite que las
+herramientas locales del host (scripts, `curl`) usen la API sin credenciales, y lo que ya puede
+conectarse desde el propio host podría igual leer `backend/data` o usar Docker.
+
+Lo que eso significa para vos:
+
+- **Cualquier usuario y cualquier proceso del host es admin de redroid-forge** (y por lo tanto,
+  a través del socket de Docker, root). Correlo en una máquina cuyos usuarios locales sean de
+  confianza.
+- **Si ponés un proxy inverso adelante en el mismo host, tiene que mandar `X-Forwarded-For`.** Caddy
+  y Traefik lo agregan solos. **nginx no**, con un `proxy_pass` simple: agregá
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, o cualquiera que entre por nginx
+  es admin sin loguearse. Lo mismo vale para cualquier otro proxy o túnel que se conecte a la app
+  por loopback.
+- Para comprobar tu instalación, abrí la interfaz a través del proxy en una ventana privada: con el
+  login activado, tiene que aparecer la pantalla de login.
+
 ## Dónde guarda los secretos
 
 Todo está en `backend/data/` dentro de tu copia del repo:
@@ -145,8 +169,10 @@ son de `root` (el usuario del contenedor), así que para mirarlos desde el host 
    con `docker volume rm`.)
 2. `docker compose down` en la carpeta del repo, y después borrá la carpeta (eso elimina
    `backend/data`, backups incluidos: copialos antes si los querés).
-3. Opcional: `docker image rm` de las imágenes de redroid y de la imagen `redroid-forge`.
-4. Las reglas de iptables que agregó desaparecen al reiniciar (no se guardan); los módulos del
+3. `docker rm -f redroid-forge-vaapi` (el contenedor del daemon de video, que sobrevive a la app a
+   propósito).
+4. Opcional: `docker image rm` de las imágenes de redroid y de la imagen `redroid-forge`.
+5. Las reglas de iptables que agregó desaparecen al reiniciar (no se guardan); los módulos del
    kernel que cargó también se descargan al reiniciar.
 
 No queda nada más en el host.

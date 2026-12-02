@@ -28,6 +28,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Changed
+- The shared VA-API video daemon now runs in its own long-lived container, `redroid-forge-vaapi`,
+  instead of as a child process of the app (#44). Updating, rebuilding or recreating the app no
+  longer drops open scrcpy sessions: the app reuses the daemon container as long as the daemon
+  itself (binary, FFmpeg libraries, encode settings) did not change, and recreates it only when it
+  did. Two forges sharing the default socket path on one host also stop depending on whichever
+  of them started the daemon. Docker's restart policy replaces
+  the in-process crash supervision; the daemon's output still goes to the app's log. Needs
+  `REDROID_FORGE_SELF_CONTAINER`, set by the new `docker-compose.yml`; without it the app keeps
+  the old in-process daemon. The first update to this version still drops open sessions once,
+  because the old in-process daemon goes away with the old container.
+
 ### Security
 - `backend/data/` is now owner-only: the directory `0700` and every JSON file in it `0600`. Before,
   `session-secret.json`, `users.json` and `settings.json` (OIDC client secrets) were readable by any
@@ -47,6 +59,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   by design rather than a vulnerability.
 - `docker-compose.yml`: each root-equivalent permission is commented; fixed a stale comment that
   still said there was no authentication.
+- The security model and both READMEs now spell out that requests from the host itself (loopback,
+  no `X-Forwarded-For`) are admin without login, by design for local tools, and that a reverse
+  proxy on the same host must therefore send `X-Forwarded-For` (Caddy and Traefik do; nginx needs
+  it configured), or everyone coming through it is admin.
+- `docs/ROADMAP.md` and a few code comments no longer point to files that only exist on the
+  author's machine; Phase 11 now carries its own design decisions, and the last Spanish phrases in
+  the roadmap are translated.
 
 ## [1.0.0] - 2026-12-02
 

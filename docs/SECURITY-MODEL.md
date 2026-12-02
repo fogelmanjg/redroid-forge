@@ -69,6 +69,10 @@ While running, redroid-forge may:
   create; a host that already runs its own `fwknopd` (for SSH, for example) is detected and left
   alone;
 - **create Docker containers, images and volumes** for the instances, named after them;
+- **create one more container, `redroid-forge-vaapi`**, from its own image: it runs only the
+  shared hardware video daemon, privileged (GPU access) and with no network. It is separate so that
+  open video sessions survive updates of the app, which is also why it keeps running after
+  `docker compose down` (see "Removing it completely");
 - **change permissions** (`chmod`) of the files it generates for instances (meminfo, CPU info,
   sockets of its own video daemons).
 
@@ -123,6 +127,25 @@ is no identifier of your installation in them. GitHub sees your IP address, as w
   would give root on that machine.**
 - New OIDC identities start with **no role** until an admin grants one.
 
+### Requests from the host itself are admin, even with login on
+
+A request that reaches the app **from `127.0.0.1` (or `::1`) without an `X-Forwarded-For` header**
+is treated as an admin with no login, whatever the auth mode. This is deliberate: it lets local
+tools on the host (scripts, `curl`) use the API without credentials, and anything that can already
+connect from the host itself could read `backend/data` or use Docker anyway.
+
+What that means for you:
+
+- **Every user and process on the host is an admin of redroid-forge** (and so, through the Docker
+  socket, root). Run it on a machine whose local users you trust.
+- **If you put a reverse proxy in front on the same host, it must send `X-Forwarded-For`.** Caddy
+  and Traefik add it on their own. **nginx does not** with a bare `proxy_pass`: add
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, or every visitor coming through
+  nginx is an admin without logging in. The same check applies to any other proxy or tunnel that
+  connects to the app over loopback.
+- To check your setup, open the UI through your proxy in a private window: with login on, you must
+  get the login screen.
+
 ## Where it keeps secrets
 
 Everything is under `backend/data/` in your checkout:
@@ -143,8 +166,10 @@ container's user), so to look at them from the host you need `sudo`.
    you remove the `redroid-*` containers by hand instead, also `docker volume rm` their volumes.)
 2. `docker compose down` in the checkout, then delete the checkout (that removes `backend/data`,
    backups included: copy them first if you want them).
-3. Optionally `docker image rm` the redroid images and the `redroid-forge` image.
-4. iptables rules it added go away with a reboot (they are not persisted); kernel modules it
+3. `docker rm -f redroid-forge-vaapi` (the video daemon's container, which outlives the app on
+   purpose).
+4. Optionally `docker image rm` the redroid images and the `redroid-forge` image.
+5. iptables rules it added go away with a reboot (they are not persisted); kernel modules it
    loaded are unloaded at reboot too.
 
 Nothing else stays on the host.
