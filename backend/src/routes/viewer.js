@@ -1,7 +1,7 @@
 'use strict';
 
-// GET /api/instances/:id/viewer (WebSocket upgrade) -- Hito 2 of the web viewer work (see
-// /home/jgustavo/.claude/plans/recursive-dreaming-honey.md): streams one instance's screen to a
+// GET /api/instances/:id/viewer (WebSocket upgrade) -- milestone 2 of the web viewer work (see
+// docs/ROADMAP.md, Phase 11): streams one instance's screen to a
 // browser "live preview" (frontend/viewer.js). An 'upgrade' event never goes through Express
 // middleware at all, so this replicates auth.attachUser/requireAuth by hand (auth.resolveUser,
 // factored out of attachUser for exactly this) instead of being able to reuse the

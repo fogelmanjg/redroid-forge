@@ -1,5 +1,5 @@
-// "expanded viewer" viewer -- Hitos 3+4 of the web viewer plan (/home/jgustavo/.claude/plans/
-// recursive-dreaming-honey.md), merged into one deliverable since input only makes sense once a
+// "expanded viewer" viewer -- milestones 3+4 of the web viewer (docs/ROADMAP.md, Phase 11),
+// merged into one deliverable since input only makes sense once a
 // live video session exists to point it at. Real scrcpy video (H.264, WebCodecs VideoDecoder) +
 // audio (Opus, WebCodecs AudioDecoder) + pointer/keyboard input, full-screen -- the streaming-
 // quality experience the live preview (viewer.js, screencap-based) explicitly does not try to be.

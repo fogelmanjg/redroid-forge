@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Hito 1 validation (see /home/jgustavo/.claude/plans/recursive-dreaming-honey.md): drives our
+// Web viewer, milestone 1 validation (see docs/ROADMAP.md, Phase 11): drives our
 // own scrcpy-server protocol client against ONE real running instance, with no WS/frontend
 // involved yet. Confirms (a) the client actually talks to a real scrcpy-server.jar end to end,
 // and (b) the negotiated video resolution actually matches what was requested via `max_size`

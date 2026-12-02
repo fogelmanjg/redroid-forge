@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Paso A validation (see /home/jgustavo/.claude/plans/recursive-dreaming-honey.md): a raw WS
+// Expanded viewer, step A validation (see docs/ROADMAP.md, Phase 11): a raw WS
 // client -- no `ws` npm dependency, same reasoning as backend/src/lib/wsServer.js -- against the
 // real, running desa server's new /api/instances/:id/viewer/full route. Confirms the whole
 // backend path end to end (route -> viewerSession.js -> real scrcpy-server) BEFORE any frontend

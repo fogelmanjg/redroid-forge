@@ -788,9 +788,9 @@ describe as unsolved.
   ownership" capability) — there is no way to leave an instance ownerless or lock everyone out of it by
   mistake.
 - **`createdId`** is a deliberately DIFFERENT question from `ownerId`: who the instance's resource usage
-  counts against, for the quota below — "`createId` dice a quien le cuenta la cuota, `ownerId` quien lo
-  puede usar" (the user's own framing). Set once at creation (the creator), mutable only through
-  attribution (`PUT /api/instances/:id/created-by`): an operator can only "atribuírselo" to THEMSELVES, and
+  counts against, for the quota below — "`createId` says whose quota it counts against, `ownerId` who
+  can use it" (the user's own framing). Set once at creation (the creator), mutable only through
+  attribution (`PUT /api/instances/:id/created-by`): an operator can only attribute it to THEMSELVES, and
   only on an instance they already have access to (same ownership-scoped capability) — they can never
   attribute it to a third party, which would let them dump their own usage onto someone else's quota
   without that person's own action. Admin has no such restriction (admin already bypasses quotas
@@ -849,7 +849,7 @@ both live only in `backend/data/settings.json`, already gitignored.
 **Difficulty: Medium-High** — two real integrations against two different codebases (Angular/NestJS in one
 case, Plenum's federated module in the other), coordinated with no real downtime over instances in use.
 
-**Context:** see [[project_redroid_forge_origen_arquitectura]] in memory — `redroid-forge` exists
+**Context:** `redroid-forge` exists
 specifically so it never has to be embedded as a library inside Plenum or `jg-dashboard` to be useful
 there; it stays its own process/container always. "Federated" only changes which identity provider it
 trusts and whose roles it reuses — it is a mode switch (env var), on top of Phase 7's auth, not a
@@ -927,7 +927,7 @@ it is just never the end user's own job to knock.
   never "how long the connection lasts" -- reconnecting after a disconnect needs a new knock, nothing
   about a live session times out.
 - Knock window default: **1 minute** to successfully connect. Configurable per request, **no cap enforced
-  by the app** (explicit user decision -- "a riesgo del administrador") -- requesting more than the
+  by the app** (explicit user decision -- "at the administrator's own risk") -- requesting more than the
   default shows a warning message (never a block) that a longer window leaves the port answering for
   longer before anything connects, independent of how long a session that does connect then lasts.
 - Target IP: originally pre-filled from the HTTP request's own source IP (`req.ip`), always editable by
@@ -1080,7 +1080,7 @@ from `INPUT`/host-IP to `DOCKER-USER`/container-IP.**
 - **Found live while re-verifying, not touched:** this host's `DOCKER-USER` chain already carries its own
   pre-existing content -- a blanket `-m state --state RELATED,ESTABLISHED -j ACCEPT` and a LAN-only
   `! -s 192.168.1.0/24 -i br0 -j DROP` -- unrelated to this project (part of this host's own existing
-  FORWARD/DOCKER hardening, [[project_pendientes_server]]). This project's own rules are appended after
+  FORWARD/DOCKER hardening). This project's own rules are appended after
   them with `-A`/`-I 1` for the temporary one, same non-destructive, append-only discipline this feature
   already followed for `INPUT`; neither pre-existing rule was read as instruction to change anything here.
 - The stale `INPUT` rules the original (broken) design had installed for `cifi-2gb-test` were manually
@@ -1140,8 +1140,29 @@ the code of `1.0.0-rc.6`.
 
 **Difficulty: Medium-High** — a real-time protocol client (H.264/Opus over raw TCP) plus a
 WebCodecs-based browser player, built from scratch rather than embedding anything third-party.
-Full design history and decisions in
-`/home/jgustavo/.claude/plans/recursive-dreaming-honey.md`.
+
+**Why an own client:** a browser can never embed a native window, so some intermediary is always
+needed. Four earlier approaches from the author's previous projects were reviewed (noVNC + x11vnc,
+ws-scrcpy-web with WebCodecs, MediaMTX + WebRTC, and the ScrcpyForAndroid app) before deciding to
+write a client of scrcpy-server's own protocol, with no third-party dependency, embedded directly in
+the existing dashboard (no frontend framework).
+
+**Design decisions (closed 15/11/2026):**
+- The backend pushes `scrcpy-server.jar` into the container and starts it with `app_process`
+  itself, and opens the video, audio and control sockets itself. One session per viewer carries all
+  three; input travels over that session's own control socket, never through `adb shell input`.
+- Video is H.264 only and audio Opus only, with no codec negotiation.
+- One pointer, no multitouch (real scrcpy from a touch device covers that), and no IME/text
+  composition: only the plain keycodes and text that scrcpy's control messages already support.
+- Size: scrcpy-server's bound-one-dimension option (like `--max-size`), combined with the
+  instance's own display width and height.
+- Audio/video drift up to ~100 ms is acceptable; resyncing is desirable, not blocking. Input latency
+  only matters on the one real hop (viewer's browser ↔ redroid-forge); no extra hops beyond it.
+- No session limit and no "who is in control" arbitration: several concurrent scrcpy connections
+  and controllers on one instance already work, and Android does not require exclusivity.
+- A disconnected viewer (closed tab, lost network) must be detected and its container-side session
+  killed (forward + scrcpy-server process): mandatory.
+- Access reuses Phase 7 as is: watching needs `view` (any role), sending input needs `start-stop`.
 
 Two independent, opt-in modes per instance, both reusing the existing `permissions.js` model
 (`view` to watch, `start-stop` to send input) and the real `scrcpy-server.jar` this project pushes
@@ -1152,7 +1173,7 @@ and launches itself (no `adb shell input`, no third-party viewer):
   the shared VA-API hwenc daemon this host's scrcpy-server encode path depends on was found to
   fail intermittently under host-wide concurrent load (killing the whole scrcpy-server process,
   not just that connection), and the live preview never needed real smoothness to begin with
-  ("no necesito fluidez", explicit decision). `backend/src/lib/screenshotCapture.js`,
+  ("I don't need smoothness", explicit decision). `backend/src/lib/screenshotCapture.js`,
   `backend/src/routes/viewer.js`, `frontend/viewer.js`.
 - **Expanded viewer** (15/11/2026): full-screen, real video (H.264, `VideoDecoder`) + audio (Opus,
   `AudioDecoder`) + input (pointer → touch, a hidden `<input>` for plain committed text, a nav
@@ -1181,8 +1202,8 @@ unclean-disconnect orphan session is ever actually observed in practice).
 
 **Difficulty: Medium** — a new data model, a small pairing protocol, and an HMAC-signed identity
 assertion, but none of it touches the hardest existing code: the scrcpy protocol, the hardware
-codec layer, and `permissions.js` itself all stay unmodified. Design closed 16/11/2026, full
-detail in memory ([[project_redroid_forge_federacion_nodos_diseno_cerrado]]); not started.
+codec layer, and `permissions.js` itself all stay unmodified. Design closed 16/11/2026 (the
+steps below are that design); not started.
 Deliberately sequenced after Phase 10's 1.0 gate (16/11/2026) — nothing here is required for 1.0,
 and 1.0 itself is a cleanup/documentation milestone, not a feature-completeness one (see this
 doc's own Phase 10 and `CHANGELOG.md`'s versioning policy). No version number pinned to this
@@ -1263,8 +1284,7 @@ module turns out to be incompatible.
   time). `dumpsys meminfo` inside a redroid container used to report the HOST's total RAM (e.g.
   63GB, "status moderate"), not the Docker cgroup's actual `memoryMb` ceiling — confirmed with real
   numbers on a production `jg-dashboard` v1 instance (3030MB used of a 4096MB limit, 74%, after
-  under an hour of uptime; see [[project_redroid_forge_meminfo_cgroup_visibility]] for the full
-  writeup). meminfoFix overlays a container-local `/proc/meminfo` reflecting the real `memoryMb`
+  under an hour of uptime). meminfoFix overlays a container-local `/proc/meminfo` reflecting the real `memoryMb`
   (MemTotal fixed at create time, MemFree/MemAvailable/Cached refreshed on a tick from the real
   cgroup stats) via an Android init.rc trigger that reapplies it after Android's own boot-time
   procfs remount — see that file's own header comment for the full mechanism and its live
@@ -1277,7 +1297,7 @@ module turns out to be incompatible.
   (~75% used). The user's own read, worth keeping: of whatever an instance is "using", only a
   fraction is genuinely hot (read/written constantly); the rest is read rarely (e.g. only when the
   game goes to the background) -- but Android/Linux will always expand to fill whatever ceiling it
-  is given with cache regardless (same phenomenon as [[feedback_redroid_android_ram_cache_no_alarmar]]),
+  is given with cache regardless (high RAM use inside Android is normal, not a leak),
   so "give it more and see if it still uses all of it" is not a usable sizing signal on its own.
   Raising `memoryMb` is no longer counter-intuitively harmful the way it was before this fix (that
   was specifically about Android never seeing the real ceiling) -- but sizing many simultaneous
@@ -1308,8 +1328,8 @@ module turns out to be incompatible.
   the right value is unlikely to be the host's own default (60) for an Android guest. Explicitly
   not implemented yet -- recorded as a pending idea only, not scheduled.
 - **Desktop-style GUI for scrcpy sessions, built into redroid-forge's own frontend (idea,
-  14/11/2026).** Grew out of investigating a tablet decoder bug (see
-  [[project_redroid_forge_scrcpyforandroid_tablet_decoder_bug]]): while reading
+  14/11/2026).** Grew out of investigating a video decoder bug of the ScrcpyForAndroid app on a
+  tablet: while reading
   `miuzarte/ScrcpyForAndroid`'s source to diagnose that bug, the user liked its UI a lot --
   a device list with saved host:port profiles, per-device settings (codec/bitrate/audio),
   and on-screen navigation buttons (back/home/recent apps) overlaid directly on the mirrored

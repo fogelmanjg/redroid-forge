@@ -1,7 +1,7 @@
 'use strict';
 
-// GET /api/instances/:id/viewer/full (WebSocket upgrade) -- the "expanded viewer" mode of the plan at
-// /home/jgustavo/.claude/plans/recursive-dreaming-honey.md (Hitos 3+4, merged into one
+// GET /api/instances/:id/viewer/full (WebSocket upgrade) -- the "expanded viewer" mode of the web
+// viewer (docs/ROADMAP.md, Phase 11; milestones 3+4, merged into one
 // deliverable: input only makes sense once a live video session already exists to point it at).
 // Separate path and separate file from routes/viewer.js on purpose -- the payload shape is
 // completely different (real scrcpy video/audio chunks, not a JPEG per message), same reasoning
