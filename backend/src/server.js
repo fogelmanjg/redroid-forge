@@ -11,6 +11,14 @@ require('./lib/logFile').install();
   const changed = require('./lib/jsonFileStore').tightenDataDir(path.join(__dirname, '..', 'data'));
   if (changed.length) console.log(`[data] restricted permissions of ${changed.length} path(s) in backend/data to owner-only`);
 }
+{
+  const backupDir = require('./lib/settings').get().backupDir;
+  const n = require('./lib/backup').tightenBackups(backupDir);
+  if (n) console.log(`[backup] restricted permissions of ${n} backup file(s) in ${backupDir} to owner-only`);
+}
+// #58: decide once whether this install keeps the legacy loopback trust (existing install: yes,
+// with a Doctor warning; new install: no). Before auth.js is loaded, which reads it.
+require('./lib/loopbackTrust').initDefault();
 const auth = require('./lib/auth');
 
 // Every host in the fleet has a global-scope IPv6 address from Tailscale (the ULA
@@ -76,6 +84,7 @@ app.use('/api/backups', require('./routes/backups'));
 app.use('/api/network', require('./routes/network'));
 app.use('/api/version', require('./routes/version'));
 app.use('/api/scrcpy-launcher', require('./routes/scrcpyLauncher'));
+app.use('/api/api-tokens', require('./routes/apiTokens'));
 
 if (auth.LOCAL_ENABLED) require('./lib/userStore').ensureBootstrapAdmin();
 

@@ -3469,7 +3469,165 @@ async function renderMyAccount(list) {
   }
 }
 
+// #58: API tokens for scripts and tools, in the Identities tab for every logged-in account (each
+// sees and manages its own; an admin sees everyone's, and the legacy loopback trust switch).
+async function renderApiTokensPanel() {
+  const panel = $('#api-tokens-panel');
+  if (AuthUi.authMode() === 'none') { panel.hidden = true; panel.innerHTML = ''; return; }
+  panel.hidden = false;
+  panel.innerHTML = '';
+
+  const heading = document.createElement('p');
+  const strong = document.createElement('strong');
+  strong.textContent = t('apiTokens.heading');
+  heading.appendChild(strong);
+  panel.appendChild(heading);
+  const intro = document.createElement('p');
+  intro.className = 'muted';
+  intro.textContent = t('apiTokens.intro');
+  panel.appendChild(intro);
+
+  const trustHolder = document.createElement('div');
+  panel.appendChild(trustHolder);
+  const listEl = document.createElement('ul');
+  listEl.className = 'doctor-list';
+  panel.appendChild(listEl);
+  const created = document.createElement('div');
+  panel.appendChild(created);
+
+  const fmt = (ms) => (ms ? new Date(ms).toLocaleString() : t('apiTokens.never'));
+
+  async function refresh() {
+    listEl.innerHTML = `<li class="muted">${t('common.loading')}</li>`;
+    trustHolder.innerHTML = '';
+    let data;
+    try {
+      data = await api('/api-tokens');
+    } catch (e) {
+      listEl.innerHTML = '';
+      const li = document.createElement('li');
+      li.className = e.status === 403 ? 'muted' : 'fail-text';
+      li.textContent = e.status === 403 ? e.message : t('common.error', { msg: e.message });
+      listEl.appendChild(li);
+      return;
+    }
+
+    if (data.loopbackTrust) {
+      const p = document.createElement('p');
+      const on = data.loopbackTrust.enabled;
+      const label = document.createElement('span');
+      label.className = on ? 'warn-text' : 'muted';
+      label.textContent = on ? t('apiTokens.trustOn') : t('apiTokens.trustOff');
+      p.appendChild(label);
+      if (data.loopbackTrust.source === 'env') {
+        const note = document.createElement('span');
+        note.className = 'muted';
+        note.textContent = ` ${t('apiTokens.trustEnv')}`;
+        p.appendChild(note);
+      } else {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'secondary';
+        btn.textContent = on ? t('apiTokens.trustTurnOff') : t('apiTokens.trustTurnOn');
+        btn.addEventListener('click', async () => {
+          if (!on && !confirm(t('apiTokens.trustTurnOnConfirm'))) return;
+          try {
+            await api('/api-tokens/loopback-trust', { method: 'PUT', body: JSON.stringify({ enabled: !on }) });
+            refresh();
+          } catch (e) { alert(e.message); }
+        });
+        p.appendChild(document.createTextNode(' '));
+        p.appendChild(btn);
+      }
+      trustHolder.appendChild(p);
+    }
+
+    listEl.innerHTML = '';
+    if (data.tokens.length === 0) listEl.innerHTML = `<li class="muted">${t('apiTokens.none')}</li>`;
+    for (const tok of data.tokens) {
+      const li = document.createElement('li');
+      const label = document.createElement('span');
+      const owner = tok.mine ? '' : ` — ${tok.ownerUsername || tok.ownerId}`;
+      const scope = tok.readOnly ? t('apiTokens.readOnly') : t('apiTokens.readWrite');
+      const expiry = tok.expiresAt ? t('apiTokens.expires', { when: fmt(tok.expiresAt) }) : t('apiTokens.noExpiry');
+      label.textContent = `${tok.name}${owner} [${scope}] · ${t('apiTokens.lastUsed', { when: fmt(tok.lastUsedAt) })} · ${expiry}`;
+      li.appendChild(label);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'secondary';
+      del.textContent = t('apiTokens.revoke');
+      del.addEventListener('click', async () => {
+        if (!confirm(t('apiTokens.revokeConfirm', { name: tok.name }))) return;
+        try {
+          await api(`/api-tokens/${encodeURIComponent(tok.id)}`, { method: 'DELETE' });
+          refresh();
+        } catch (e) { alert(e.message); }
+      });
+      li.appendChild(del);
+      listEl.appendChild(li);
+    }
+  }
+
+  const form = document.createElement('form');
+  form.className = 'api-token-form';
+  const name = document.createElement('input');
+  name.type = 'text';
+  name.required = true;
+  name.maxLength = 64;
+  name.placeholder = t('apiTokens.namePlaceholder');
+  const roLabel = document.createElement('label');
+  const ro = document.createElement('input');
+  ro.type = 'checkbox';
+  ro.checked = true;
+  roLabel.appendChild(ro);
+  roLabel.appendChild(document.createTextNode(` ${t('apiTokens.readOnlyOption')}`));
+  const exp = document.createElement('select');
+  for (const [v, key] of [['', 'apiTokens.noExpiry'], ['30', 'apiTokens.days30'], ['90', 'apiTokens.days90'], ['365', 'apiTokens.days365']]) {
+    const o = document.createElement('option');
+    o.value = v;
+    o.textContent = t(key);
+    exp.appendChild(o);
+  }
+  const submit = document.createElement('button');
+  submit.type = 'submit';
+  submit.textContent = t('apiTokens.create');
+  form.append(name, roLabel, exp, submit);
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    created.innerHTML = '';
+    try {
+      const out = await api('/api-tokens', {
+        method: 'POST',
+        body: JSON.stringify({ name: name.value, readOnly: ro.checked, expiresInDays: exp.value || null }),
+      });
+      const box = document.createElement('div');
+      box.className = 'api-token-created';
+      const warn = document.createElement('p');
+      warn.className = 'warn-text';
+      warn.textContent = t('apiTokens.createdOnce');
+      const code = document.createElement('code');
+      code.textContent = out.token;
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'secondary';
+      copy.textContent = t('apiTokens.copy');
+      copy.addEventListener('click', () => navigator.clipboard?.writeText(out.token));
+      const usage = document.createElement('p');
+      usage.className = 'muted';
+      usage.textContent = t('apiTokens.usage');
+      box.append(warn, code, document.createTextNode(' '), copy, usage);
+      created.appendChild(box);
+      name.value = '';
+      refresh();
+    } catch (e) { alert(e.message); }
+  });
+  panel.appendChild(form);
+
+  await refresh();
+}
+
 async function loadIdentities() {
+  renderApiTokensPanel();
   const list = $('#identities-list');
   list.innerHTML = `<li class="muted">${t('common.loading')}</li>`;
   if (!AuthUi.isAdmin()) return renderMyAccount(list);

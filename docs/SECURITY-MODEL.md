@@ -70,9 +70,9 @@ While running, redroid-forge may:
   alone;
 - **create Docker containers, images and volumes** for the instances, named after them;
 - **create one more container, `redroid-forge-vaapi`**, from its own image: it runs only the
-  shared hardware video daemon, privileged (GPU access) and with no network. It is separate so that
-  open video sessions survive updates of the app, which is also why it keeps running after
-  `docker compose down` (see "Removing it completely");
+  shared hardware video daemon, with access to the GPU render nodes only (not privileged) and no
+  network. It is separate so that open video sessions survive updates of the app, which is also
+  why it keeps running after `docker compose down` (see "Removing it completely");
 - **change permissions** (`chmod`) of the files it generates for instances (meminfo, CPU info,
   sockets of its own video daemons).
 
@@ -127,24 +127,44 @@ is no identifier of your installation in them. GitHub sees your IP address, as w
   would give root on that machine.**
 - New OIDC identities start with **no role** until an admin grants one.
 
-### Requests from the host itself are admin, even with login on
+### API tokens for scripts and tools
 
-A request that reaches the app **from `127.0.0.1` (or `::1`) without an `X-Forwarded-For` header**
-is treated as an admin with no login, whatever the auth mode. This is deliberate: it lets local
-tools on the host (scripts, `curl`) use the API without credentials, and anything that can already
-connect from the host itself could read `backend/data` or use Docker anyway.
+Scripts and tools use **API tokens** (Identities → API tokens), sent as
+`Authorization: Bearer <token>`:
 
-What that means for you:
+- a token **acts as the account that created it**, with that account's *current* role: lowering
+  the account's role or deleting it takes effect on its tokens at once;
+- tokens are **read-only by default** (only reading requests, and no live viewer, which can send
+  input); read-write is an explicit choice;
+- a token is shown **once**, when it is created; only a hash of it is stored;
+- tokens can have an expiry, show when they were last used, and are revoked with one click;
+- tokens cannot manage tokens: creating, listing and revoking them needs a real login, so a leaked
+  token cannot mint more or hide itself.
 
-- **Every user and process on the host is an admin of redroid-forge** (and so, through the Docker
-  socket, root). Run it on a machine whose local users you trust.
-- **If you put a reverse proxy in front on the same host, it must send `X-Forwarded-For`.** Caddy
-  and Traefik add it on their own. **nginx does not** with a bare `proxy_pass`: add
+Keep a token in a file only its user can read (`chmod 600`), never inside the script itself.
+
+### Legacy: requests from the host itself without login
+
+Before 1.1.0, any request **from `127.0.0.1` (or `::1`) without an `X-Forwarded-For` header** was an
+admin with no login, so that local tools could use the API without credentials. API tokens replace
+that, and it is now a setting on its way out (removed in 2.0.0):
+
+- **new installs start with it off;**
+- **installs that existed before 1.1.0 keep it on**, so that their local tools keep working, and the
+  Doctor shows a warning until it is turned off (Identities → API tokens, or
+  `REDROID_FORGE_TRUST_LOOPBACK=0` in `.env`, which always wins over the setting).
+
+While it is on:
+
+- **every user and process on the host is an admin of redroid-forge** (and so, through the Docker
+  socket, root);
+- **a reverse proxy on the same host must send `X-Forwarded-For`.** Caddy and Traefik add it on
+  their own; **nginx does not** with a bare `proxy_pass`: add
   `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, or every visitor coming through
-  nginx is an admin without logging in. The same check applies to any other proxy or tunnel that
-  connects to the app over loopback.
-- To check your setup, open the UI through your proxy in a private window: with login on, you must
-  get the login screen.
+  nginx is an admin without logging in.
+
+To check your setup, open the UI through your proxy in a private window: with login on, you must get
+the login screen.
 
 ## Where it keeps secrets
 
@@ -153,6 +173,7 @@ Everything is under `backend/data/` in your checkout:
 - `session-secret.json`: the key that signs login cookies;
 - `users.json`: local accounts (scrypt hashes, never plain passwords);
 - `settings.json`: settings, including OIDC client secrets if you configure them;
+- `api-tokens.json`: API tokens (only their SHA-256, never the tokens themselves);
 - `fwknop/`: port-knocking keys (written with `0600` permissions).
 
 Since 1.0.1 the `backend/data/` directory is owner-only (`0700`) and every JSON file in it

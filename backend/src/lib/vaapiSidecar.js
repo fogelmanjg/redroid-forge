@@ -48,10 +48,17 @@ function containerNameFor(vaapiRoot) {
   return `redroid-forge-vaapi-${crypto.createHash('sha256').update(vaapiRoot).digest('hex').slice(0, 8)}`;
 }
 
-// Hash of the daemon binary, of the FFmpeg/libva libraries next to it, and of its env. NOT the
-// app image id: that changes on every rebuild, and reusing the daemon across rebuilds is the point.
-function fingerprint({ binPath, libPaths = [], env, readFile = fs.readFileSync }) {
+// Bumped whenever the container's own shape changes (devices, privileges, mounts), so that an
+// existing daemon container is replaced once by the new shape even though the daemon itself did
+// not change. 2 = GPU render nodes only instead of privileged (#61).
+const CONTAINER_SPEC_VERSION = 2;
+
+// Hash of the daemon binary, of the FFmpeg/libva libraries next to it, of its env and of the
+// container shape. NOT the app image id: that changes on every rebuild, and reusing the daemon
+// across rebuilds is the point.
+function fingerprint({ binPath, libPaths = [], env, readFile = fs.readFileSync, spec = CONTAINER_SPEC_VERSION }) {
   const h = crypto.createHash('sha256');
+  h.update(`spec${spec}\0`);
   h.update(readFile(binPath));
   for (const p of [...libPaths].sort()) {
     h.update(`\0${path.basename(p)}\0`);
@@ -70,6 +77,18 @@ function daemonLibPaths(dir = '/usr/lib', readdir = fs.readdirSync) {
   } catch {
     return [];
   }
+}
+
+// The GPU device nodes the daemon gets (#61): every DRM render node of the host, plus the node
+// REDROID_FORGE_DRM_NODE points to if it is set and lives elsewhere. Nothing else of the host.
+function gpuDevices(env = process.env, readdir = fs.readdirSync, dir = '/dev/dri') {
+  let nodes = [];
+  try {
+    nodes = readdir(dir).filter((f) => /^renderD\d+$/.test(f)).map((f) => path.join(dir, f));
+  } catch { /* no /dev/dri: the daemon will report it cannot open the GPU */ }
+  const forced = env.REDROID_FORGE_DRM_NODE;
+  if (forced && !nodes.includes(forced)) nodes.push(forced);
+  return nodes.sort();
 }
 
 // Pure decision (tested): what to do with the daemon container given what is on the host now.
@@ -126,7 +145,7 @@ function createSidecar(docker) {
     try { await c.remove({ force: true }); } catch (e) { if (e.statusCode !== 404) throw e; }
   }
 
-  async function create({ name, image, binPath, vaapiRoot, socketPath, env, fp, owner }) {
+  async function create({ name, image, binPath, vaapiRoot, socketPath, env, fp, owner, devices = [] }) {
     const c = await docker.createContainer({
       name,
       Image: image,
@@ -140,8 +159,11 @@ function createSidecar(docker) {
         [LABEL_SOCKET]: socketPath,
       },
       HostConfig: {
-        // GPU render nodes: the same criterion as the instances and the app (dockerRuntime.create).
-        Privileged: true,
+        // Only the GPU render nodes (#61): the daemon opens a render node and nothing else of the
+        // host. No privileges, no capabilities beyond Docker's defaults.
+        Privileged: false,
+        Devices: devices.map((d) => ({ PathOnHost: d, PathInContainer: d, CgroupPermissions: 'rw' })),
+        SecurityOpt: ['no-new-privileges:true'],
         Binds: [`${vaapiRoot}:${vaapiRoot}`],
         NetworkMode: 'none',
         RestartPolicy: { Name: 'unless-stopped' },
@@ -172,6 +194,7 @@ function createSidecar(docker) {
 }
 
 module.exports = {
-  createSidecar, decide, fingerprint, daemonEnv, daemonLibPaths, containerNameFor, describe,
+  createSidecar, decide, fingerprint, daemonEnv, daemonLibPaths, containerNameFor, describe, gpuDevices,
+  CONTAINER_SPEC_VERSION,
   LABEL_FINGERPRINT, LABEL_OWNER, LABEL_ROLE, LABEL_SOCKET, ROLE,
 };

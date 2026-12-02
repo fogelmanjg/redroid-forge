@@ -93,6 +93,11 @@ services:
       # never resets a changed password). "oidc" defers entirely to an external IdP -- see the
       # REDROID_FORGE_OIDC_* vars further down.
       - REDROID_FORGE_AUTH=${REDROID_FORGE_AUTH:-none}
+      # Legacy "requests from this host itself are admin without login" (#58, being retired in
+      # 2.0.0; docs/SECURITY-MODEL.md). Empty = the stored setting (off on new installs, kept on for
+      # installs from before 1.1.0, switchable in Identities -> API tokens). 1 or 0 here always
+      # wins. Local tools should use API tokens instead.
+      - REDROID_FORGE_TRUST_LOOPBACK=${REDROID_FORGE_TRUST_LOOPBACK:-}
       - REDROID_FORGE_LOCAL_ADMIN_USER=${REDROID_FORGE_LOCAL_ADMIN_USER:-}
       - REDROID_FORGE_LOCAL_ADMIN_PASSWORD=${REDROID_FORGE_LOCAL_ADMIN_PASSWORD:-}
       # Generic, MULTI-PROVIDER OIDC (NOT Keycloak-specific -- backend/src/lib/oidc.js) -- only

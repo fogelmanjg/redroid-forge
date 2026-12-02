@@ -84,3 +84,19 @@ test('describe: reads state and labels from docker inspect', () => {
   assert.deepStrictEqual(d, { id: 'abc', running: true, pid: 42, startedAt: '2026-12-02T00:00:00Z', fingerprint: 'fp', owner: ME });
   assert.strictEqual(sc.describe(null), null);
 });
+
+test('gpuDevices: only DRM render nodes, plus a forced node if set elsewhere (#61)', () => {
+  const readdir = () => ['by-path', 'card0', 'card1', 'renderD129', 'renderD128'];
+  assert.deepStrictEqual(sc.gpuDevices({}, readdir), ['/dev/dri/renderD128', '/dev/dri/renderD129']);
+  assert.deepStrictEqual(sc.gpuDevices({ REDROID_FORGE_DRM_NODE: '/dev/dri/renderD128' }, readdir), ['/dev/dri/renderD128', '/dev/dri/renderD129']);
+  assert.deepStrictEqual(sc.gpuDevices({ REDROID_FORGE_DRM_NODE: '/dev/dri/renderD200' }, readdir).includes('/dev/dri/renderD200'), true);
+  assert.deepStrictEqual(sc.gpuDevices({}, () => { throw new Error('ENOENT'); }), []);
+});
+
+test('fingerprint: a new container spec version replaces the container once (#61)', () => {
+  const readFile = () => Buffer.from('bin');
+  const a = sc.fingerprint({ binPath: '/d', env: {}, readFile, spec: 1 });
+  const b = sc.fingerprint({ binPath: '/d', env: {}, readFile, spec: 2 });
+  assert.notStrictEqual(a, b);
+  assert.strictEqual(sc.fingerprint({ binPath: '/d', env: {}, readFile }), b);
+});

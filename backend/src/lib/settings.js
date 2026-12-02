@@ -79,6 +79,8 @@ const DEFAULTS = {
   // ADB too, wrong when the page goes through a name ADB cannot (a public domain behind a reverse
   // proxy, while ADB is only on the LAN/VPN address). Falls back to REDROID_FORGE_ADB_HOST.
   adbHost: null,
+  // #58: legacy "loopback is admin" trust -- null until decided at startup (loopbackTrust.js).
+  trustLoopback: null,
 };
 
 function get(file = settingsFile()) {

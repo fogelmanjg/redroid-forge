@@ -203,7 +203,10 @@ router.get('/oidc/:providerId/callback', async (req, res) => {
       }
       // Superseded by the link now -- an unlinked, never-approved pending row left behind would
       // just be confusing clutter in the Identities panel.
-      if (existingAssignment) roleAssignments.deleteAssignment(identity.id);
+      if (existingAssignment) {
+        roleAssignments.deleteAssignment(identity.id);
+        require('../lib/apiTokens').revokeAllOf(identity.id); // #58: never revived by a later unlink
+      }
       return res.redirect('/');
     }
 
@@ -395,6 +398,9 @@ router.delete('/identities/:id', requireIdentityAdmin, (req, res) => {
   } else {
     roleAssignments.deleteAssignment(req.params.id);
   }
+  // #58: a deleted identity's API tokens go with it -- an OIDC identity that logs in again later
+  // gets the same external id, and its old tokens must not come back to life with it.
+  require('../lib/apiTokens').revokeAllOf(req.params.id);
   res.status(204).end();
 });
 

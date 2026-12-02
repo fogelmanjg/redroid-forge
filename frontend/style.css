@@ -497,3 +497,10 @@ tr.instance-row-secondary > td { padding-top: 0.2rem; }
 }
 
 .backup-progress { font-weight: 600; margin: 0.4em 0; }
+
+/* #58 API tokens (Identities tab) */
+#api-tokens-panel { margin-top: 1.5rem; }
+.api-token-form { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.5rem 0; }
+.api-token-form input[type=text] { min-width: 14rem; }
+.api-token-created { border: 1px solid var(--warn); border-radius: 6px; padding: 0.6rem; margin: 0.5rem 0; }
+.api-token-created code { word-break: break-all; user-select: all; }

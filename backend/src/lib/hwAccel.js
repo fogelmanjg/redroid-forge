@@ -323,7 +323,7 @@ async function createSidecarDaemon(env, fp) {
   fs.rmSync(SOCKET_PATH, { force: true });
   await sidecar().create({
     name: SIDECAR_NAME, image, binPath: DAEMON_BIN, vaapiRoot: VAAPI_ROOT, socketPath: SOCKET_PATH,
-    env, fp, owner: SELF_CONTAINER,
+    env, fp, owner: SELF_CONTAINER, devices: sidecarLib.gpuDevices(),
   });
   followSidecarLogs(Math.floor(Date.now() / 1000) - 1);
   await waitForSocket(async () => {

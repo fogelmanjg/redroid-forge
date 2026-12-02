@@ -41,7 +41,7 @@ test('createBackup: runs tar through alpine mounted read-only, writes a sidecar 
   const [image, cmd, binds] = ephemeralArgs;
   assert.strictEqual(image, 'alpine');
   // 1.0.0-beta.8: du first (progress), tar into a hidden .partial renamed only on success.
-  assert.deepStrictEqual(cmd, ['sh', '-c', `du -sk /data | cut -f1 > '/backup/.${result.file}.srckb' && tar czf '/backup/.${result.file}.partial' -C /data .`]);
+  assert.deepStrictEqual(cmd, ['sh', '-c', `umask 077 && du -sk /data | cut -f1 > '/backup/.${result.file}.srckb' && tar czf '/backup/.${result.file}.partial' -C /data .`]);
   assert.ok(fs.existsSync(result.path), 'renamed to its final name');
   assert.ok(!fs.existsSync(path.join(dir, `.${result.file}.partial`)));
   assert.deepStrictEqual(binds, ['redroid-forge-aurora-host-test:/data:ro', `${dir}:/backup`]);
@@ -162,4 +162,21 @@ test('restoreBackup: wipes then extracts; warns about the identity clash unless 
   assert.strictEqual(calls.length, 2); // extract + identity wipe
   assert.match(calls[1][1].join(' '), /com\.google\.android\.gsf/);
   assert.ok(!reset.warnings.some((w) => /same device twice/.test(w)));
+});
+
+test('#60 tightenBackups: backups and their sidecars become 0600, nothing else is touched', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bk60-'));
+  fs.chmodSync(dir, 0o755);
+  const tgz = path.join(dir, 'pvz2-2026-12-02T10-00-00-000Z.tar.gz');
+  const side = `${tgz}.json`;
+  const other = path.join(dir, 'notes.txt');
+  for (const f of [tgz, side, other]) { fs.writeFileSync(f, 'x'); fs.chmodSync(f, 0o644); }
+  assert.strictEqual(backup.tightenBackups(dir), 2);
+  const mode = (p) => fs.statSync(p).mode & 0o777;
+  assert.strictEqual(mode(tgz), 0o600);
+  assert.strictEqual(mode(side), 0o600);
+  assert.strictEqual(mode(other), 0o644);
+  assert.strictEqual(mode(dir), 0o755, 'an existing backup directory keeps its own mode');
+  assert.strictEqual(backup.tightenBackups(dir), 0, 'idempotent');
+  assert.strictEqual(backup.tightenBackups(path.join(dir, 'missing')), 0);
 });

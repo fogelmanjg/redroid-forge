@@ -57,7 +57,11 @@ async function captureMeta(instance, createdBy = null) {
 // (same characteristic jg-dashboard's own backup() already has; not a regression).
 async function createBackup(instance, backupDir, { createdBy = null, onProgress = () => {}, pollMs = 1000 } = {}) {
   if (!instance.volumeName) throw httpError('This instance has no volume to back up.', 409);
-  fs.mkdirSync(backupDir, { recursive: true });
+  // #60: a backup holds all of an instance's Android data, signed-in accounts included, so it is
+  // owner-only wherever the backup directory is. A directory this app creates is 0700; one that
+  // already exists (possibly shared with other things, e.g. a Samba share) is left as it is --
+  // the files themselves are 0600 either way (umask inside the tar container, mode on the sidecar).
+  fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
   const file = backupFileName(instance.name);
   const dest = path.join(backupDir, file);
   // 1.0.0-beta.8: written under a hidden ".partial" name and renamed only once tar finished OK --
@@ -81,7 +85,7 @@ async function createBackup(instance, backupDir, { createdBy = null, onProgress 
   try {
     await runtime.runEphemeral(
       'alpine',
-      ['sh', '-c', `du -sk /data | cut -f1 > '/backup/.${file}.srckb' && tar czf '/backup/.${file}.partial' -C /data .`],
+      ['sh', '-c', `umask 077 && du -sk /data | cut -f1 > '/backup/.${file}.srckb' && tar czf '/backup/.${file}.partial' -C /data .`],
       [`${instance.volumeName}:/data:ro`, `${backupDir}:/backup`],
       BIG_JOB_TIMEOUT_MS,
     );
@@ -94,7 +98,7 @@ async function createBackup(instance, backupDir, { createdBy = null, onProgress 
     try { fs.unlinkSync(sizeFile); } catch { /* never created */ }
   }
   meta.sourceBytes = bytesTotal;
-  fs.writeFileSync(metaFileFor(dest), JSON.stringify(meta, null, 2));
+  fs.writeFileSync(metaFileFor(dest), JSON.stringify(meta, null, 2), { mode: 0o600 });
   return { file, path: dest, meta };
 }
 
@@ -208,6 +212,26 @@ async function restoreBackup(instance, backupDir, file, { resetIdentity = false 
   return { warnings };
 }
 
+// #60, startup pass for backups made before 1.0.2: every backup and its sidecar in the backup
+// directory becomes 0600. Only files this app names that way; the directory and anything else in
+// it are left alone. Best effort, never fatal. Returns how many files it changed.
+function tightenBackups(backupDir) {
+  let changed = 0;
+  let names = [];
+  try { names = fs.readdirSync(backupDir); } catch { return 0; }
+  for (const f of names) {
+    if (!f.endsWith('.tar.gz') && !f.endsWith('.tar.gz.json')) continue;
+    const p = path.join(backupDir, f);
+    try {
+      if ((fs.statSync(p).mode & 0o777) !== 0o600) { fs.chmodSync(p, 0o600); changed += 1; }
+    } catch (e) {
+      console.warn(`[backup] could not restrict permissions of ${p}: ${e.message}`);
+    }
+  }
+  return changed;
+}
+
 module.exports = {
+  tightenBackups,
   createBackup, listBackups, restoreBackup, deleteBackup, readMeta, pruneBackups, BIG_JOB_TIMEOUT_MS, backupFileName, compatibilityWarnings,
 };

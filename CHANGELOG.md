@@ -28,6 +28,28 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Added
+- API tokens for scripts and tools (#58), in Identities → API tokens: sent as
+  `Authorization: Bearer <token>`, each acts as the account that created it with that account's
+  current role, read-only by default (read-only tokens can neither write nor open the live viewer),
+  optional expiry, last-used time, one-click revocation. Shown once; only a SHA-256 is stored
+  (`backend/data/api-tokens.json`). Tokens cannot manage tokens: that needs a real login.
+
+### Changed
+- The legacy trust that made any request from the host itself (loopback, no `X-Forwarded-For`) an
+  admin without login is now a setting on its way out (#58): off on new installs; kept on for
+  installs from before this version, with a Doctor warning until it is turned off from Identities
+  → API tokens or with `REDROID_FORGE_TRUST_LOOPBACK=0`. It goes away in 2.0.0. Nothing changes
+  for an existing install until its admin turns it off.
+
+### Security
+- Instance backups are owner-only (`0600`) wherever the backup directory is, also when it is
+  outside `backend/data`; older backups are tightened at the next start. A backup directory that
+  already exists keeps its own permissions (#60).
+- The VA-API daemon container no longer runs privileged: it gets only the GPU render nodes, Docker's
+  default capabilities and `no-new-privileges` (#61). Its container is replaced once on upgrade,
+  which drops open video sessions that one time.
+
 ## [1.0.1] - 2026-12-02
 
 Open scrcpy sessions now survive updates of the app, the host-side secrets are no longer readable by

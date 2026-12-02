@@ -145,9 +145,9 @@ you: it holds the Docker socket, runs privileged, and so does every Android inst
 - that is why, **by default, the web UI and every ADB port listen on `127.0.0.1` only**, login is
   off until you turn it on, and exposing anything to your LAN, VPN or the Internet is an explicit
   per-interface choice (with optional port knocking for ADB);
-- **requests from the host itself (loopback) are admin without login**, by design for local
-  tools — so a reverse proxy on the same host **must send `X-Forwarded-For`** (Caddy and Traefik
-  do; nginx needs it configured), or everyone coming through it is admin.
+- scripts and tools use **API tokens**, read-only by default and revocable; the old "requests from
+  the host itself are admin without login" is off on new installs, and on installs from before
+  1.1.0 the Doctor warns until you turn it off.
 
 No telemetry; the few outgoing downloads are listed and verified. The full picture — every
 permission and why, what it changes on the host, what it downloads, where secrets live, known weak

@@ -774,6 +774,29 @@ function checkLockedInstances({ list = () => store.readAll() } = {}) {
   };
 }
 
+// #58: the legacy "loopback is admin" trust, kept on for installs that predate API tokens. A warning
+// (never a failure) until the admin moves local tools to tokens and turns it off.
+function checkLoopbackTrust({ authMode = require('./auth').AUTH_MODE, trust = require('./loopbackTrust') } = {}) {
+  if (authMode === 'none') {
+    return { status: 'ok', detail: 'Login is off (REDROID_FORGE_AUTH=none), so this does not apply.' };
+  }
+  if (!trust.enabled()) {
+    return { status: 'ok', detail: 'Off: requests from this host need a login or an API token like any other.' };
+  }
+  return {
+    status: 'warn',
+    detail: 'On (legacy): any request from this host itself (127.0.0.1) without X-Forwarded-For is an admin with no login. '
+      + 'Every local user of the host is then an admin, and a reverse proxy on this host that does not send '
+      + 'X-Forwarded-For (nginx with a bare proxy_pass) makes every visitor one. It stays on only so that local '
+      + 'tools written for older versions keep working; it goes away in 2.0.0.',
+    fix: trust.source() === 'env'
+      ? '1. Give each local tool its own API token (Identities -> API tokens) and send it as "Authorization: Bearer <token>".\n'
+        + '2. Set REDROID_FORGE_TRUST_LOOPBACK=0 in .env (it is set to 1 there now) and restart.'
+      : '1. Give each local tool its own API token (Identities -> API tokens) and send it as "Authorization: Bearer <token>".\n'
+        + '2. Turn the legacy loopback trust off in Identities -> API tokens.',
+  };
+}
+
 async function runAll() {
   const [
     dockerSocket, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
@@ -809,6 +832,7 @@ async function runAll() {
     { id: 'active-video-sessions', label: 'Active video sessions (scrcpy)', ...activeAdb },
     { id: 'adb-port-range', label: 'ADB port range availability', ...adbPortRange },
     { id: 'locked-instances', label: 'Locked instances', ...checkLockedInstances() },
+    { id: 'loopback-trust', label: 'Local requests without login (legacy)', ...checkLoopbackTrust() },
     ...imagePresence,
     ...grallocFix,
     ...checkAndroidIdRegistration(),
@@ -844,4 +868,5 @@ async function runForUser(instances, { all = runAll } = {}) {
   };
 }
 
-module.exports = { runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };
+module.exports = {
+  checkLoopbackTrust, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };

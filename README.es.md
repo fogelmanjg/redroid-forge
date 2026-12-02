@@ -149,10 +149,9 @@ de Android. En la práctica:
 - por eso, **por defecto, la interfaz web y todos los puertos ADB escuchan solo en `127.0.0.1`**,
   el login está apagado hasta que lo activás, y exponer cualquier cosa a tu LAN, VPN o Internet es
   una decisión explícita, interfaz por interfaz (con port knocking opcional para ADB);
-- **las conexiones desde el propio host (loopback) son admin sin login**, a propósito, para las
-  herramientas locales — así que un proxy inverso en el mismo host **tiene que mandar
-  `X-Forwarded-For`** (Caddy y Traefik lo hacen; en nginx hay que configurarlo), o todos los que
-  entren por él son admin.
+- los scripts y las herramientas usan **tokens de API**, de solo lectura por defecto y revocables;
+  lo viejo, "las conexiones desde el propio host son admin sin login", viene apagado en las
+  instalaciones nuevas, y en las anteriores a la 1.1.0 el Doctor avisa hasta que lo apagás.
 
 No hay telemetría; las pocas descargas salientes están listadas y verificadas. El panorama completo
 — cada permiso y por qué, qué cambia en el host, qué descarga, dónde guarda los secretos, los

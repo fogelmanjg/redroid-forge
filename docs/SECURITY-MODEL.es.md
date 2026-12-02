@@ -70,9 +70,10 @@ Mientras corre, redroid-forge puede:
   toca;
 - **crear contenedores, imágenes y volúmenes de Docker** para las instancias, con sus nombres;
 - **crear un contenedor más, `redroid-forge-vaapi`**, con su propia imagen: corre solo el daemon
-  de video por hardware compartido, privilegiado (acceso a la GPU) y sin red. Está separado para
-  que las sesiones de video abiertas sobrevivan a las actualizaciones de la app, y por eso mismo
-  sigue corriendo después de `docker compose down` (ver "Desinstalarlo por completo");
+  de video por hardware compartido, con acceso solo a los nodos de render de la GPU (sin
+  privilegios) y sin red. Está separado para que las sesiones de video abiertas sobrevivan a las
+  actualizaciones de la app, y por eso mismo sigue corriendo después de `docker compose down` (ver
+  "Desinstalarlo por completo");
 - **cambiar permisos** (`chmod`) de los archivos que genera para las instancias (meminfo,
   información de CPU, sockets de sus propios daemons de video).
 
@@ -128,25 +129,46 @@ cualquier descarga.
   quien le darías root en esa máquina.**
 - Las identidades OIDC nuevas empiezan **sin rol** hasta que un admin les asigna uno.
 
-### Las conexiones desde el propio host son admin, aunque el login esté activado
+### Tokens de API para scripts y herramientas
 
-Una conexión que llega a la app **desde `127.0.0.1` (o `::1`) sin el header `X-Forwarded-For`** se
-trata como admin, sin login, sea cual sea el modo de autenticación. Es a propósito: permite que las
-herramientas locales del host (scripts, `curl`) usen la API sin credenciales, y lo que ya puede
-conectarse desde el propio host podría igual leer `backend/data` o usar Docker.
+Los scripts y las herramientas usan **tokens de API** (Identidades → Tokens de API), que se mandan
+como `Authorization: Bearer <token>`:
 
-Lo que eso significa para vos:
+- un token **actúa como la cuenta que lo creó**, con el rol *actual* de esa cuenta: bajarle el rol
+  a la cuenta o borrarla afecta a sus tokens en el acto;
+- los tokens son **de solo lectura por defecto** (solo pedidos de lectura, y sin visor en vivo, que
+  puede mandar toques); lectura y escritura es una elección explícita;
+- un token se muestra **una sola vez**, al crearlo; solo se guarda un hash;
+- los tokens pueden vencer, muestran cuándo se usaron por última vez y se revocan con un clic;
+- un token no puede administrar tokens: crearlos, listarlos y revocarlos pide un login de verdad,
+  así que un token filtrado no puede crear otros ni esconderse.
 
-- **Cualquier usuario y cualquier proceso del host es admin de redroid-forge** (y por lo tanto,
-  a través del socket de Docker, root). Correlo en una máquina cuyos usuarios locales sean de
-  confianza.
-- **Si ponés un proxy inverso adelante en el mismo host, tiene que mandar `X-Forwarded-For`.** Caddy
-  y Traefik lo agregan solos. **nginx no**, con un `proxy_pass` simple: agregá
+Guardá cada token en un archivo que solo pueda leer su usuario (`chmod 600`), nunca dentro del
+script.
+
+### Legado: conexiones desde el propio host sin login
+
+Antes de la 1.1.0, cualquier conexión **desde `127.0.0.1` (o `::1`) sin el header
+`X-Forwarded-For`** era admin sin login, para que las herramientas locales usaran la API sin
+credenciales. Los tokens de API lo reemplazan, y ahora es una opción en retirada (se elimina en la
+2.0.0):
+
+- **las instalaciones nuevas arrancan con esto apagado;**
+- **las instalaciones anteriores a la 1.1.0 lo mantienen prendido**, para que sus herramientas
+  locales sigan andando, y el Doctor muestra un aviso hasta que se apaga (Identidades → Tokens de
+  API, o `REDROID_FORGE_TRUST_LOOPBACK=0` en el `.env`, que siempre gana sobre la opción).
+
+Mientras está prendido:
+
+- **cualquier usuario y cualquier proceso del host es admin de redroid-forge** (y por lo tanto, a
+  través del socket de Docker, root);
+- **un proxy inverso en el mismo host tiene que mandar `X-Forwarded-For`.** Caddy y Traefik lo
+  agregan solos; **nginx no**, con un `proxy_pass` simple: agregá
   `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, o cualquiera que entre por nginx
-  es admin sin loguearse. Lo mismo vale para cualquier otro proxy o túnel que se conecte a la app
-  por loopback.
-- Para comprobar tu instalación, abrí la interfaz a través del proxy en una ventana privada: con el
-  login activado, tiene que aparecer la pantalla de login.
+  es admin sin loguearse.
+
+Para comprobar tu instalación, abrí la interfaz a través del proxy en una ventana privada: con el
+login activado, tiene que aparecer la pantalla de login.
 
 ## Dónde guarda los secretos
 
@@ -155,6 +177,7 @@ Todo está en `backend/data/` dentro de tu copia del repo:
 - `session-secret.json`: la clave que firma las cookies de login;
 - `users.json`: las cuentas locales (hashes scrypt, nunca contraseñas en texto plano);
 - `settings.json`: la configuración, incluidos los secretos de cliente OIDC si los cargás;
+- `api-tokens.json`: los tokens de API (solo su SHA-256, nunca los tokens);
 - `fwknop/`: las claves del port knocking (escritas con permisos `0600`).
 
 Desde la 1.0.1 la carpeta `backend/data/` es solo del dueño (`0700`) y cada archivo JSON que

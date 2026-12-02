@@ -110,15 +110,38 @@ test('mode "local": a valid session cookie round-trips into req.user, requireAut
   assert.equal(called, true);
 });
 
-test('mode "local": a loopback request bypasses auth entirely, same fixed user as "none" mode', () => {
+// #58: the loopback trust is read per request (loopbackTrust.enabled), not at require time.
+function withTrust(value, fn) {
+  const prev = { REDROID_FORGE_TRUST_LOOPBACK: process.env.REDROID_FORGE_TRUST_LOOPBACK, REDROID_FORGE_SETTINGS_FILE: process.env.REDROID_FORGE_SETTINGS_FILE };
+  if (value === undefined) delete process.env.REDROID_FORGE_TRUST_LOOPBACK; else process.env.REDROID_FORGE_TRUST_LOOPBACK = value;
+  process.env.REDROID_FORGE_SETTINGS_FILE = NONEXISTENT_SETTINGS_FILE;
+  try { return fn(); } finally {
+    for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
+test('mode "local": with the legacy loopback trust on, a loopback request bypasses auth, same fixed user as "none" mode', () => {
   const auth = freshAuth('local');
-  for (const ip of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
-    const req = { headers: {}, ip };
-    auth.attachUser(req, {}, () => {});
-    assert.deepEqual(req.user, { id: null, role: 'admin', username: null });
-    let called = false;
-    auth.requireAuth(req, mockRes(), () => { called = true; });
-    assert.equal(called, true);
+  withTrust('1', () => {
+    for (const ip of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+      const req = { headers: {}, ip };
+      auth.attachUser(req, {}, () => {});
+      assert.deepEqual(req.user, { id: null, role: 'admin', username: null });
+      let called = false;
+      auth.requireAuth(req, mockRes(), () => { called = true; });
+      assert.equal(called, true);
+    }
+  });
+});
+
+test('#58 mode "local": with the loopback trust off (or never set), loopback is like any other address', () => {
+  const auth = freshAuth('local');
+  for (const value of ['0', undefined]) {
+    withTrust(value, () => {
+      const req = { headers: {}, ip: '127.0.0.1' };
+      auth.attachUser(req, {}, () => {});
+      assert.equal(req.user, undefined);
+    });
   }
 });
 

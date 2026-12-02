@@ -10,6 +10,8 @@ const userStore = require('./userStore');
 const roleAssignments = require('./roleAssignments');
 const oidc = require('./oidc');
 const settings = require('./settings');
+const apiTokens = require('./apiTokens');
+const loopbackTrust = require('./loopbackTrust');
 
 // "both" (26/10/2026): local accounts and OIDC providers accepted at the same login screen at
 // once -- e.g. an admin who wants a password-based account for themselves (no IdP dependency to
@@ -124,13 +126,38 @@ const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 // loopback connection IS the request, from a tool running on this host" -- not spoofable by
 // anything outside this host either, for the same reason LOOPBACK_ADDRESSES itself is not: nothing
 // not already on this host can dial 127.0.0.1 to attach that header here in the first place.
-function isTrustedLocalTool(req) {
+function isLoopbackDirect(req) {
   // `req.ip` is an Express-ism (only set on an Express Request); a raw http.IncomingMessage --
   // what an 'upgrade' handler gets, see resolveUser's own comment below -- has no such field,
   // only the underlying socket's address. Falling back to that covers both callers with the
   // same logic instead of needing two.
   const ip = req.ip || req.socket?.remoteAddress;
   return LOOPBACK_ADDRESSES.has(ip) && !req.headers['x-forwarded-for'];
+}
+
+// #58 (1.1.0): the loopback trust above is now legacy and optional (loopbackTrust.js): off on new
+// installs, kept on for existing ones until the admin turns it off. API tokens replace it.
+function isTrustedLocalTool(req) {
+  return isLoopbackDirect(req) && loopbackTrust.enabled();
+}
+
+// #58: `Authorization: Bearer rft_...` -> the account that owns the token, with its CURRENT role
+// (so a demoted or deleted account takes its tokens with it), marked `viaToken`. A read-only token
+// never opens a WebSocket (the viewer can send input); write methods are refused in attachUser.
+function tokenUser(req, plain) {
+  const tok = apiTokens.verify(plain);
+  if (!tok) return undefined;
+  if (tok.readOnly && req.headers.upgrade) return undefined;
+  let account = null;
+  const local = userStore.findById(tok.ownerId);
+  if (local) {
+    account = { id: local.id, role: local.role, username: local.username };
+  } else {
+    const a = roleAssignments.findByExternalId(tok.ownerId);
+    if (a && a.role) account = { id: a.externalId, role: a.role, username: a.username };
+  }
+  if (!account || !account.role) return undefined;
+  return { ...account, viaToken: { id: tok.id, name: tok.name, readOnly: tok.readOnly } };
 }
 
 // -> the resolved user, or undefined if nobody is logged in (never throws; same "not logged in
@@ -161,7 +188,12 @@ function currentAccount(payload) {
 }
 
 function resolveUser(req) {
-  if (AUTH_MODE === 'none' || isTrustedLocalTool(req)) return NONE_MODE_USER;
+  if (AUTH_MODE === 'none') return NONE_MODE_USER;
+  // An explicit token always decides: a bad or expired one is "not logged in", never a fallback
+  // to the loopback trust or to a cookie sent along with it.
+  const bearer = apiTokens.readBearer(req);
+  if (bearer !== undefined) return tokenUser(req, bearer);
+  if (isTrustedLocalTool(req)) return NONE_MODE_USER;
   const payload = session.verify(readCookie(req, session.COOKIE_NAME));
   return payload ? currentAccount(payload) : undefined;
 }
@@ -171,8 +203,13 @@ function resolveUser(req) {
 // including unauthenticated ones -- it never itself rejects a request, that is requireAuth/
 // requireCapability's job, so that e.g. GET /api/auth/me can answer "not logged in" instead of
 // 401ing before the frontend even gets to render a login screen.
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
 function attachUser(req, res, next) {
   req.user = resolveUser(req);
+  if (req.user && req.user.viaToken && req.user.viaToken.readOnly && !SAFE_METHODS.has(req.method)) {
+    return res.status(403).json({ error: `API token "${req.user.viaToken.name}" is read-only` });
+  }
   next();
 }
 
