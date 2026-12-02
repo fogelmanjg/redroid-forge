@@ -16,7 +16,17 @@ function tmpFile(name) {
   return path.join(dir, name);
 }
 
+// Isolated from the real backend/data: auth.js reads settings.json's authMode (which wins over
+// REDROID_FORGE_AUTH) and requires a usable login path before enabling "local"/"both". These tests
+// used to pass only because the developer's own data/settings.json happened to be readable and say
+// "both"; since 1.0.1 that file is root-only (0600) and the hidden dependency showed up.
 function withEnv(vars, fn) {
+  vars = {
+    REDROID_FORGE_SETTINGS_FILE: tmpFile('settings.json'),
+    REDROID_FORGE_LOCAL_ADMIN_USER: 'bootstrap-admin',
+    REDROID_FORGE_LOCAL_ADMIN_PASSWORD: 'bootstrap-password',
+    ...vars,
+  };
   const prev = {};
   for (const [k, v] of Object.entries(vars)) { prev[k] = process.env[k]; process.env[k] = v; }
   try {
