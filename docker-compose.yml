@@ -14,8 +14,15 @@ services:
         # rebuild as the rollback if that one turns out to regress something.
         REDROID_HWENC_VERSION: ${REDROID_HWENC_VERSION:-v0.4.0}
     container_name: ${CONTAINER_NAME:-redroid-forge}
+    # SECURITY: these three lines, plus the Docker socket in `volumes:` below, give this container
+    # root-equivalent access to the host. That is what managing privileged Android containers,
+    # binder, kernel modules, GPU devices and iptables takes. Each one, and what it is used for, is
+    # listed in docs/SECURITY-MODEL.md -- read it before exposing anything beyond 127.0.0.1.
+    # privileged: binder, kernel modules, iptables (port knocking), GPU devices.
     privileged: true
+    # pid host: manage the host processes this app starts (VA-API daemon, its own fwknopd, scrcpy).
     pid: host
+    # network host: listen on the host's real interfaces and manage its iptables rules.
     network_mode: host
     environment:
       - PORT=${PORT:-8080}
@@ -26,9 +33,10 @@ services:
       # is clicking through it exactly which .env to edit, instead of a vague "find your .env
       # somewhere".
       - REDROID_FORGE_REPO_DIR=${PWD}
-      # Localhost-only by default (docs/ROADMAP.md Phase 6) -- there is no auth yet (Phase 7),
-      # so whoever can reach this is able to create/delete/operate every instance. Set to
-      # 0.0.0.0 or a specific interface address only once that risk is actually wanted.
+      # Localhost-only by default (docs/ROADMAP.md Phase 6). With REDROID_FORGE_AUTH=none (the
+      # default, see below) whoever can reach this is able to create/delete/operate every
+      # instance, and an admin can become root on the host (docs/SECURITY-MODEL.md). Turn on
+      # login ("local" and/or "oidc") BEFORE setting this to 0.0.0.0 or a LAN/VPN address.
       - REDROID_FORGE_BIND_HOST=${REDROID_FORGE_BIND_HOST:-127.0.0.1}
       - ADB_PORT_START=${ADB_PORT_START:-5555}
       - ADB_PORT_END=${ADB_PORT_END:-5595}
@@ -120,6 +128,9 @@ services:
       # code diverging from the other.
       - REDROID_FORGE_ICON_COLOR=${REDROID_FORGE_ICON_COLOR:-}
     volumes:
+      # SECURITY: root-equivalent by itself (anything that talks to the Docker socket can mount the
+      # host's / into a container). Needed to create, start, stop and delete the Android
+      # instances. See docs/SECURITY-MODEL.md.
       - /var/run/docker.sock:/var/run/docker.sock
       - /lib/modules:/lib/modules:ro
       - /dev/binderfs:/dev/binderfs

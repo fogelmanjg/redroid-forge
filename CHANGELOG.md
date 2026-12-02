@@ -28,6 +28,26 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Security
+- `backend/data/` is now owner-only: the directory `0700` and every JSON file in it `0600`. Before,
+  `session-secret.json`, `users.json` and `settings.json` (OIDC client secrets) were readable by any
+  local user of the host, who could forge an admin session and, through the Docker socket, reach
+  root. Existing installs are tightened automatically at the next start. Side effect: the files
+  belong to root, so reading them from the host needs root too.
+- The FFmpeg source tarball downloaded at build time is now checked against a pinned SHA-256
+  (taken from a GPG-verified release) before it is extracted; it used to be piped straight into
+  `tar`.
+
+### Docs
+- New `docs/SECURITY-MODEL.md` (+ `.es.md`): every permission the app and the instances get and
+  why, what it changes on the host, what it downloads and how each download is verified, telemetry
+  (none), roles, where secrets live, and how to remove it completely. Linked from a new "Security:
+  read this before installing" section in both READMEs.
+- New `SECURITY.md`: how to report a vulnerability privately (GitHub private reporting), and what is
+  by design rather than a vulnerability.
+- `docker-compose.yml`: each root-equivalent permission is commented; fixed a stale comment that
+  still said there was no authentication.
+
 ## [1.0.0] - 2026-12-02
 
 The first stable release. It has the same code as `1.0.0-rc.6`, which ran in production for five

@@ -136,6 +136,26 @@ aceptarlo se reintenta. Ver **Módulos** en la UI y la sección 5 de
 No hace falta instalar Node, sudoers especiales, ni nada más en el host — el propio contenedor
 de `redroid-forge` corre `--privileged --pid=host --network=host` y hace todo desde ahí.
 
+## Seguridad: leé esto antes de instalar
+
+**redroid-forge necesita un acceso equivalente a root sobre el host**, como cualquier herramienta
+que maneja Docker por vos: tiene el socket de Docker, corre privilegiado, y lo mismo cada instancia
+de Android. En la práctica:
+
+- **un admin de redroid-forge puede convertirse en root de la máquina**, así que dale admin solo a
+  quien le darías root;
+- **ADB en redroid no tiene autenticación**, así que quien llegue al puerto ADB de una instancia
+  también;
+- por eso, **por defecto, la interfaz web y todos los puertos ADB escuchan solo en `127.0.0.1`**,
+  el login está apagado hasta que lo activás, y exponer cualquier cosa a tu LAN, VPN o Internet es
+  una decisión explícita, interfaz por interfaz (con port knocking opcional para ADB).
+
+No hay telemetría; las pocas descargas salientes están listadas y verificadas. El panorama completo
+— cada permiso y por qué, qué cambia en el host, qué descarga, dónde guarda los secretos, los
+puntos débiles conocidos y cómo desinstalarlo por completo — está en
+**[docs/SECURITY-MODEL.es.md](docs/SECURITY-MODEL.es.md)**. Para reportar un problema, ver
+[SECURITY.md](SECURITY.md).
+
 ## Llevar la imagen redroid a esta PC
 
 La mayoría de las imágenes del catálogo (incluida la default, `redroid/redroid:15.0.0-latest`) son

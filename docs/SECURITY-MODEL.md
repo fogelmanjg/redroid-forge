@@ -1,0 +1,154 @@
+# Security model: what redroid-forge can do on your host
+
+*[Leer en castellano](SECURITY-MODEL.es.md)*
+
+This page is written for someone who does not know the author and wants to decide, before
+installing, whether to trust this software on their machine. It answers the questions a careful
+person would ask, including the uncomfortable ones. Nothing here is hidden elsewhere in the code.
+
+## The short answer
+
+**redroid-forge needs root-equivalent access to the host.** Treat it like any other tool that
+manages Docker for you (Portainer, Coolify, CasaOS…): whoever is an *admin* in redroid-forge, or can
+reach an instance's ADB port, can effectively become root on the machine. That is not a bug that
+will be fixed later; it is what running Android in containers with GPU access, binder and firewall
+rules requires.
+
+What keeps that safe is that, **by default, nothing is reachable from outside the host itself**:
+
+- the web UI listens on `127.0.0.1` only;
+- every instance's ADB port listens on `127.0.0.1` only;
+- exposing either one to a LAN, a VPN or the Internet is always an explicit choice you make, per
+  interface.
+
+If you only ever open it on the host itself (or through your own reverse proxy with login in
+front), the extra risk is small. If you expose it, turn on login first (see below).
+
+## What the app container gets, and why
+
+From [`docker-compose.yml`](../docker-compose.yml):
+
+| Permission | What it is used for | What it means |
+|---|---|---|
+| `/var/run/docker.sock` | Creating, starting, stopping and deleting the Android instances; short-lived helper containers for backups | **Root-equivalent by itself**: anything that can talk to the Docker socket can mount `/` of the host into a container |
+| `privileged: true` | Binder devices, loading kernel modules (`binder_linux`, `mac80211_hwsim`, the optional `virt_wifi`), iptables rules for port knocking, GPU devices | Every device and every capability of the host |
+| `pid: host` | Seeing and managing host processes it starts: the VA-API video daemon, its own `fwknopd`, scrcpy sessions | Can see and signal any process on the host |
+| `network_mode: host` | Listening on real interfaces, iptables, port knocking | Shares the host's network stack |
+| `/lib/modules` (read-only) | Loading kernel modules that match the running kernel | — |
+| `/sys/fs/cgroup` (read-only) | Reading each instance's real memory use (for the RAM shown inside Android) | Read access to the host's cgroup tree |
+| `/dev/binderfs` | Binder devices for Android | — |
+| `./backend/data` | All of redroid-forge's own state | See "Where it keeps secrets" |
+
+The app container itself runs as **root** inside the container (no `USER` in the Dockerfile).
+Given the Docker socket, running it as another user would not change the outcome.
+
+## What each Android instance gets
+
+Every instance is a `redroid` container started with **`Privileged: true`** (that is how redroid
+reaches `/dev/dri` and binder; the alternative, listing devices by hand, breaks on many GPUs).
+
+Consequences you should know about:
+
+- **ADB in redroid has no authentication.** Whoever can connect to an instance's ADB port gets a
+  shell, and `adb root` works. Combined with the privileged container, **ADB access to an instance
+  should be considered root access to the host.**
+- That is why ADB ports bind to `127.0.0.1` by default, and why the per-instance network panel lets
+  you put them behind **port knocking** (fwknop) when you do expose them: the port stays closed
+  until an authenticated user of the web UI opens it for a limited time.
+- Apps *inside* Android are sandboxed by Android as usual. A malicious app is not, by itself, a way
+  out to the host; an attacker with ADB is.
+
+## What it changes on the host
+
+While running, redroid-forge may:
+
+- **load kernel modules:** `binder_linux` (needed), `mac80211_hwsim` (only for images with fake
+  WiFi), `virt_wifi` (only if you build and enable that experimental module);
+- **add iptables rules:** in the `DOCKER-USER` chain (to gate ADB ports per interface) and in its
+  own chain `REDROID_FORGE_FWKNOP_INPUT` (port knocking). It never flushes chains it did not
+  create; a host that already runs its own `fwknopd` (for SSH, for example) is detected and left
+  alone;
+- **create Docker containers, images and volumes** for the instances, named after them;
+- **change permissions** (`chmod`) of the files it generates for instances (meminfo, CPU info,
+  sockets of its own video daemons).
+
+It does **not** install packages on the host, edit files in `/etc`, add systemd units, create
+users or touch sudoers. The Doctor page tells you the exact command when something on the host is
+missing; it never runs `apt` or changes host configuration for you. (Two optional, NVIDIA-only or
+experimental modules, `nvenc` and `venus3d`, need a helper daemon on the host: the Doctor shows the
+systemd unit and commands, and you install them yourself, or not.)
+
+## What it downloads, and from where
+
+At **build time** (`docker compose up --build`), from the [`Dockerfile`](../Dockerfile):
+
+| What | From | Verified |
+|---|---|---|
+| Base image `node:22-alpine` and Alpine packages | Docker Hub, Alpine mirrors | By tag (not pinned by digest) |
+| FFmpeg 8.0.1 source (built LGPL-only) | `ffmpeg.org` over HTTPS | **SHA-256 pinned** (taken from a GPG-verified release) |
+| VA-API encoder daemon | `github.com/fogelmanjg/redroid-hwenc`, at a fixed tag | By tag |
+| `scrcpy-server` 5.0.1 | Genymobile's GitHub releases | **SHA-256 pinned** |
+| npm dependencies (`express`, `dockerode`, `openid-client`, `sharp`, `opusscript`) | npm registry | `package-lock.json` |
+
+At **run time**, only these, and only when the feature is used:
+
+| What | When | Verified |
+|---|---|---|
+| redroid images (`redroid/redroid:*`) | When you create an instance with an image you do not have | Docker Hub |
+| Aurora Store APK | Only if you enable the `aurora-store` module on an instance | Fixed version, **SHA-256 pinned**, from F-Droid |
+| Known-combinations database | Once a day by default (disable with `REDROID_FORGE_DB_CHECK=0`), from `fogelmanjg/redroid-forge-db` releases | **Signature verified** before parsing; applying it is always a manual action |
+| Latest-release check | Only when you press the button; never automatic | Read-only call to the GitHub API |
+
+Modules that need third-party, non-free files (Google Apps, ARM translation) **never download
+them**: you provide the files, they are checked against a SHA-256 list, and the module only runs
+after you accept a contract that says exactly what it does.
+
+## Does it phone home?
+
+No telemetry, no analytics, no accounts on a server of the author. The only outgoing requests are
+the ones in the table above. The two GitHub ones are plain anonymous downloads with default HTTP
+headers (the release check adds `User-Agent: redroid-forge`, which the GitHub API requires); there
+is no identifier of your installation in them. GitHub sees your IP address, as with any download.
+
+## Logging in and who can do what
+
+- **`REDROID_FORGE_AUTH=none` is the default.** With no login, whoever reaches the web UI can do
+  everything, including deleting instances. That is acceptable only while it listens on
+  `127.0.0.1`.
+- Before exposing the UI, switch to **`local`** (built-in accounts, scrypt-hashed passwords) or
+  **`oidc`** (Keycloak, Google, any OIDC provider), or both.
+- Three roles: **viewer** (sees and uses the instances it is given), **operator** (creates and
+  manages its own instances, within a CPU/RAM quota) and **admin**. Only admins change settings,
+  modules and network exposure. Because of everything above, **give admin only to people you
+  would give root on that machine.**
+- New OIDC identities start with **no role** until an admin grants one.
+
+## Where it keeps secrets
+
+Everything is under `backend/data/` in your checkout:
+
+- `session-secret.json`: the key that signs login cookies;
+- `users.json`: local accounts (scrypt hashes, never plain passwords);
+- `settings.json`: settings, including OIDC client secrets if you configure them;
+- `fwknop/`: port-knocking keys (written with `0600` permissions).
+
+Since 1.0.1 the `backend/data/` directory is owner-only (`0700`) and every JSON file in it
+`0600`, so other local users of the host cannot read them. Installs from before 1.0.1 are
+tightened automatically at the next start. One side effect: the files belong to `root` (the
+container's user), so to look at them from the host you need `sudo`.
+
+## Removing it completely
+
+1. Delete the instances from the UI: that removes each container and its Android data volume. (If
+   you remove the `redroid-*` containers by hand instead, also `docker volume rm` their volumes.)
+2. `docker compose down` in the checkout, then delete the checkout (that removes `backend/data`,
+   backups included: copy them first if you want them).
+3. Optionally `docker image rm` the redroid images and the `redroid-forge` image.
+4. iptables rules it added go away with a reboot (they are not persisted); kernel modules it
+   loaded are unloaded at reboot too.
+
+Nothing else stays on the host.
+
+## Reporting a security problem
+
+See [`SECURITY.md`](../SECURITY.md).
