@@ -26,6 +26,11 @@ services:
     network_mode: host
     environment:
       - PORT=${PORT:-8080}
+      # This container's own name, so the app can find its own image and run the shared VA-API
+      # daemon in a separate, long-lived container (redroid-forge-vaapi) instead of as a child
+      # process: open scrcpy sessions then survive updates and rebuilds of this container (#44,
+      # backend/src/lib/vaapiSidecar.js). Keep it equal to container_name above.
+      - REDROID_FORGE_SELF_CONTAINER=${CONTAINER_NAME:-redroid-forge}
       # Display-only (26/10/2026, setup wizard) -- the directory `docker compose` was run from
       # is where .env and this very file live, by Compose's own convention (same assumption the
       # BACKUPS_DIR/MEMINFO_FIX_DIR defaults further down already make). The running container

@@ -59,8 +59,10 @@ function scheduleDaemonRestart(uptimeMs) {
   if (restartTimer.unref) restartTimer.unref();
 }
 
-// Orderly shutdown: it stops relaunching and kills the daemon.
+// Orderly shutdown: it stops relaunching and kills the daemon. In-process mode only: the daemon's
+// own container (#44) is deliberately left running, so sessions survive the app stopping.
 function stopDaemon() {
+  if (sidecarMode()) return;
   daemonWanted = false;
   if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
   if (daemonProcess) daemonProcess.kill();
@@ -80,6 +82,28 @@ function stopDaemon() {
 // and its resident memory (read from /proc -- the app shares the host's PID namespace, see
 // docker-compose.yml's `pid: host`). Never throws: anything unreadable is just null.
 async function daemonStatus() {
+  if (sidecarMode()) {
+    let c = null;
+    try { c = await sidecar().inspectByName(SIDECAR_NAME); } catch { /* Docker unreachable: report as not running */ }
+    let rssKb = null;
+    if (c && c.running && c.pid) {
+      try {
+        const m = /VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${c.pid}/status`, 'utf-8'));
+        if (m) rssKb = Number(m[1]);
+      } catch { /* gone between the check and the read */ }
+    }
+    const legacy = !c && await socketAnswers();
+    return {
+      running: Boolean(c && c.running) || legacy,
+      managedHere: Boolean(c && c.owner === SELF_CONTAINER),
+      adopted: Boolean(c && c.owner !== SELF_CONTAINER) || legacy,
+      pid: c && c.running ? c.pid : null,
+      startedAt: c && c.running ? c.startedAt : null,
+      rssKb,
+      socketPath: SOCKET_PATH,
+      container: c ? SIDECAR_NAME : null,
+    };
+  }
   const own = daemonProcess !== null && !daemonProcess.killed;
   let rssKb = null;
   if (own && daemonProcess.pid) {
@@ -101,6 +125,13 @@ async function daemonStatus() {
 }
 
 async function restartDaemonWithCurrentSettings() {
+  if (sidecarMode()) {
+    // An explicit action from Settings: recreate it with the current settings even if another
+    // forge created it (sidecar().remove waits for the old one to exit first).
+    if (sidecarEnsuring) await sidecarEnsuring.catch(() => {});
+    sidecarEnsuring = ensureSidecarDaemon({ force: true }).finally(() => { sidecarEnsuring = null; });
+    return sidecarEnsuring;
+  }
   const old = daemonProcess;
   daemonWanted = false;
   if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
@@ -206,7 +237,122 @@ function socketAnswers(socketPath = SOCKET_PATH, timeoutMs = 1000) {
   });
 }
 
+// ---- The daemon in its own container (#44) -- see vaapiSidecar.js for why ----
+//
+// Used when REDROID_FORGE_SELF_CONTAINER names this app's container (docker-compose.yml sets it);
+// otherwise everything below falls back to the in-process daemon of before.
+const sidecarLib = require('./vaapiSidecar');
+const SELF_CONTAINER = process.env.REDROID_FORGE_SELF_CONTAINER || '';
+const SIDECAR_NAME = sidecarLib.containerNameFor(VAAPI_ROOT);
+let sidecarApi = null; // lazily: requiring dockerode's client is not free, and tests never need it
+let sidecarReady = false; // this process already checked/started it once
+let sidecarLogStream = null;
+let sidecarEnsuring = null;
+
+function sidecar() {
+  if (!sidecarApi) sidecarApi = sidecarLib.createSidecar(require('./dockerRuntime').docker);
+  return sidecarApi;
+}
+
+function sidecarMode() {
+  return Boolean(SELF_CONTAINER);
+}
+
+function myDaemonEnv() {
+  return sidecarLib.daemonEnv(process.env, { REDROID_FORGE_ENCODE_BACKEND: effectiveEncodeBackend() });
+}
+
+function myFingerprint(env = myDaemonEnv()) {
+  return sidecarLib.fingerprint({ binPath: DAEMON_BIN, libPaths: sidecarLib.daemonLibPaths(), env });
+}
+
+function followSidecarLogs(sinceSec) {
+  if (sidecarLogStream) { try { sidecarLogStream.destroy(); } catch { /* already closed */ } }
+  sidecarLogStream = null;
+  sidecar().followLogs(SIDECAR_NAME, (line, isErr) => (isErr ? warn(line) : log(line)), sinceSec)
+    .then((s) => {
+      sidecarLogStream = s;
+      // The stream ends when the container stops or is replaced; a Docker restart after a crash
+      // starts a new one, so look again a bit later (cheap: one inspect).
+      s.on('end', () => {
+        sidecarLogStream = null;
+        const t = setTimeout(() => {
+          sidecar().inspectByName(SIDECAR_NAME)
+            .then((c) => { if (c && c.running) followSidecarLogs(Math.floor(Date.now() / 1000)); })
+            .catch(() => {});
+        }, 5000);
+        if (t.unref) t.unref();
+      });
+    })
+    .catch((e) => warn(`could not follow the VA-API daemon's log: ${e.message}`));
+}
+
+async function waitForSocket(stillAlive) {
+  const deadline = Date.now() + DAEMON_START_TIMEOUT_MS;
+  while (!(await socketAnswers())) {
+    if (!(await stillAlive())) throw new Error(`The VA-API daemon died before opening its socket -- see: docker logs ${SIDECAR_NAME}`);
+    if (Date.now() > deadline) throw new Error(`The VA-API daemon did not open ${SOCKET_PATH} in time`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+async function createSidecarDaemon(env, fp) {
+  if (!fs.existsSync(DAEMON_BIN)) {
+    throw new Error(`VA-API daemon binary not found at ${DAEMON_BIN} (it should be built when the image is built, see backend/native/vaapi-daemon/Makefile)`);
+  }
+  const image = await sidecar().selfImage(SELF_CONTAINER);
+  fs.mkdirSync(VAAPI_ROOT, { recursive: true });
+  fs.chmodSync(VAAPI_ROOT, 0o777);
+  fs.rmSync(SOCKET_PATH, { force: true });
+  await sidecar().create({
+    name: SIDECAR_NAME, image, binPath: DAEMON_BIN, vaapiRoot: VAAPI_ROOT, socketPath: SOCKET_PATH,
+    env, fp, owner: SELF_CONTAINER,
+  });
+  followSidecarLogs(Math.floor(Date.now() / 1000) - 1);
+  await waitForSocket(async () => {
+    const c = await sidecar().inspectByName(SIDECAR_NAME);
+    return Boolean(c && c.running);
+  });
+  log(`VA-API daemon up in its own container ${SIDECAR_NAME}, listening on ${SOCKET_PATH}`);
+}
+
+async function ensureSidecarDaemon({ force = false } = {}) {
+  const env = myDaemonEnv();
+  const mine = myFingerprint(env);
+  const current = await sidecar().inspectByName(SIDECAR_NAME);
+  const action = force && current
+    ? 'replace'
+    : sidecarLib.decide({ container: current, socketAnswers: current ? true : await socketAnswers(), mine, me: SELF_CONTAINER });
+
+  if (action === 'reuse' || action === 'adopt') {
+    if (!sidecarReady) {
+      log(action === 'reuse'
+        ? `reusing the VA-API daemon container ${SIDECAR_NAME} (same daemon, open sessions kept)`
+        : `the VA-API daemon container ${SIDECAR_NAME} belongs to ${current.owner || 'another forge'} and runs a different daemon: using it as is`);
+      followSidecarLogs(Math.floor(Date.now() / 1000));
+    }
+    sidecarReady = true;
+    return;
+  }
+  if (action === 'adopt-legacy') {
+    if (!sidecarReady) log(`a VA-API daemon of another forge (in-process, older version) already serves ${SOCKET_PATH}: using it`);
+    sidecarReady = true;
+    return;
+  }
+  if (action === 'replace') {
+    warn(`replacing the VA-API daemon container ${SIDECAR_NAME} (${current.running ? 'the daemon changed' : 'it was not running'}): open video sessions drop and reconnect`);
+    await sidecar().remove(SIDECAR_NAME);
+  }
+  await createSidecarDaemon(env, mine);
+  sidecarReady = true;
+}
+
 async function ensureDaemonRunning() {
+  if (sidecarMode()) {
+    // Concurrent callers (several instances starting at once) share one check.
+    if (!sidecarEnsuring) sidecarEnsuring = ensureSidecarDaemon().finally(() => { sidecarEnsuring = null; });
+    return sidecarEnsuring;
+  }
   daemonWanted = true;
   if (isDaemonAlive()) return;
   if (daemonProcess === null && await socketAnswers()) {
