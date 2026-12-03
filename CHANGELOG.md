@@ -58,6 +58,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   dashboard, set `REDROID_FORGE_FRAME_ANCESTORS` to that dashboard's origin. Installs from before
   this version keep allowing any site until it is set, with a Doctor warning.
 
+### Fixed
+- The Instances tab keeps each instance's Start / Stop / Restart buttons in step with its state
+  (#57). An open edit panel (resources, restart, owners, storage, ADB access) used to stop the
+  refresh for the whole list, and one left open before switching to the Minimal or Viewers view
+  stopped it until the page was reloaded. Now the list keeps refreshing around an open panel,
+  without touching what is typed in it, and a panel that is no longer on screen is forgotten.
+
 ### Security
 - Instance backups are owner-only (`0600`) wherever the backup directory is, also when it is
   outside `backend/data`; older backups are tightened at the next start. A backup directory that

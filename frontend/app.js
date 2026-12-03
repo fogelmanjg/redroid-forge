@@ -1960,7 +1960,35 @@ function buildAdbAccessEditRow(inst) {
 // font) is "I already know how this is set up, just let me connect": name, status, address.
 // Row 2 (smaller) is everything else -- info chips AND every button, including the ones that
 // used to sit in their own always-visible column (device profile, register/mark-registered).
-async function loadInstances({ silent = false, fromCache = false } = {}) {
+// #57: edit panels exist only in the Full view's table, and a rename only in an instance's row: one
+// whose row is not on screen any more is closed, so it does not hold the refresh back. Only when it
+// is missing on two checks in a row: right after a click opens a panel, it is not drawn yet.
+let missingLastCheck = new Set();
+function forgetPanelsNotOnScreen() {
+  const panelOnScreen = (id) => instanceViewMode === 'full'
+    && document.querySelector(`#instances-table tr[data-edit-row="${CSS.escape(id)}"]`) !== null;
+  const open = {
+    resources: [openNoRestartId, panelOnScreen], restart: [openRestartId, panelOnScreen],
+    owners: [openOwnersId, panelOnScreen], storage: [openStorageId, panelOnScreen],
+    adb: [openAdbAccessId, panelOnScreen],
+    rename: [openRenameId, (id) => document.querySelector(`input[data-rename-for="${CSS.escape(id)}"]`) !== null],
+  };
+  const missing = new Set();
+  for (const [name, [id, onScreen]] of Object.entries(open)) {
+    if (id === null || onScreen(id)) continue;
+    const key = `${name}:${id}`;
+    if (!missingLastCheck.has(key)) { missing.add(key); continue; }
+    if (name === 'resources') openNoRestartId = null;
+    else if (name === 'restart') openRestartId = null;
+    else if (name === 'owners') openOwnersId = null;
+    else if (name === 'storage') openStorageId = null;
+    else if (name === 'adb') openAdbAccessId = null;
+    else openRenameId = null;
+  }
+  missingLastCheck = missing;
+}
+
+async function loadInstances({ silent = false, fromCache = false, keepEditRows = false } = {}) {
   const table = $('#instances-table');
   const tbody = $('#instances-table tbody');
   const grid = $('#instances-grid');
@@ -2251,6 +2279,7 @@ async function loadInstances({ silent = false, fromCache = false } = {}) {
       // Row 1: name, status, address (host:adbPort -- click to copy, same as the Android
       // ID copy-on-click pattern) ---
       const trPrimary = document.createElement('tr');
+      trPrimary.dataset.instanceRow = inst.id;
       trPrimary.className = 'instance-row-primary';
       const tdPrimary = document.createElement('td');
       const primary = document.createElement('div');
@@ -2274,6 +2303,7 @@ async function loadInstances({ silent = false, fromCache = false } = {}) {
           nameInput.type = 'text';
           nameInput.value = inst.name;
           nameInput.className = 'instance-name-edit';
+          nameInput.dataset.renameFor = inst.id;
           nameInput.maxLength = 40;
 
           const saveBtn = document.createElement('button');
@@ -2400,6 +2430,7 @@ async function loadInstances({ silent = false, fromCache = false } = {}) {
 
       // --- Row 2: every other info chip, then every button ---
       const trSecondary = document.createElement('tr');
+      trSecondary.dataset.instanceRow = inst.id;
       trSecondary.className = 'instance-row-secondary';
       const tdSecondary = document.createElement('td');
       const secondary = document.createElement('div');
@@ -2592,11 +2623,12 @@ async function loadInstances({ silent = false, fromCache = false } = {}) {
 
       rows.appendChild(trPrimary);
       rows.appendChild(trSecondary);
-      if (openNoRestartId === inst.id) rows.appendChild(buildResourcesEditRow(inst, instances));
-      if (openRestartId === inst.id) rows.appendChild(buildRestartEditRow(inst));
-      if (openOwnersId === inst.id) rows.appendChild(buildOwnersEditRow(inst, directoryCache));
-      if (openStorageId === inst.id) rows.appendChild(buildStorageEditRow(inst));
-      if (openAdbAccessId === inst.id) rows.appendChild(buildAdbAccessEditRow(inst));
+      const editRow = (tr) => { tr.dataset.editRow = inst.id; rows.appendChild(tr); };
+      if (openNoRestartId === inst.id) editRow(buildResourcesEditRow(inst, instances));
+      if (openRestartId === inst.id) editRow(buildRestartEditRow(inst));
+      if (openOwnersId === inst.id) editRow(buildOwnersEditRow(inst, directoryCache));
+      if (openStorageId === inst.id) editRow(buildStorageEditRow(inst));
+      if (openAdbAccessId === inst.id) editRow(buildAdbAccessEditRow(inst));
     }
     const scrollBefore = window.scrollY; // a background refresh must never move the page
     if (isViewers) {
@@ -2629,6 +2661,19 @@ async function loadInstances({ silent = false, fromCache = false } = {}) {
       grid.replaceChildren(cards);
       // "fit" needs the grid's real width, which is 0 while it was still hidden: once more on screen.
       if (viewersFit) requestAnimationFrame(resizeViewerCaptures);
+    } else if (keepEditRows) {
+      // #57: an edit panel is open. Its rows (and whatever is typed in them) are left alone; only
+      // the instances' own rows are swapped for the fresh ones, so states and buttons stay current.
+      const fresh = new Map();
+      for (const tr of rows.querySelectorAll('tr[data-instance-row]')) {
+        if (!fresh.has(tr.dataset.instanceRow)) fresh.set(tr.dataset.instanceRow, []);
+        fresh.get(tr.dataset.instanceRow).push(tr);
+      }
+      for (const [id, newRows] of fresh) {
+        const oldRows = [...tbody.querySelectorAll(`tr[data-instance-row="${CSS.escape(id)}"]`)];
+        if (oldRows.length !== newRows.length) continue; // appeared or vanished: the next full draw
+        oldRows.forEach((tr, i) => tr.replaceWith(newRows[i]));
+      }
     } else {
       tbody.replaceChildren(rows);
     }
@@ -4329,9 +4374,18 @@ AuthUi.ready.then(() => {
   // table from the server's last-known values, which would silently wipe out whatever the user
   // already typed/checked there before they got to click Apply; found for real, 22/10/2026) nor
   // when the browser tab is hidden.
+  //
+  // #57: an open edit panel no longer stops the refresh: the instances' own rows keep updating
+  // around it (keepEditRows), so the Start / Stop / Restart buttons follow the state. And a panel
+  // or a rename that is no longer on screen (another view mode, filtered out, instance gone) is
+  // forgotten instead of pausing the refresh until the page is reloaded.
   setInterval(() => {
     const onInstances = currentTab === 'instances' && !$('#tab-instances details.dropdown[open]');
     const dialogOpen = $$('dialog').some((d) => d.open);
-    if (onInstances && !dialogOpen && openNoRestartId === null && openRestartId === null && openOwnersId === null && openStorageId === null && openAdbAccessId === null && openRenameId === null && !document.hidden) loadInstances({ silent: true });
+    if (!onInstances || dialogOpen || document.hidden) return;
+    forgetPanelsNotOnScreen();
+    if (openRenameId !== null) return; // typing a new name in the instance's own row
+    const panelOpen = [openNoRestartId, openRestartId, openOwnersId, openStorageId, openAdbAccessId].some((id) => id !== null);
+    loadInstances({ silent: true, keepEditRows: panelOpen });
   }, 4000);
 });
