@@ -33,7 +33,7 @@ test('no cache: uses the snapshot', () => {
 });
 
 test('cache with a higher serial: the updated one wins', () => {
-  const nueva = { ...clone(snapshot), serial: snapshot.serial + 1 };
+  const nueva = { ...clone(snapshot), serial: snapshot.serial + 1, minForgeVersion: '0.1.0' };
   const r = knownDbStore.loadCurrent(setup({ cache: nueva }));
   assert.strictEqual(r.source, 'actualizada');
   assert.strictEqual(r.db.serial, snapshot.serial + 1);
@@ -83,24 +83,56 @@ test('validate: malformed checks are rejected', () => {
   assert.throws(() => knownDb.validateDatabase(db), (e) => /invalid result/.test(e.message) && /without "id"/.test(e.message));
 });
 
-test('real snapshot: hwenc on the official base is "oficial" on AMD and Intel, "comunidad" on NVIDIA', () => {
-  const input = { baseDigest: snapshot.bases[0].digest, modulos: { hwenc: snapshot.combinaciones.find((c) => c.id === 'redroid15-hwenc').modulos.hwenc } };
-  for (const vendor of ['amd', 'intel']) {
-    assert.strictEqual(knownDb.resolve(snapshot, { ...input, hostGpuVendor: vendor }).nivel, 'oficial', vendor);
-  }
-  const nv = knownDb.resolve(snapshot, { ...input, hostGpuVendor: 'nvidia' });
-  assert.strictEqual(nv.nivel, 'comunidad');
-  assert.match(nv.motivos[0], /validated on amd, intel/);
+// #55: verdicts come from the GPU family (from the host's PCI id) and GPU mode, and a subset of a
+// validated combination is validated too.
+const RENOIR = '1002:1638'; // Ryzen 7 5700G (Cezanne): family "renoir"
+const POLARIS = '1002:67df'; // RX 480: family "polaris10"
+const TGL = '8086:9a49'; // Iris Xe: family "tgl"
+const comboOf = (id) => snapshot.combinaciones.find((c) => c.id === id);
+const inputOf = (c, extra = {}) => ({ baseDigest: snapshot.bases[0].digest, gappsId: c.gapps, modulos: { ...c.modulos }, ...extra });
+
+test('real snapshot: hwenc 4 is "oficial" in host mode on polaris10 and tgl, not on renoir, nor in guest mode', () => {
+  const input = inputOf(comboOf('redroid15-hwenc'), { gpuMode: 'host' });
+  for (const pci of [POLARIS, TGL]) assert.strictEqual(knownDb.resolve(snapshot, { ...input, hostGpuPci: pci }).nivel, 'oficial', pci);
+  assert.strictEqual(knownDb.resolve(snapshot, { ...input, hostGpuPci: RENOIR }).nivel, 'comunidad');
+  assert.strictEqual(knownDb.resolve(snapshot, { ...input, gpuMode: 'guest', hostGpuPci: POLARIS }).nivel, 'comunidad');
 });
 
-test('real snapshot: GApps on the official base is "oficial" on AMD (validated), "comunidad" on Intel, and an unknown package has no support', () => {
-  const combo = snapshot.combinaciones.find((c) => c.id === 'redroid15-gapps');
-  const input = { baseDigest: snapshot.bases[0].digest, gappsId: combo.gapps, modulos: combo.modulos };
-  assert.strictEqual(knownDb.resolve(snapshot, { ...input, hostGpuVendor: 'amd' }).nivel, 'oficial');
-  const intel = knownDb.resolve(snapshot, { ...input, hostGpuVendor: 'intel' });
-  assert.strictEqual(intel.nivel, 'comunidad');
-  assert.match(intel.motivos[0], /validated on amd/);
-  assert.strictEqual(knownDb.resolve(snapshot, { ...input, gappsId: 'mi-paquete', hostGpuVendor: 'amd' }).nivel, 'sin-soporte');
+test('real snapshot: a GPU in no family gets nothing official in host mode, and says why', () => {
+  const r = knownDb.resolve(snapshot, { ...inputOf(comboOf('redroid15-hwenc'), { gpuMode: 'host' }), hostGpuPci: '10de:1c82' });
+  assert.strictEqual(r.nivel, 'comunidad');
+  assert.match(r.motivos.join(' '), /not in any GPU family/);
+});
+
+test('real snapshot: the production combinations, and their subsets, are "oficial" on renoir in host mode', () => {
+  const cifi = comboOf('redroid15-gapps-hwenc-armtranslation-aurorastore');
+  const exact = knownDb.resolve(snapshot, { ...inputOf(cifi), gpuMode: 'host', hostGpuPci: RENOIR });
+  assert.strictEqual(exact.nivel, 'oficial');
+  assert.strictEqual(exact.cobertura.exacta, true);
+  assert.strictEqual(exact.cobertura.familia, 'renoir');
+  // pvz2 without arm-translation: a subset of retrato-foto's combination
+  const pvz = comboOf('redroid15-gapps-hwenc-armtranslation-wifiinterno');
+  const mods = { ...pvz.modulos };
+  delete mods['arm-translation'];
+  const sub = knownDb.resolve(snapshot, { ...inputOf(pvz), modulos: mods, gpuMode: 'host', hostGpuPci: RENOIR });
+  assert.strictEqual(sub.nivel, 'oficial');
+  assert.deepStrictEqual(sub.cobertura.faltan, ['arm-translation']);
+  // hwenc 10 alone: covered (its own entry was pruned as redundant)
+  const hw = knownDb.resolve(snapshot, { baseDigest: snapshot.bases[0].digest, modulos: { hwenc: cifi.modulos.hwenc }, gpuMode: 'host', hostGpuPci: RENOIR });
+  assert.strictEqual(hw.nivel, 'oficial');
+  assert.strictEqual(hw.cobertura.faltan.filter((m) => m === 'gapps').length, 1); // package + module, named once
+  // antimater (aurora-store + wifi-interno together): every piece validated, no combination has both
+  const all = { ...cifi.modulos, ...pvz.modulos };
+  assert.strictEqual(knownDb.resolve(snapshot, { ...inputOf(cifi), modulos: all, gpuMode: 'host', hostGpuPci: RENOIR }).nivel, 'piezas-validadas');
+});
+
+test('real snapshot: GApps 2 is "oficial" on polaris10 in both modes; in guest mode the GPU family does not matter; an unknown package has no support', () => {
+  const combo = comboOf('redroid15-gapps');
+  const input = inputOf(combo);
+  assert.strictEqual(knownDb.resolve(snapshot, { ...input, gpuMode: 'host', hostGpuPci: POLARIS }).nivel, 'oficial');
+  assert.strictEqual(knownDb.resolve(snapshot, { ...input, gpuMode: 'host', hostGpuPci: TGL }).nivel, 'comunidad');
+  assert.strictEqual(knownDb.resolve(snapshot, { ...input, gpuMode: 'guest', hostGpuPci: TGL }).nivel, 'oficial');
+  assert.strictEqual(knownDb.resolve(snapshot, { ...input, gappsId: 'mi-paquete', gpuMode: 'host', hostGpuPci: POLARIS }).nivel, 'sin-soporte');
   // the package's sha256 is the digest of its files (the same rule the validator enforces)
   const pkg = snapshot.paquetes.find((p) => p.id === combo.gapps);
   assert.strictEqual(require('../src/lib/fileBundle').bundleDigest(pkg.archivos), pkg.sha256);

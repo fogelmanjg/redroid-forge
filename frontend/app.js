@@ -1509,7 +1509,15 @@ function buildSupportCell(inst) {
   };
   chip.classList.add(soporte.nivel);
   chip.textContent = t(niveles[soporte.nivel] || soporte.nivel);
-  if (soporte.nivel === 'oficial') {
+  if (soporte.nivel === 'oficial' && soporte.cobertura) {
+    // #55: what the verdict rests on -- "Android 15 · host · renoir · gapps, hwenc, ..." -- and, when
+    // this instance has fewer modules than that combination, which ones it lacks.
+    const c = soporte.cobertura;
+    const mods = [...(c.gapps ? ['gapps'] : []), ...c.modulos.filter((m) => m !== 'gapps')];
+    const line = [`Android ${c.androidVersion}`, c.gpuMode, c.familia, mods.join(', ') || null].filter(Boolean).join(' · ');
+    chip.title = `${t('instances.soporte.hintOficialBase', { combo: c.combinacion })}\n${line}`
+      + (c.exacta ? '' : `\n${t('instances.soporte.hintOficialSubset', { missing: c.faltan.join(', ') })}`);
+  } else if (soporte.nivel === 'oficial') {
     chip.title = t('instances.soporte.hintOficial', { combo: soporte.combinacion || '' });
   } else {
     const reasons = (soporte.motivos || []).join('; ');

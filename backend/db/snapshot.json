@@ -1,8 +1,8 @@
 {
-  "schemaVersion": 1,
-  "serial": 11,
-  "generatedAt": "2026-11-22T02:15:39Z",
-  "minForgeVersion": "0.1.0",
+  "schemaVersion": 2,
+  "serial": 14,
+  "generatedAt": "2026-12-03T00:00:00Z",
+  "minForgeVersion": "1.1.0",
   "bases": [
     {
       "id": "redroid-15-2025-06-27",
@@ -630,7 +630,8 @@
           "hardware": {
             "vendor": "amd",
             "gpu": "Radeon RX 480 (Polaris10)",
-            "driver": "radeonsi"
+            "driver": "radeonsi",
+            "familia": "polaris10"
           },
           "fecha": "2026-10-22",
           "forgeVersion": "0.1.0",
@@ -653,13 +654,15 @@
             }
           ],
           "notas": "pvz2 against this exact ext15 package tested later, through redroid-forge's actual creation API -- see the next validation entry.",
-          "evidencia": "https://github.com/fogelmanjg/redroid-ndk-translation/blob/main/docs/COMPATIBILITY.md"
+          "evidencia": "https://github.com/fogelmanjg/redroid-ndk-translation/blob/main/docs/COMPATIBILITY.md",
+          "gpuMode": null
         },
         {
           "hardware": {
             "vendor": "amd",
             "gpu": "Ryzen 5700G (Renoir, iGPU)",
-            "driver": "radeonsi"
+            "driver": "radeonsi",
+            "familia": "renoir"
           },
           "fecha": "2026-10-23",
           "forgeVersion": "0.1.0",
@@ -672,7 +675,8 @@
             }
           ],
           "notas": "Created and tested through redroid-forge's actual API (POST /api/instances with modules [\"arm-translation\", \"wifi-interno-virtwifi\"]), gpuMode=guest (software rendering) -- not a manual/ad-hoc test. Same session also validated wifi-interno-virtwifi end to end for the first time through the real module system (see project_redroid_wifi_interno in the project's memory for that module's own history).",
-          "evidencia": "https://github.com/fogelmanjg/redroid-forge (commit b1424f0)"
+          "evidencia": "https://github.com/fogelmanjg/redroid-forge (commit b1424f0)",
+          "gpuMode": "guest"
         }
       ],
       "problemasConocidos": [
@@ -696,7 +700,6 @@
       "gapps": "gapps-sdk35-r09-x86_64",
       "magisk": null,
       "modulos": {
-        "redroid-gralloc-fix": 3,
         "hwenc": 10,
         "gapps": 3,
         "arm-translation": 3,
@@ -708,7 +711,8 @@
           "hardware": {
             "vendor": "amd",
             "gpu": "AMD Radeon Graphics (Cezanne, integrated -- Ryzen 7 5700G)",
-            "driver": "radeonsi"
+            "driver": "radeonsi",
+            "familia": "renoir"
           },
           "fecha": "2026-11-17",
           "forgeVersion": "0.10.0",
@@ -730,13 +734,15 @@
               "detalle": "switching from software to hardware encode (this combination's hwenc module) measured as freeing ~40% of one core per instance -- the actual bottleneck for this specific game is its own CPU-bound logic (Unity's engine), not the encode"
             }
           ],
-          "notas": "Not a dedicated test campaign like the hwenc/gapps entries above -- real production use of the exact combination behind the jg-dashboard -> redroid-forge-prod migration (see project memory, 17/11/2026). The user module `cifi` (the per-instance watchdog) is deliberately left out of `modulos`: user modules are excluded from the known-combinations signature by design (see MODULE-AUTHORING.md's esModuloDeUsuario), not because it was absent on the real instances -- both cifi and cifi-nuevo actually run it."
+          "notas": "Not a dedicated test campaign like the hwenc/gapps entries above -- real production use of the exact combination behind the jg-dashboard -> redroid-forge-prod migration (see project memory, 17/11/2026). The user module `cifi` (the per-instance watchdog) is deliberately left out of `modulos`: user modules are excluded from the known-combinations signature by design (see MODULE-AUTHORING.md's esModuloDeUsuario), not because it was absent on the real instances -- both cifi and cifi-nuevo actually run it.",
+          "gpuMode": "host"
         },
         {
           "hardware": {
             "vendor": "amd",
             "gpu": "AMD Radeon Graphics (Cezanne, integrated -- Ryzen 7 5700G)",
-            "driver": "radeonsi"
+            "driver": "radeonsi",
+            "familia": "renoir"
           },
           "fecha": "2026-11-21",
           "forgeVersion": "1.0.0-beta.3",
@@ -758,7 +764,33 @@
               "detalle": "updating the app (1.0.0-beta.2 -> beta.3) with both instances left running: the hwenc daemon and the cifi watchdogs came back on their own at app start, no instance restarted"
             }
           ],
-          "notas": "Second validation of the same combination: what changed underneath (hwenc daemon v0.3.0 and its Android component with stream_id) on the same production host and the same two real instances. Module manifest versions are unchanged."
+          "notas": "Second validation of the same combination: what changed underneath (hwenc daemon v0.3.0 and its Android component with stream_id) on the same production host and the same two real instances. Module manifest versions are unchanged.",
+          "gpuMode": "host"
+        },
+        {
+          "hardware": {
+            "vendor": "amd",
+            "gpu": "AMD Radeon Graphics (Cezanne, integrated -- Ryzen 7 5700G)",
+            "driver": "radeonsi",
+            "familia": "renoir"
+          },
+          "fecha": "2026-11-27",
+          "forgeVersion": "1.0.0-rc.6",
+          "resultado": "ok",
+          "chequeos": [
+            {
+              "id": "gralloc-fix.aplicado",
+              "resultado": "ok",
+              "detalle": "cifi, cifi-nuevo and herotale on redroid-forge-prod restarted on 27/11 to take redroid-gralloc-fix 4: Doctor reports both the 10-bit and the YV12 parts applied, Android booted, internet works, and the cifi watchdog keeps the game open"
+            },
+            {
+              "id": "gralloc-fix.yv12-video-real",
+              "resultado": "ok",
+              "detalle": "the YV12 part was validated with real video ads on the same host, GPU and image in the wifi-interno combination (retrato-foto, more than 35 h with no Android restart). This combination differs only in aurora-store, which has nothing to do with graphics buffers"
+            }
+          ],
+          "notas": "Version 4 of redroid-gralloc-fix adds the YV12 video layout fix on top of version 3. The earlier validations in this file were made with version 3, and the rest of the combination is unchanged.",
+          "gpuMode": "host"
         }
       ],
       "problemasConocidos": []
@@ -769,7 +801,6 @@
       "gapps": "gapps-sdk35-r09-x86_64",
       "magisk": null,
       "modulos": {
-        "redroid-gralloc-fix": 3,
         "gapps": 3,
         "arm-translation": 3,
         "wifi-interno": 2,
@@ -781,7 +812,8 @@
           "hardware": {
             "vendor": "amd",
             "gpu": "AMD Radeon Graphics (Cezanne, integrated -- Ryzen 7 5700G)",
-            "driver": "radeonsi"
+            "driver": "radeonsi",
+            "familia": "renoir"
           },
           "fecha": "2026-11-21",
           "forgeVersion": "1.0.0-beta.3",
@@ -813,7 +845,38 @@
               "detalle": "hardware H.264 through the shared VA-API daemon (redroid-hwenc v0.3.0) with this instance's stream_id"
             }
           ],
-          "notas": "Validated by migrating a real instance rather than with a dedicated test campaign. The user then keeps it in a 48 h trial for the Google side (identity/certification of the migrated device), which is about the migration, not about this module combination."
+          "notas": "Validated by migrating a real instance rather than with a dedicated test campaign. The user then keeps it in a 48 h trial for the Google side (identity/certification of the migrated device), which is about the migration, not about this module combination.",
+          "gpuMode": "host"
+        },
+        {
+          "hardware": {
+            "vendor": "amd",
+            "gpu": "AMD Radeon Graphics (Cezanne, integrated -- Ryzen 7 5700G)",
+            "driver": "radeonsi",
+            "familia": "renoir"
+          },
+          "fecha": "2026-11-27",
+          "forgeVersion": "1.0.0-rc.6",
+          "resultado": "ok",
+          "chequeos": [
+            {
+              "id": "gralloc-fix.yv12-video-real",
+              "resultado": "ok",
+              "detalle": "retrato-foto on redroid-forge-prod has run with redroid-gralloc-fix 4 since 26/11 10:43, more than 35 h with no Android restart (system_server and surfaceflinger unchanged). In that time Horde Rush decoded video ads (2 concurrent software video decoders, up to 1920x1080) without the surfaceflinger abort that version 3 had on YV12."
+            },
+            {
+              "id": "gralloc-fix.10-bit",
+              "resultado": "ok",
+              "detalle": "the 10-bit part is unchanged from version 3; Doctor reports it applied on every instance"
+            },
+            {
+              "id": "produccion.reinicio-con-modulo",
+              "resultado": "ok",
+              "detalle": "pvz2-juan and pvz2-romina restarted on 27/11 to take version 4: both booted with the fix applied, the internal WiFi connected (about a minute after boot) and internet works"
+            }
+          ],
+          "notas": "Version 4 of redroid-gralloc-fix adds the YV12 video layout fix on top of version 3. The earlier validation in this file was made with version 3, and the rest of the combination is unchanged.",
+          "gpuMode": "host"
         }
       ],
       "problemasConocidos": [
@@ -837,7 +900,8 @@
           "hardware": {
             "vendor": "amd",
             "gpu": "Radeon RX 480 (Polaris10)",
-            "driver": "radeonsi"
+            "driver": "radeonsi",
+            "familia": "polaris10"
           },
           "fecha": "2026-10-10",
           "forgeVersion": "0.1.0",
@@ -870,7 +934,49 @@
             }
           ],
           "notas": "Validated on the official image redroid/redroid:15.0.0-latest (host GPU mode off the critical path: guest and host modes both boot). Not validated together with hwenc yet: that is a different combination.",
-          "evidencia": "https://github.com/fogelmanjg/redroid-forge/pull/20"
+          "evidencia": "https://github.com/fogelmanjg/redroid-forge/pull/20",
+          "gpuMode": "guest"
+        },
+        {
+          "hardware": {
+            "vendor": "amd",
+            "gpu": "Radeon RX 480 (Polaris10)",
+            "driver": "radeonsi",
+            "familia": "polaris10"
+          },
+          "fecha": "2026-10-10",
+          "forgeVersion": "0.1.0",
+          "resultado": "ok",
+          "chequeos": [
+            {
+              "id": "gapps.hashes-verificados",
+              "resultado": "ok",
+              "detalle": "the 14 files of the package are verified against their sha256 before injecting; a tampered, missing or unlisted extra file stops the injection (covered by tests)"
+            },
+            {
+              "id": "gapps.boot",
+              "resultado": "ok",
+              "detalle": "boot completed in 18 s; Google Play services, Play Store, Google Services Framework and Partner Setup registered as system apps, no crashes"
+            },
+            {
+              "id": "gapps.login-google",
+              "resultado": "ok",
+              "detalle": "a real Google account signs in (needs the WebView command line --no-sandbox --single-process, which the module writes after every start)"
+            },
+            {
+              "id": "gapps.actualizacion-play",
+              "resultado": "ok",
+              "detalle": "Play updates itself from GMS 24.23.35 to 26.37.37 and the Play Store from 41.3.25 to 53.4.34 with no INSTALL_FAILED errors"
+            },
+            {
+              "id": "gapps.android-id",
+              "resultado": "ok",
+              "detalle": "the Android ID exists from the first check-in, is identical in gservices.db and Checkin.xml, and does not change when signing in"
+            }
+          ],
+          "notas": "Validated on the official image redroid/redroid:15.0.0-latest (host GPU mode off the critical path: guest and host modes both boot). Not validated together with hwenc yet: that is a different combination.",
+          "evidencia": "https://github.com/fogelmanjg/redroid-forge/pull/20",
+          "gpuMode": "host"
         }
       ],
       "problemasConocidos": [
@@ -902,7 +1008,8 @@
           "hardware": {
             "vendor": "amd",
             "gpu": "Radeon RX 480 (Polaris10)",
-            "driver": "radeonsi"
+            "driver": "radeonsi",
+            "familia": "polaris10"
           },
           "fecha": "2026-10-06",
           "forgeVersion": "0.1.0",
@@ -955,13 +1062,15 @@
             }
           ],
           "notas": "Hardware decode of H.264 and HEVC (8 and 10 bits) verified bit by bit against ffmpeg. The encode checks are inherited from the validation of module v3 (the encoder did not change). In real use with SmartTube 1080p60 and scrcpy there were two intermittent VCE hangs (ring vce0 timeout, GPU reset) in ~16 min: see problemasConocidos.",
-          "evidencia": "https://github.com/fogelmanjg/redroid-forge/pull/15"
+          "evidencia": "https://github.com/fogelmanjg/redroid-forge/pull/15",
+          "gpuMode": "host"
         },
         {
           "hardware": {
             "vendor": "intel",
             "gpu": "Iris Xe (TigerLake-LP GT2)",
-            "driver": "iHD"
+            "driver": "iHD",
+            "familia": "tgl"
           },
           "fecha": "2026-10-07",
           "forgeVersion": "0.1.0",
@@ -1019,7 +1128,8 @@
             }
           ],
           "notas": "It required two Intel-specific fixes: intel-media-driver in the backend image and normalization of Annex-B start codes to 4 bytes in the daemon (iHD emits 3 and MPEG4Writer's CSD parser requires 4). 1000x600 instance with a 3 GB cap, real use ~1.6 GB. Hardware decode verified on the same machine on 07/10/2026 (laptop CPU). The direct download through vaDeriveImage passed the self-check on Intel. The CPU saving with VP9 is modest because the software decoder is very efficient.",
-          "evidencia": "https://github.com/fogelmanjg/redroid-forge/pull/15"
+          "evidencia": "https://github.com/fogelmanjg/redroid-forge/pull/15",
+          "gpuMode": "host"
         }
       ],
       "problemasConocidos": [
@@ -1027,7 +1137,8 @@
           "id": "polaris-vce-timeout-intermitente",
           "hardware": {
             "vendor": "amd",
-            "gpu": "Radeon RX 480 (Polaris10)"
+            "gpu": "Radeon RX 480 (Polaris10)",
+            "familia": "polaris10"
           },
           "descripcion": "With decode and encode (scrcpy) at the same time at 1080p60, a VCE timeout (ring vce0 timeout) that resets the GPU and restarts Android was seen twice in ~16 min. The daemon relaunches by itself. Not reproduced with decode only; suspected causes are the VCE waking up after being idle, or the old driver/VA-API of that generation."
         },
@@ -1055,7 +1166,8 @@
           "hardware": {
             "vendor": "amd",
             "gpu": "Ryzen 5700G (Renoir, iGPU)",
-            "driver": "radeonsi"
+            "driver": "radeonsi",
+            "familia": "renoir"
           },
           "fecha": "2026-10-24",
           "forgeVersion": "0.1.0",
@@ -1083,7 +1195,8 @@
             }
           ],
           "notas": "This validates the hwsim-backed wifi-interno module as an addable module on the stock official image (no custom AOSP build needed by the user). It is NOT the virt_wifi-backed alternative (wifi-interno-virtwifi module): that one remains experimental, is not part of redroid-forge's first functional release, and has a known unresolved kernel hang on real scan/connect -- intentionally left out of this database until it is validated end to end.",
-          "evidencia": "https://github.com/fogelmanjg/redroid-forge/commit/88fe304"
+          "evidencia": "https://github.com/fogelmanjg/redroid-forge/commit/88fe304",
+          "gpuMode": null
         }
       ],
       "problemasConocidos": [
@@ -1096,6 +1209,60 @@
           "descripcion": "hwsim radios are claimed from a host-wide shared pool. Concurrent instances are coordinated within redroid-forge, but not against other, separate projects on the same host also using hwsim (e.g. jg-dashboard) -- that cross-project race is a known, deferred issue."
         }
       ]
+    }
+  ],
+  "familias": [
+    {
+      "id": "polaris10",
+      "vendor": "amd",
+      "nombre": "AMD Polaris 10 (Radeon RX 470/480/570/580/590)",
+      "pci": [
+        "1002:67c0",
+        "1002:67c1",
+        "1002:67c2",
+        "1002:67c4",
+        "1002:67c7",
+        "1002:67c8",
+        "1002:67c9",
+        "1002:67ca",
+        "1002:67cc",
+        "1002:67cf",
+        "1002:67d0",
+        "1002:67df",
+        "1002:6fdf"
+      ],
+      "notas": "Mesa and the kernel's amdgpu name this chip POLARIS10; the PCI ids are the kernel's own list for it."
+    },
+    {
+      "id": "renoir",
+      "vendor": "amd",
+      "nombre": "AMD Renoir (Vega integrated: Ryzen 4000/5000 APUs, Renoir, Lucienne, Cezanne, Barcelo)",
+      "pci": [
+        "1002:15e7",
+        "1002:1636",
+        "1002:1638",
+        "1002:164c"
+      ],
+      "notas": "Mesa and the kernel's amdgpu name all these RENOIR: Cezanne (Ryzen 5000G, e.g. 5700G) has the same integrated GPU as Renoir."
+    },
+    {
+      "id": "tgl",
+      "vendor": "intel",
+      "nombre": "Intel Tiger Lake (Iris Xe, 11th gen Core)",
+      "pci": [
+        "8086:9a40",
+        "8086:9a49",
+        "8086:9a59",
+        "8086:9a60",
+        "8086:9a68",
+        "8086:9a70",
+        "8086:9a78",
+        "8086:9ac0",
+        "8086:9ac9",
+        "8086:9ad9",
+        "8086:9af8"
+      ],
+      "notas": "Mesa names it TGL; the PCI ids are Mesa's own list for it."
     }
   ]
 }

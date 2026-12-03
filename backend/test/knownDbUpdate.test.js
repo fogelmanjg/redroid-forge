@@ -37,7 +37,9 @@ function published(db, kp) {
   };
 }
 const tmpCache = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dbupd-')), 'db', 'database.json');
-const next = (n = 1) => ({ ...clone(snapshot), serial: snapshot.serial + n });
+// minForgeVersion low on purpose: these tests are about signatures and serials, not about the
+// forge version the real snapshot asks for.
+const next = (n = 1) => ({ ...clone(snapshot), serial: snapshot.serial + n, minForgeVersion: '0.1.0' });
 
 test('without trusted keys: it applies nothing', async () => {
   await assert.rejects(upd.applyUpdate({ baseUrl: 'http://x', trustedKeys: [], current: snapshot, cachePath: tmpCache() }),
@@ -97,7 +99,7 @@ test('rotation: the signature of any key in the list is valid', async () => {
 
 test('rollback (LOWER serial) with a valid signature: it is rejected', async () => {
   const kp = newKey();
-  await serve(published({ ...clone(snapshot), serial: snapshot.serial - 1 }, kp), async (baseUrl) => {
+  await serve(published({ ...clone(snapshot), serial: snapshot.serial - 1, minForgeVersion: '0.1.0' }, kp), async (baseUrl) => {
     await assert.rejects(upd.applyUpdate({ baseUrl, trustedKeys: [pem(kp)], current: snapshot, cachePath: tmpCache() }),
       (e) => e.code === 'rechazada' && /is not greater/.test(e.message));
   });
@@ -207,4 +209,20 @@ test('scripts/db-sign.js: keygen (with a passphrase) -> sign -> verify, and it d
   assert.throws(() => execFileSync('node', [script, 'sign', data, path.join(dir, 'db-signing.key')], { env, stdio: 'pipe' }));
   fs.appendFileSync(data, ' ');
   assert.throws(() => run('verify', data, path.join(dir, 'db-signing.pub')));
+});
+
+test('checkForUpdate: a newer database that needs a newer forge (or schema) is not offered as an update', async () => {
+  const latest = (extra) => ({ '/latest.json': { body: JSON.stringify({ serial: snapshot.serial + 1, generatedAt: 'x', ...extra }) } });
+  await serve(latest({ minForgeVersion: '99.0.0', schemaVersion: 2 }), async (baseUrl) => {
+    const r = await upd.checkForUpdate({ baseUrl, current: snapshot, forgeVersion: '1.1.0' });
+    assert.deepStrictEqual({ disponible: r.disponible, requiereForge: r.requiereForge }, { disponible: false, requiereForge: '99.0.0' });
+  });
+  await serve(latest({ minForgeVersion: '1.1.0', schemaVersion: 99 }), async (baseUrl) => {
+    assert.strictEqual((await upd.checkForUpdate({ baseUrl, current: snapshot, forgeVersion: '1.1.0' })).disponible, false);
+  });
+  await serve(latest({ minForgeVersion: '1.1.0', schemaVersion: 2 }), async (baseUrl) => {
+    const r = await upd.checkForUpdate({ baseUrl, current: snapshot, forgeVersion: '1.1.0' });
+    assert.strictEqual(r.disponible, true);
+    assert.strictEqual(r.requiereForge, undefined);
+  });
 });

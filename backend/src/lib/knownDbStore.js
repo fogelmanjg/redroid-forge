@@ -35,6 +35,13 @@ function loadCurrent({
   const snapshot = readValidated(snapshotPath);
   let cached = null;
   if (fs.existsSync(cachePath)) {
+    // A copy downloaded before this forge moved to a newer schema (#55: 1 -> 2) and not newer than
+    // the snapshot that came with it: simply superseded, not a problem worth a warning.
+    let raw = null;
+    try { raw = JSON.parse(fs.readFileSync(cachePath, 'utf-8')); } catch { /* reported below */ }
+    const superseded = raw && Number.isInteger(raw.schemaVersion) && raw.schemaVersion < knownDb.SUPPORTED_SCHEMA
+      && Number.isInteger(raw.serial) && raw.serial <= snapshot.serial;
+    if (superseded) return { db: snapshot, source: 'snapshot', warnings };
     try {
       cached = readValidated(cachePath);
       const accept = knownDb.checkUpdateAcceptable(cached, null, require('../../package.json').version);

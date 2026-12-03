@@ -1,8 +1,8 @@
 'use strict';
 
 // Wires knownDb.resolve() (docs/KNOWN-COMBINATIONS.md section 3) to a real instance:
-// turns "this instance" into the plain { baseDigest, gappsId, magiskId, modulos,
-// hostGpuVendor } input that resolve() expects, using exactly the data the instance
+// turns "this instance" into the plain { baseDigest, gappsId, magiskId, modulos, gpuMode,
+// hostGpuPci } input that resolve() expects, using exactly the data the instance
 // was actually created with -- not the image's defaults.
 
 const path = require('path');
@@ -38,9 +38,15 @@ function localMagiskId() {
 // person's own instance, not reviewed or cataloged by the project, so they have no business
 // fragmenting the match -- an instance should be able to land on the exact same validated
 // combination as another regardless of which user module someone bolted onto it afterwards.
+//
+// #55: so are the modules the forge applies on its own (redroid-gralloc-fix, in every host-mode
+// instance on AMD/Intel): they follow from the base and the GPU mode, which the combination already
+// has, so only the modules a user can choose per instance (moduleGate.OPTIONAL_PER_INSTANCE) count.
 function modulesWithVersions(moduleIds) {
+  const { OPTIONAL_PER_INSTANCE } = require('./moduleGate');
   const out = {};
   for (const id of moduleIds) {
+    if (!OPTIONAL_PER_INSTANCE.includes(id)) continue;
     const manifest = moduleManifests.get(id);
     if (manifest && manifest.esModuloDeUsuario) continue;
     out[id] = manifest ? manifest.version : null;
@@ -48,19 +54,20 @@ function modulesWithVersions(moduleIds) {
   return out;
 }
 
-function buildInput(instance, { baseDigest, hostGpuVendor }) {
+function buildInput(instance, { baseDigest, hostGpuPci }) {
   return {
     baseDigest,
     gappsId: instance.hasGapps ? localGappsId() : null,
     magiskId: localMagiskId(),
     modulos: modulesWithVersions(instance.requiredModuleIds || []),
-    hostGpuVendor,
+    gpuMode: instance.gpuMode || 'guest',
+    hostGpuPci,
   };
 }
 
 // Pure (no I/O): resolve() given an already-fetched db/baseDigest/hostGpuVendor. Split
 // out of resolveForInstance so attachSupport() below can reuse one db load, one GPU
-// detection (it spawns lspci) and one digest lookup per distinct image across an
+// detection (it spawns lspci, and its result is cached) and one digest lookup per distinct image across an
 // entire instance list, instead of repeating all three per instance.
 function resolveOne(instance, ctx) {
   return knownDb.resolve(ctx.db, buildInput(instance, ctx));
@@ -69,13 +76,21 @@ function resolveOne(instance, ctx) {
 // -> the same shape as knownDb.resolve(): { nivel, combinacion, motivos }, plus the
 // resolved input itself (useful for the UI/debugging to show WHY). Does its own I/O --
 // for a single instance looked up on its own (GET /api/instances/:id/soporte).
+// The host's GPU does not change while the forge runs: detected once (lspci), then reused -- the
+// instance list asks for it every few seconds.
+let gpuPciPromise = null;
+function gpuPci() {
+  if (!gpuPciPromise) gpuPciPromise = hwAccel.detectGpuPci().catch(() => null);
+  return gpuPciPromise;
+}
+
 async function resolveForInstance(instance) {
   const { db } = knownDbStore.loadCurrent();
-  const [baseDigest, hostGpuVendor] = await Promise.all([
+  const [baseDigest, hostGpuPci] = await Promise.all([
     runtime.getImageDigest(instance.dockerImage).catch(() => null),
-    hwAccel.detectGpuVendor().catch(() => null),
+    gpuPci(),
   ]);
-  const ctx = { db, baseDigest, hostGpuVendor };
+  const ctx = { db, baseDigest, hostGpuPci };
   return { ...resolveOne(instance, ctx), input: buildInput(instance, ctx) };
 }
 
@@ -85,7 +100,7 @@ async function resolveForInstance(instance) {
 // lookup per DISTINCT dockerImage across the whole list, not per instance.
 async function attachSupport(instances) {
   const { db } = knownDbStore.loadCurrent();
-  const hostGpuVendor = await hwAccel.detectGpuVendor().catch(() => null);
+  const hostGpuPci = await gpuPci();
   const images = [...new Set(instances.map((i) => i.dockerImage))];
   const digestPairs = await Promise.all(
     images.map(async (image) => [image, await runtime.getImageDigest(image).catch(() => null)]),
@@ -93,10 +108,11 @@ async function attachSupport(instances) {
   const digestByImage = new Map(digestPairs);
   return instances.map((instance) => ({
     ...instance,
-    soporte: resolveOne(instance, { db, hostGpuVendor, baseDigest: digestByImage.get(instance.dockerImage) }),
+    soporte: resolveOne(instance, { db, hostGpuPci, baseDigest: digestByImage.get(instance.dockerImage) }),
   }));
 }
 
 module.exports = {
-  resolveForInstance, attachSupport, localGappsId, localMagiskId, modulesWithVersions,
+  resolveForInstance, attachSupport, localGappsId, localMagiskId, modulesWithVersions, buildInput,
+  resetGpuCache: () => { gpuPciPromise = null; },
 };

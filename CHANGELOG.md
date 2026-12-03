@@ -76,6 +76,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   pointing to another browser or scrcpy, instead of the controls over a black screen.
 
 ### Changed
+- Known-combinations database, schema 2 (#55): a subset of a validated combination is validated too.
+  A combination is now the base image, the GPU mode, the GPU family and the modules the user chose:
+  modules the forge applies on its own (redroid-gralloc-fix) no longer count, and the GPU family
+  (`familias`, matched by the host GPU's PCI id: `polaris10`, `renoir`, `tgl`, ...) replaces the GPU
+  vendor. An instance with some modules fewer than a validated combination, on the same GPU family
+  and mode, is official, unless a failure is recorded for that exact subset. Hovering over "Official"
+  shows what it rests on ("Android 15 · host · renoir · gapps, hwenc, ...") and which modules the
+  instance lacks. Modules can declare other modules they need (`compatibleCon.requiereModulos`).
+  Doctor names the host's GPU family. The bundled snapshot is serial 14; a downloaded schema-1
+  database is superseded by it without a warning. The daily database check reads the
+  `minForgeVersion` and `schemaVersion` a database now publishes in its `latest.json`: one this forge
+  could not apply is no longer offered as an update, and Doctor says it comes with a newer
+  redroid-forge.
 - The legacy trust that made any request from the host itself (loopback, no `X-Forwarded-For`) an
   admin without login is now a setting on its way out (#58): off on new installs; kept on for
   installs from before this version, with a Doctor warning until it is turned off from Identities

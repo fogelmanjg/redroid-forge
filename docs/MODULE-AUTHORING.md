@@ -99,6 +99,10 @@ A free own-module or user-module should leave this `false`.
   if present; triggers a real `lspci` detection (`hwAccel.detectGpuVendor()`) the
   first time any required module of an instance declares it, cached for that
   check.
+- `compatibleCon.requiereModulos` (array of module ids, e.g. `["hwenc"]`) — other
+  modules this one needs on the same instance. Creating or starting an instance
+  that has this module without them is refused, so that combination never exists
+  (and the known-combinations database never needs a verdict for it).
 - `etapa` + `entry` — see §3/§4. A module with neither is a "pure contract"
   module: it shows the consent screen and nothing else, the runner never
   touches it.

@@ -101,6 +101,10 @@ Un módulo propio o de usuario libre debería dejar esto en `false`.
   chequea si está presente; dispara una detección real de `lspci`
   (`hwAccel.detectGpuVendor()`) la primera vez que algún módulo requerido de una
   instancia lo declara, cacheada para ese chequeo.
+- `compatibleCon.requiereModulos` (array de ids de módulos, ej. `["hwenc"]`) — otros
+  módulos que este necesita en la misma instancia. Crear o arrancar una instancia
+  que tiene este módulo sin ellos se rechaza, así esa combinación nunca existe (y
+  la base de combinaciones conocidas nunca necesita un veredicto para ella).
 - `etapa` + `entry` — ver §3/§4. Un módulo sin ninguno de los dos es un módulo
   de "puro contrato": muestra la pantalla de consentimiento y nada más, el
   runner nunca lo toca.

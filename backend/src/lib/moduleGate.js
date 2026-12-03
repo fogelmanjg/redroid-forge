@@ -119,6 +119,15 @@ async function check(img, requested) {
       };
     }
 
+    const needs = (manifest.compatibleCon.requiereModulos || []).filter((dep) => !requiredIds.includes(dep));
+    if (needs.length > 0) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        error: `Module "${manifest.nombre}" needs ${needs.map((d) => `"${d}"`).join(', ')} on the same instance.`,
+      };
+    }
+
     if (manifest.compatibleCon.hostGpuVendor) {
       if (hostGpuVendor === undefined) hostGpuVendor = await hwAccel.detectGpuVendor();
       if (!manifest.compatibleCon.hostGpuVendor.includes(hostGpuVendor)) {

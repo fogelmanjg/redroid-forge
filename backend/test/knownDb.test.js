@@ -10,7 +10,10 @@ const DIGEST = snapshot.bases[0].digest;
 // Combinations are found by id, not by position: the order follows the file names of redroid-forge-db.
 const HWENC_COMBO = snapshot.combinaciones.find((c) => c.id === 'redroid15-hwenc');
 const HWENC = HWENC_COMBO.modulos.hwenc;
-const base = { baseDigest: DIGEST, modulos: { hwenc: HWENC } };
+// #55: verdicts depend on the GPU family (from the host's PCI id) and the GPU mode.
+const POLARIS = '1002:67df';
+const RENOIR = '1002:1638';
+const base = { baseDigest: DIGEST, modulos: { hwenc: HWENC }, gpuMode: 'host', hostGpuPci: POLARIS };
 
 test('the seed snapshot is valid', () => {
   assert.doesNotThrow(() => k.validateDatabase(snapshot));
@@ -33,15 +36,72 @@ test('validate: digest must be sha256:<64 hex> and id unique', () => {
   assert.throws(() => k.validateDatabase(db), /digest/);
 });
 
-test('resolve: exact combination validated on the host vendor -> official', () => {
-  const r = k.resolve(snapshot, { ...base, hostGpuVendor: 'amd' });
-  assert.deepStrictEqual(r, { nivel: 'oficial', combinacion: 'redroid15-hwenc', motivos: [] });
+test('resolve: exact combination validated on the host GPU family and mode -> official, with what it rests on', () => {
+  const r = k.resolve(snapshot, base);
+  assert.strictEqual(r.nivel, 'oficial');
+  assert.strictEqual(r.combinacion, 'redroid15-hwenc');
+  assert.deepStrictEqual(r.motivos, []);
+  assert.deepStrictEqual(
+    { familia: r.cobertura.familia, gpuMode: r.cobertura.gpuMode, exacta: r.cobertura.exacta, androidVersion: r.cobertura.androidVersion },
+    { familia: 'polaris10', gpuMode: 'host', exacta: true, androidVersion: 15 },
+  );
 });
 
-test('resolve: vendor different from the validated ones -> community with a reason', () => {
-  const r = k.resolve(snapshot, { ...base, hostGpuVendor: 'nvidia' });
+test('resolve: another GPU family of the same vendor -> community with a reason', () => {
+  const r = k.resolve(snapshot, { ...base, hostGpuPci: RENOIR });
   assert.strictEqual(r.nivel, 'comunidad');
-  assert.match(r.motivos[0], /validated on amd, intel.*nvidia/);
+  assert.match(r.motivos[0], /renoir, host GPU mode/);
+});
+
+test('resolve: same family, other GPU mode -> not covered', () => {
+  assert.strictEqual(k.resolve(snapshot, { ...base, gpuMode: 'guest' }).nivel, 'comunidad');
+});
+
+test('resolve: a subset of a validated combination is official and says what it lacks; a failure recorded for that exact subset wins (#55)', () => {
+  const db = clone(snapshot);
+  db.combinaciones.push({
+    id: 'big', base: db.bases[0].id, gapps: null, magisk: null, modulos: { hwenc: HWENC, 'x-mod': 1 }, soporte: 'oficial',
+    validaciones: [{ hardware: { vendor: 'amd', familia: 'renoir', gpu: 'x' }, gpuMode: 'host', resultado: 'ok' }],
+  });
+  const sub = k.resolve(db, { ...base, hostGpuPci: RENOIR });
+  assert.strictEqual(sub.nivel, 'oficial');
+  assert.strictEqual(sub.combinacion, 'big');
+  assert.deepStrictEqual(sub.cobertura.faltan, ['x-mod']);
+  assert.strictEqual(sub.cobertura.exacta, false);
+  db.combinaciones.push({
+    id: 'broken-subset', base: db.bases[0].id, gapps: null, magisk: null, modulos: { hwenc: HWENC }, soporte: 'comunidad',
+    validaciones: [{ hardware: { vendor: 'amd', familia: 'renoir', gpu: 'x' }, gpuMode: 'host', resultado: 'falla' }],
+  });
+  const broken = k.resolve(db, { ...base, hostGpuPci: RENOIR });
+  assert.strictEqual(broken.nivel, 'comunidad');
+  assert.match(broken.motivos[0], /failing/);
+});
+
+test('redundantValidations: a validation a larger combination covers on the same family and mode is flagged; other hardware and known problems are not', () => {
+  const db = clone(snapshot);
+  db.combinaciones.push({
+    id: 'big', base: db.bases[0].id, gapps: null, magisk: null, modulos: { hwenc: HWENC, 'x-mod': 1 }, soporte: 'oficial',
+    validaciones: [{ hardware: { vendor: 'amd', familia: 'polaris10', gpu: 'x' }, gpuMode: 'host', resultado: 'ok' }],
+  });
+  const small = db.combinaciones.find((c) => c.id === 'redroid15-hwenc');
+  const problems = small.problemasConocidos;
+  small.problemasConocidos = [];
+  const r = k.redundantValidations(db).filter((x) => x.combinacion === 'redroid15-hwenc');
+  // the polaris10 validation is covered, the tgl one is not
+  assert.deepStrictEqual(r.map((x) => small.validaciones[x.validacion].hardware.familia), ['polaris10']);
+  small.problemasConocidos = problems;
+  assert.deepStrictEqual(k.redundantValidations(db).filter((x) => x.combinacion === 'redroid15-hwenc'), []);
+});
+
+test('validate: GPU families -- PCI ids well formed and in one family only; validations name a known family and a GPU mode', () => {
+  const db = clone(snapshot);
+  db.familias.push({ id: 'dup', vendor: 'amd', pci: [db.familias[0].pci[0], 'XYZ'] });
+  db.combinaciones[0].validaciones[0].hardware.familia = 'nope';
+  db.combinaciones[0].validaciones[0].gpuMode = 'virtual';
+  assert.throws(() => k.validateDatabase(db), (e) => /two families/.test(e.message) && /vvvv:dddd/.test(e.message)
+    && /unknown hardware.familia/.test(e.message) && /gpuMode/.test(e.message));
+  assert.strictEqual(k.familyOfPci(snapshot, '1002:1638').id, 'renoir');
+  assert.strictEqual(k.familyOfPci(snapshot, '1002:FFFF'), null);
 });
 
 test('resolve: unknown digest -> sin-soporte', () => {
@@ -67,8 +127,9 @@ test('resolve: module version different from the validated one -> comunidad', ()
 // 29/10/2026: a third tier between 'comunidad' and 'oficial' -- every piece has its own 'ok'
 // validation somewhere in the database, just never together as the exact mix requested.
 test('resolve: every piece individually ok elsewhere, combination never tried together -> piezas-validadas', () => {
+  const gapps = snapshot.combinaciones.find((c) => c.id === 'redroid15-gapps');
   const r = k.resolve(snapshot, {
-    baseDigest: DIGEST, gappsId: 'gapps-sdk35-r09-x86_64', modulos: { hwenc: HWENC }, hostGpuVendor: 'amd',
+    ...base, gappsId: gapps.gapps, modulos: { ...gapps.modulos, hwenc: HWENC },
   });
   assert.strictEqual(r.nivel, 'piezas-validadas');
   assert.strictEqual(r.combinacion, null);
@@ -76,20 +137,20 @@ test('resolve: every piece individually ok elsewhere, combination never tried to
 
 test('resolve: one piece never validated anywhere -> stays comunidad, not promoted', () => {
   const r = k.resolve(snapshot, {
-    baseDigest: DIGEST, gappsId: 'gapps-sdk35-r09-x86_64', modulos: { 'modulo-jamas-validado': 1 }, hostGpuVendor: 'amd',
+    ...base, gappsId: 'gapps-sdk35-r09-x86_64', modulos: { 'modulo-jamas-validado': 1 },
   });
   assert.strictEqual(r.nivel, 'comunidad');
 });
 
-test('resolve: piece only validated on a different vendor -> stays comunidad for this host', () => {
+test('resolve: piece only validated on a different GPU family -> stays comunidad for this host', () => {
   const r = k.resolve(snapshot, {
-    baseDigest: DIGEST, gappsId: 'gapps-sdk35-r09-x86_64', modulos: { hwenc: HWENC }, hostGpuVendor: 'nvidia',
+    ...base, gappsId: 'gapps-sdk35-r09-x86_64', modulos: { hwenc: HWENC }, hostGpuPci: '10de:1c82',
   });
   assert.strictEqual(r.nivel, 'comunidad');
 });
 
 test('resolve: no pieces requested at all (bare base) -> never promoted vacuously', () => {
-  const r = k.resolve(snapshot, { baseDigest: DIGEST, modulos: {}, hostGpuVendor: 'amd' });
+  const r = k.resolve(snapshot, { ...base, modulos: {} });
   assert.strictEqual(r.nivel, 'comunidad');
 });
 
@@ -116,9 +177,9 @@ test('pickNewest: the highest serial wins, a tie goes to the first', () => {
 });
 
 test('checkUpdateAcceptable: rollback, old forge and invalid database are rejected', () => {
-  const nueva = { ...clone(snapshot), serial: snapshot.serial + 1 };
+  const nueva = { ...clone(snapshot), serial: snapshot.serial + 1, minForgeVersion: '0.1.0' };
   assert.deepStrictEqual(k.checkUpdateAcceptable(nueva, snapshot, '0.1.0'), { ok: true });
-  assert.match(k.checkUpdateAcceptable(snapshot, snapshot, '0.1.0').motivo, /is not greater/);
+  assert.match(k.checkUpdateAcceptable({ ...nueva, serial: snapshot.serial }, snapshot, '0.1.0').motivo, /is not greater/);
   assert.match(k.checkUpdateAcceptable({ ...nueva, minForgeVersion: '0.2.0' }, snapshot, '0.1.0').motivo, /requires redroid-forge/);
   assert.strictEqual(k.checkUpdateAcceptable({ ...nueva, bases: 'x' }, snapshot, '0.1.0').ok, false);
 });

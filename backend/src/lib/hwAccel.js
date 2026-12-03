@@ -183,6 +183,23 @@ async function detectGpuVendor() {
   }
 }
 
+// The PCI id ("1002:1638") of the GPU detectGpuVendor() picks (same priority: NVIDIA, then AMD,
+// then Intel), for the known-combinations database's GPU families (#55). null if none is found.
+async function detectGpuPci() {
+  try {
+    const { stdout } = await execFileAsync('lspci', ['-nn']);
+    const lines = stdout.split('\n').filter((l) => /VGA compatible controller|3D controller|Display controller/.test(l));
+    const pick = lines.find((l) => /NVIDIA/i.test(l))
+      || lines.find((l) => /(Advanced Micro Devices|AMD\/ATI|\bATI\b)/i.test(l))
+      || lines.find((l) => /Intel/i.test(l));
+    const m = pick && pick.match(/\[([0-9a-f]{4}):([0-9a-f]{4})\](?!.*\[[0-9a-f]{4}:[0-9a-f]{4}\])/i);
+    return m ? `${m[1]}:${m[2]}`.toLowerCase() : null;
+  } catch (e) {
+    warn(`lspci failed, the GPU PCI id could not be detected: ${e.message}`);
+    return null;
+  }
+}
+
 function encodeSupported(vendor) {
   return vendor === 'amd' || vendor === 'intel';
 }
@@ -478,6 +495,7 @@ function queryHwdecCaps({ socketPath = SOCKET_PATH, timeoutMs = 3000 } = {}) {
 }
 
 module.exports = {
+  detectGpuPci,
   detectGpuVendor, encodeSupported, ensureDaemonRunning, stopDaemon, restartDaemonWithCurrentSettings,
   nextRestartDelay, daemonBind, queryHwdecCaps, parseHwdecCaps,
   HWDEC_COMPONENTS, VAAPI_ROOT, SOCKET_PATH, INSTANCE_VAAPI_DIR, socketAnswers, daemonStatus,

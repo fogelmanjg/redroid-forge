@@ -732,14 +732,20 @@ async function checkGrallocFix({ readFile = runtime.readFile, vendorOf = hwAccel
 // check), instead of only reporting the last daily result; when one is published the check
 // carries `updateAvailable`/`remoteSerial` and the Doctor tab shows an Update button
 // (POST /api/db/update, admin only). Applying stays an explicit action, as designed.
-async function checkKnownDb({ runCheck = null } = {}) {
+async function checkKnownDb({ runCheck = null, gpuPci = () => hwAccel.detectGpuPci() } = {}) {
   const knownDbStore = require('./knownDbStore');
   const updater = require('./knownDbUpdate');
   try {
     const cur = knownDbStore.loadCurrent();
     const s = knownDbStore.summarize(cur);
     const origen = s.source === 'snapshot' ? 'this version\'s snapshot' : 'downloaded database';
-    const detail = `Database serial ${s.serial} (${s.generatedAt.slice(0, 10)}, ${origen}): ${s.counts.combinaciones} combination(s), ${s.counts.oficiales} validated by the project.`;
+    // #55: host-mode verdicts are per GPU family; say which one this host is, or that it has none.
+    const pci = await Promise.resolve().then(gpuPci).catch(() => null);
+    const fam = require('./knownDb').familyOfPci(cur.db, pci);
+    const gpuLine = fam
+      ? ` This host's GPU (${pci}) is in the family "${fam.id}".`
+      : ` This host's GPU${pci ? ` (${pci})` : ''} is in no GPU family of the database: in host GPU mode nothing is validated for it yet.`;
+    const detail = `Database serial ${s.serial} (${s.generatedAt.slice(0, 10)}, ${origen}): ${s.counts.combinaciones} combination(s), ${s.counts.oficiales} validated by the project.${gpuLine}`;
     let last = updater.getLastCheck();
     if (runCheck) {
       last = await runCheck().catch(() => last); // injected (tests)
@@ -747,7 +753,9 @@ async function checkKnownDb({ runCheck = null } = {}) {
       last = await updater.runCheck().catch(() => last);
     }
     const available = !!(last && last.ok && last.disponible);
-    const nueva = available ? ` A newer database is published (serial ${last.serialRemoto}): use the Update button.` : '';
+    const needsForge = !!(last && last.ok && last.requiereForge);
+    const nueva = available ? ` A newer database is published (serial ${last.serialRemoto}): use the Update button.`
+      : needsForge ? ` A newer database is published (serial ${last.serialRemoto}), but it needs redroid-forge ${last.requiereForge} or later: it comes with that update.` : '';
     const extra = available ? { updateAvailable: true, remoteSerial: last.serialRemoto } : {};
     if (s.warnings.length) {
       return { status: 'warn', detail: `${detail}${nueva} Warnings: ${s.warnings.join('; ')}`, ...extra };

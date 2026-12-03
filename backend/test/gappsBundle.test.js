@@ -163,8 +163,8 @@ test('knownDb: a package defined by files must carry, as its sha256, the digest 
     { path: 'system_ext/etc/permissions/p.xml', sha256: '2'.repeat(64) },
   ];
   const db = (pkg) => ({
-    schemaVersion: 1, serial: 1, generatedAt: '2026-10-10T00:00:00Z', minForgeVersion: '0.1.0',
-    bases: [], combinaciones: [],
+    schemaVersion: 2, serial: 1, generatedAt: '2026-10-10T00:00:00Z', minForgeVersion: '0.1.0',
+    bases: [], combinaciones: [], familias: [],
     paquetes: [{ id: 'gapps-x', tipo: 'gapps', origen: 'https://example.invalid/x.zip', ...pkg }],
   });
   const good = db({ archivos, sha256: require('../src/lib/fileBundle').bundleDigest(archivos) });

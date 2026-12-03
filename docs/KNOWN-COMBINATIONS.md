@@ -62,7 +62,7 @@ claims:
 
 ## 2. Data model
 
-A single JSON document (`schemaVersion` 1) with four collections. It is split into one file per
+A single JSON document (`schemaVersion` 2, since 1.1.0 -- #55) with four collections. It is split into one file per
 entity in the external repo and **compiled into a single `database.json`** on every database release
 (so the snapshot and the download are one file, and the signature covers everything).
 
@@ -71,10 +71,11 @@ entity in the external repo and **compiled into a single `database.json`** on ev
   "schemaVersion": 1,
   "serial": 12,                       // monotonic integer: anti-rollback
   "generatedAt": "2026-10-05T00:00:00Z",
-  "minForgeVersion": "0.1.0",         // minimum redroid-forge that understands this database
+  "minForgeVersion": "1.1.0",         // minimum redroid-forge that understands this database
   "bases": [ ... ],
   "paquetes": [ ... ],
-  "combinaciones": [ ... ]
+  "combinaciones": [ ... ],
+  "familias": [ ... ]                 // GPU families (2.4)
 }
 ```
 
@@ -159,12 +160,14 @@ Android 15 image boots, signs in, and Play updates itself to GMS 26 without erro
   "base": "redroid-15-2025-06-27",
   "gapps": null,                      // package id, or null
   "magisk": null,                     // package id, or null
-  "modulos": { "hwenc": 3 },          // module id -> validated manifest version
+  "modulos": { "hwenc": 3 },          // module id -> validated manifest version (only modules the
+                                      // user chooses; never the ones the forge applies on its own)
   "soporte": "oficial",               // oficial | comunidad
   "validaciones": [
     {
-      "hardware": { "vendor": "amd", "gpu": "Radeon RX 480 (Polaris10)",
-                    "driver": "radeonsi" },
+      "hardware": { "vendor": "amd", "familia": "polaris10",   // a GPU family id (2.4)
+                    "gpu": "Radeon RX 480 (Polaris10)", "driver": "radeonsi" },
+      "gpuMode": "host",              // host | guest | null (not recorded: kept, never counts)
       "fecha": "2026-10-05",
       "forgeVersion": "0.1.0",
       "resultado": "ok",              // ok | parcial | falla
@@ -183,7 +186,10 @@ Android 15 image boots, signs in, and Play updates itself to GMS 26 without erro
 
 - `soporte: "oficial"` requires **at least one `ok` validation**.
 - A combination can be `oficial` for one piece of hardware and untested on another: that is why
-  validations carry hardware, and the resolver crosses it with the host's vendor (see 3).
+  validations carry the GPU family and GPU mode, and the resolver crosses them with the host (see 3).
+- `modulos` lists only the modules a user can choose per instance. The ones the forge applies on its
+  own follow from the base and the GPU mode, which the combination already has: `redroid-gralloc-fix`
+  goes into every host-mode instance on AMD and Intel, so "host on renoir" already includes it.
 - `comunidad` combinations document "known to boot/partially work" (e.g. Redroid 13 only with
   `gpuMode: guest`), with no promise.
 - `modulos` never includes a **user module** (manifest's `esModuloDeUsuario: true`, see
@@ -192,56 +198,74 @@ Android 15 image boots, signs in, and Play updates itself to GMS 26 without erro
   reviewed has no business needing its own validated entry here, or fragmenting the match of every
   instance that happens to have it bolted on.
 
+### 2.4 `familias` — GPU families
+
+```jsonc
+{
+  "id": "renoir",
+  "vendor": "amd",
+  "nombre": "AMD Renoir (Vega integrated: Ryzen 4000/5000 APUs, ...)",
+  "pci": ["1002:15e7", "1002:1636", "1002:1638", "1002:164c"]
+}
+```
+
+A vendor is too coarse: AMD, Intel and NVIDIA each have many families that do not behave the same.
+The family id is the name the driver itself uses (Mesa's chip name on AMD, such as `polaris10` or
+`renoir`; the generation on Intel, such as `tgl`), never the marketing name, and `pci` lists the PCI
+ids that belong to it -- so the forge (which reads the host GPU's PCI id with `lspci`) and the
+database always name the same silicon the same way. A Ryzen 7 5700G (Cezanne, `1002:1638`) is
+`renoir`: it has the same integrated GPU. A PCI id belongs to at most one family. A GPU whose PCI id
+is in no family gets nothing official in host GPU mode until its family is added.
+
 ## 3. Resolution: is this instance "known"?
 
 Input: what the user chose when creating the instance + what is on the host. Output: a **verdict**
 that the backend stores on the instance and the UI displays.
 
 ```
-resolver({ baseDigest, gappsId, magiskId, modulos, hostGpuVendor }) -> {
+resolver({ baseDigest, gappsId, magiskId, modulos, gpuMode, hostGpuPci }) -> {
   nivel: "oficial" | "piezas-validadas" | "comunidad" | "sin-soporte",
   combinacion: <id> | null,
-  motivos: [ "…" ]          // in user language, never empty if nivel != oficial
+  motivos: [ "…" ],         // in user language, never empty if nivel != oficial
+  cobertura: { … }          // only when oficial: the combination it rests on (see below)
 }
 ```
 
-**`piezas-validadas` (decided 29/10/2026).** A fourth level, between `oficial` and `comunidad`, found
-necessary the first time this resolver was checked against a real host's real instances: every one of
-them landed in rule 4 below ("every piece known, no exact combination"), but that bucket was quietly
-mixing two very different situations — *every piece has its own real evidence somewhere, just never
-combined*, versus *some piece has never actually worked on this hardware at all*. The second is a much
-weaker claim and deserved its own, more modest label; the first deserved one stronger than plain
-`comunidad`. No new data needed: it is derived purely from scanning `combinaciones` differently, never
-written as a `combinacion.soporte` value itself (that field stays `"oficial" | "comunidad"`, unchanged —
-this is a verdict the *resolver* produces, not something any one combination declares about itself).
+`modulos` are the modules the user chose (user modules and the ones the forge applies on its own are
+left out); `hostGpuPci` gives the host's GPU family (2.4).
+
+**This hardware** means: a validation with the same GPU mode and, in host mode, the same GPU family.
+In guest mode Android renders in software, so the family does not take part.
+
+**`piezas-validadas` (decided 29/10/2026).** A level between `oficial` and `comunidad`: every piece
+has its own real evidence on this hardware, but no validated combination contains all of them. It is a
+verdict the resolver produces, never a `combinacion.soporte` value.
 
 Rules, in order:
 
-1. **Unknown base** (the digest is not in `bases`, or `estado: retirada`) → `sin-soporte`, reason
-   "base image not recognized".
-2. **Unknown package** (a GApps/Magisk choice that is not in `paquetes`) → `sin-soporte`, reason with
-   the package.
-3. There is an **exact combination** (same base, same packages, same set of modules with the
-   validated manifest versions):
-   - with an `ok` validation on the **host's vendor** → its `soporte` (normally `oficial`);
-   - validated only on **another vendor** → `comunidad`, reason "validated on AMD, your host is
-     Intel";
-   - with no `ok` validation → `comunidad`.
-4. No exact combination exists. Check each requested piece (GApps package, Magisk package, each
-   module **at the exact manifest version requested**) on its own: does *some* combination (any one,
-   not necessarily the one requested) include that piece and have an `ok` validation for the host's
-   vendor?
-   - **Every piece passes that check** → `piezas-validadas`, reason "every individual piece has its
-     own ok validation on this hardware, but this exact combination was never tried together". A
-     module at a version that was never itself validated anywhere does **not** count, even if an
-     older version of the same module was — the version is part of the piece's identity, same
-     granularity the exact-combination match in rule 3 already uses.
-   - **At least one piece fails it** (never validated anywhere, on any vendor, or only on a different
-     one) → `comunidad`, reason "every piece is known but this combination was not validated
-     together". This is also the outcome for a bare base with nothing else requested — nothing was
-     actually checked, so nothing is promoted.
-5. `base.estado == "reemplazada"` downgrades to `comunidad` with the reason "there is a newer
+1. **Unknown base** (the digest is not in `bases`, or `estado: retirada`) → `sin-soporte`.
+2. **Unknown package** (a GApps/Magisk choice that is not in `paquetes`) → `sin-soporte`.
+3. **A failure recorded for exactly this combination** on this hardware (a `falla` validation) →
+   `comunidad`, with that reason. It wins over everything below.
+4. **A subset of a validated combination is validated too (#55).** If some combination with the same
+   base contains every piece of this one (same packages, each module at the same version, and possibly
+   more modules) and has an `ok` validation on this hardware → its `soporte` (normally `oficial`). The
+   exact one is preferred, then the smallest. `cobertura` says what it rests on, for the UI: the
+   combination, Android version, GPU mode, GPU family, its modules, and the modules this instance lacks
+   from it (`faltan`; empty when it is the exact one). Hovering over "Official" shows it, e.g.
+   *Android 15 · host · renoir · gapps, hwenc, arm-translation, aurora-store — this instance is a subset
+   of it (without aurora-store)*.
+5. **No validated combination contains it.** Each piece (GApps package, Magisk package, each module at
+   its version) is checked on its own: does some combination include it, with an `ok` validation on
+   this hardware?
+   - **every piece passes** → `piezas-validadas`;
+   - **at least one fails** → `comunidad`. Also the outcome for a bare base with nothing requested.
+6. `base.estado == "reemplazada"` downgrades to `comunidad` with the reason "there is a newer
    validated base".
+
+Modules can also declare other modules they need (`compatibleCon.requiereModulos`, see
+`MODULE-AUTHORING.md`): an instance that breaks a dependency cannot be created, so that combination
+never needs a verdict.
 
 The resolver is **pure** (no I/O): it receives the already-loaded database, so it can be tested
 without Docker.
@@ -263,7 +287,10 @@ database overriding a newer one).
 
 - **Detection (decided 05/10/2026):** redroid-forge **checks whether there is a newer database once
   a day and when the app is opened**. It is only a light query (the published `serial`), it does not
-  download or apply anything; if there is a newer one, the UI/Doctor shows a notice. It can be turned
+  download or apply anything; if there is a newer one, the UI/Doctor shows a notice. Since serial 14,
+  `latest.json` also carries the database's `minForgeVersion` and `schemaVersion`: a newer database
+  this forge could not apply is not offered as an update, Doctor says it comes with a newer
+  redroid-forge instead (it is a hint; applying still checks the signed database itself). It can be turned
   off in the configuration (for anyone who does not want the app to make any connection on its own).
 - **Applying** is always **explicit**: `POST /api/db/update` (a button in the UI). It is never
   applied in the background.
@@ -356,6 +383,17 @@ Contributing = a **PR with evidence** (which hardware, which result, logs or a l
 validates: schema, that references exist (`combinacion.base` ∈ bases, etc.), that `soporte: oficial`
 has an `ok` validation, and that every package `origen` **still downloads to the declared
 `sha256`** (detects dead or changed links).
+
+## 6.0 Combinations a larger one already covers
+
+With rule 4 of section 3, a validated combination covers all its subsets, so the database does not
+need them. `tools/build.js` in `redroid-forge-db` lists the validations a larger combination already
+covers -- same base, every piece at the same version, and an `ok` validation of the larger one on the
+same GPU family and mode (`knownDb.redundantValidations`) -- and `--prune` removes them while preparing
+a serial; a combination left with no validation of its own is deleted. A larger combination validated
+on `renoir` does not remove a smaller one validated on `polaris10`. A combination with known problems,
+or with a failing validation, is never removed: that information is not in the larger one. Earlier
+serials stay published, so nothing is lost from the history.
 
 ## 6.1 Maintenance at scale (who updates the list)
 

@@ -60,8 +60,12 @@ async function fetchBuffer(url, fetchImpl) {
   return buf;
 }
 
-// Light query (latest.json: only serial/date). It neither downloads nor applies.
-async function checkForUpdate({ baseUrl, current, fetchImpl = fetch }) {
+// Light query (latest.json: serial, date, and since 1.1.0 the database's minForgeVersion and
+// schemaVersion). It neither downloads nor applies. A newer database this forge could not apply (it
+// needs a newer redroid-forge, or a schema this one does not read) is not offered as an update: it
+// comes back as `requiereForge`, so the UI and Doctor say "update redroid-forge to get it" instead.
+// latest.json is not signed: this is only a hint; applying still checks the signed database itself.
+async function checkForUpdate({ baseUrl, current, fetchImpl = fetch, forgeVersion = require('../../package.json').version }) {
   const buf = await fetchBuffer(`${baseUrl}/latest.json`, fetchImpl);
   let meta;
   try {
@@ -70,7 +74,15 @@ async function checkForUpdate({ baseUrl, current, fetchImpl = fetch }) {
     throw new UpdateError('latest.json unreadable', 'formato');
   }
   if (!Number.isInteger(meta.serial)) throw new UpdateError('latest.json without "serial"', 'formato');
-  return { disponible: meta.serial > current.serial, serialRemoto: meta.serial, generatedAt: meta.generatedAt || null };
+  const newer = meta.serial > current.serial;
+  const out = { disponible: newer, serialRemoto: meta.serial, generatedAt: meta.generatedAt || null };
+  const tooNew = (typeof meta.minForgeVersion === 'string' && knownDb.compareVersions(meta.minForgeVersion, forgeVersion) > 0)
+    || (Number.isInteger(meta.schemaVersion) && meta.schemaVersion > knownDb.SUPPORTED_SCHEMA);
+  if (newer && tooNew) {
+    out.disponible = false;
+    out.requiereForge = meta.minForgeVersion || 'a newer version';
+  }
+  return out;
 }
 
 function writeAtomic(file, buf) {

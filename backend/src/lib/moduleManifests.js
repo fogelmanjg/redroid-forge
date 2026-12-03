@@ -47,6 +47,12 @@ function validateManifest(m, sourceLabel) {
     if (!Array.isArray(m.compatibleCon.gpuMode) || m.compatibleCon.gpuMode.length === 0) {
       errors.push('"compatibleCon.gpuMode" must be a non-empty array');
     }
+    // #55: other modules this one needs on the same instance (optional). An instance without them
+    // cannot be created, so such a combination never exists and never needs a verdict.
+    if (m.compatibleCon.requiereModulos !== undefined
+      && (!Array.isArray(m.compatibleCon.requiereModulos) || m.compatibleCon.requiereModulos.some((x) => !isNonEmptyString(x)))) {
+      errors.push('"compatibleCon.requiereModulos" must be an array of module ids');
+    }
   }
 
   if (!Number.isInteger(m.version) || m.version < 1) {
