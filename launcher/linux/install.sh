@@ -61,6 +61,11 @@ fi
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" 2>/dev/null || true
 command -v xdg-mime >/dev/null 2>&1 && xdg-mime default "$DESKTOP" "$MIME"
 
+if ! command -v notify-send >/dev/null 2>&1 && ! command -v kdialog >/dev/null 2>&1 && ! command -v zenity >/dev/null 2>&1; then
+    echo "Warning: none of notify-send, kdialog or zenity is installed, so the launcher cannot show you"
+    echo "  its notices or errors (they only go to its log). Debian/Ubuntu: sudo apt install zenity"
+    echo
+fi
 echo "Installed: $BIN_DIR/scrcpy-redroid-launcher"
 echo "Handler for $MIME: $(xdg-mime query default "$MIME" 2>/dev/null || echo '?')"
 echo

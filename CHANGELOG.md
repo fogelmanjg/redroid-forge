@@ -76,6 +76,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   pointing to another browser or scrcpy, instead of the controls over a black screen.
 
 ### Changed
+- Local launcher version 5 (#67): a 📲 link with a scrcpy profile says which launcher it needs
+  (`launcher=4`), and a launcher older than a link needs warns instead of ignoring options silently.
+  A launcher known (from that browser's test) to be older than version 4 gets a link without the
+  profile, instead of one whose options end up in the window title; the launcher dialog says when the
+  tested launcher is older than the one the forge ships, and that the test has to run again after
+  reinstalling it.
+  Its notices no longer get lost on desktops without `notify-send`: warnings are a dialog you close
+  (kdialog/zenity), other notices a popup. When a computer has none of the three, `install.sh` says
+  so, and so does the launcher dialog after the test (the test now reports it).
 - Known-combinations database, schema 2 (#55): a subset of a validated combination is validated too.
   A combination is now the base image, the GPU mode, the GPU family and the modules the user chose:
   modules the forge applies on its own (redroid-gralloc-fix) no longer count, and the GPU family

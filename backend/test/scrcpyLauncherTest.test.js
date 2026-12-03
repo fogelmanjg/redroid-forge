@@ -75,10 +75,22 @@ test('a valid code is confirmed with the reported versions; the port and the fir
   assert.ok(t.isOpen());
   const { out } = await adbShell(port, `echo ${SHELL_TAG} ${code} 1 5.0.1 1.0.41`);
   assert.strictEqual(out, 'ok\n');
-  assert.deepStrictEqual(t.result(code), { state: 'ok', launcherVersion: '1', scrcpyVersion: '5.0.1', adbVersion: '1.0.41', firewall: 'opened' });
+  assert.deepStrictEqual(t.result(code), { state: 'ok', launcherVersion: '1', scrcpyVersion: '5.0.1', adbVersion: '1.0.41', notifier: null, firewall: 'opened' });
   await t.sweep();
   assert.strictEqual(t.isOpen(), false, 'nothing pending -> port closed');
   assert.deepStrictEqual(calls, ['-C', '-A', '-D'], 'rule checked, added, then removed');
+});
+
+test('#67: a launcher 5 also reports what it shows notices with; anything else is not trusted', async () => {
+  const port = await freePort();
+  const t = createTester({ port, exec: async () => { throw new Error('no iptables'); } });
+  const one = (await t.start()).code;
+  assert.strictEqual((await adbShell(port, `echo ${SHELL_TAG} ${one} 5 3.3.4 1.0.41 none`)).out, 'ok\n');
+  assert.strictEqual(t.result(one).notifier, 'none');
+  const two = (await t.start()).code;
+  assert.strictEqual((await adbShell(port, `echo ${SHELL_TAG} ${two} 5 3.3.4 1.0.41 rm-rf`)).out, 'ok\n');
+  assert.strictEqual(t.result(two).notifier, null);
+  await t.sweep();
 });
 
 test('a wrong or reused code is refused, and a code expires after the TTL', async () => {

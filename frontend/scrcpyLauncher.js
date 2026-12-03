@@ -40,6 +40,11 @@ const ScrcpyLauncher = (() => {
   // The link carries host:port, the window title and (#34, launcher v4) the instance's scrcpy profile
   // as a few fixed options -- the launcher validates each one and never takes free arguments.
   const PROFILE_LAUNCHER_VERSION = 4;
+  // #67: the launcher this forge ships (launcher/linux/scrcpy-redroid-launcher's LAUNCHER_VERSION; a
+  // test checks they match). A link with a profile says which version it needs (`launcher=`), so a
+  // launcher older than that says so instead of ignoring options silently.
+  const CURRENT_LAUNCHER_VERSION = 5;
+  const testedVersion = () => Number(saved.launcherVersion || 0);
   function profileQuery(p) {
     if (!p) return '';
     const q = [];
@@ -48,16 +53,21 @@ const ScrcpyLauncher = (() => {
     if (p.bitRateKbps) q.push(`video-bit-rate=${p.bitRateKbps}K`);
     if (p.maxFps) q.push(`max-fps=${p.maxFps}`);
     if (p.audio === false) q.push('audio=0');
+    if (q.length) q.push(`launcher=${PROFILE_LAUNCHER_VERSION}`);
     return q.join('&');
   }
+  // A launcher known (from this browser's test) to be too old for the profile gets a link without it:
+  // a version 3 launcher would otherwise put the options in the window title.
   function linkFor(inst, profile = inst.scrcpyProfile) {
-    const q = profileQuery(profile);
+    const q = profileIgnored(profile) ? '' : profileQuery(profile);
     return `scrcpy-redroid://connect/${host()}:${inst.adbPort}/${encodeURIComponent(inst.name || 'redroid')}${q ? `?${q}` : ''}`;
   }
   // true when this browser's launcher is too old to apply a profile that has something set.
   function profileIgnored(profile) {
-    return profileQuery(profile) !== '' && Number(saved.launcherVersion || 0) < PROFILE_LAUNCHER_VERSION;
+    return profileQuery(profile) !== '' && testedVersion() < PROFILE_LAUNCHER_VERSION;
   }
+  // The launcher tested in this browser is older than the one this forge ships.
+  function outdated() { return isTested() && testedVersion() < CURRENT_LAUNCHER_VERSION; }
 
   // Gives a scrcpy-redroid:// URL to the OS's handler. A top-level navigation to an external scheme
   // (what "open in the app" pages do) is handed to the system handler and the page stays where it
@@ -116,6 +126,10 @@ const ScrcpyLauncher = (() => {
       detailEl.textContent = t('scrcpyLauncher.status.tested', {
         when: new Date(saved.testedAt).toLocaleString(), scrcpy: saved.scrcpyVersion || '?', launcher: saved.launcherVersion || '?',
       });
+      if (saved.notifier === 'none') detailEl.textContent += ` ${t('scrcpyLauncher.status.noNotifier')}`;
+      if (outdated()) {
+        detailEl.textContent += ` ${t('scrcpyLauncher.status.outdated', { tested: saved.launcherVersion || '?', current: CURRENT_LAUNCHER_VERSION })}`;
+      }
     } else {
       statusEl.textContent = t('scrcpyLauncher.status.untested');
       detailEl.textContent = t('scrcpyLauncher.status.untestedDetail');
@@ -124,7 +138,7 @@ const ScrcpyLauncher = (() => {
     toggleBtn.textContent = t(isEnabled() ? 'scrcpyLauncher.turnOff' : 'scrcpyLauncher.turnOn');
     testBtn.textContent = t(isTested() ? 'scrcpyLauncher.retest' : 'scrcpyLauncher.test');
     testBtn.disabled = false;
-    installEl.hidden = isTested() && isEnabled();
+    installEl.hidden = isTested() && isEnabled() && !outdated();
   }
 
   function showInstall(show) {
@@ -174,6 +188,7 @@ const ScrcpyLauncher = (() => {
     if (r.state === 'ok') {
       saved = {
         enabled: true, testedAt: Date.now(), launcherVersion: r.launcherVersion, scrcpyVersion: r.scrcpyVersion, adbVersion: r.adbVersion,
+        notifier: r.notifier || null,
       };
       save();
       renderDialog();
@@ -219,7 +234,7 @@ const ScrcpyLauncher = (() => {
     btn.addEventListener('click', () => {
       if (isMobile) return;
       renderDialog();
-      showInstall(!isTested());
+      showInstall(!isTested() || outdated());
       dialog.showModal();
     });
     testBtn.addEventListener('click', runTest);
@@ -229,5 +244,5 @@ const ScrcpyLauncher = (() => {
     renderButton();
   }
 
-  return { init, isEnabled, linkFor, open, profileIgnored };
+  return { init, isEnabled, linkFor, open, profileIgnored, outdated, CURRENT_LAUNCHER_VERSION };
 })();

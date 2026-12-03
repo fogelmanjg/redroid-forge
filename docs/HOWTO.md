@@ -48,7 +48,9 @@ profile** sets the size, video codec, bitrate, fps and audio 📲 opens it with.
 it as it is; **Show this first** opens it prefilled so you can change it for that time (for example a
 lower bitrate on a slow network) and, if you want, save it. Your config's `SCRCPY_ARGS` still apply and
 win. An older launcher opens scrcpy without the profile, and the page says so: install it again with the
-same three commands above.
+same three commands above, and run the test again (the page only knows the launcher's version from
+the test). The launcher dialog also says when the launcher tested in that browser is older than the one
+the forge ships, and from version 5 the launcher itself warns when a link needs a newer launcher.
 
 **If the test fails:**
 

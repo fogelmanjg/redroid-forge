@@ -49,7 +49,10 @@ instancia (abajo), como unas pocas opciones fijas que revisa una por una.
 abre el 📲. **Abrir directo** lo usa tal cual; **Mostrar esto antes** lo abre precargado para cambiarlo
 esa vez (por ejemplo menos bitrate con una red lenta) y, si querés, guardarlo. Los `SCRCPY_ARGS` de tu
 config se siguen aplicando y ganan. Un lanzador anterior abre scrcpy sin el perfil, y la página lo
-avisa: instalalo de nuevo con los mismos tres comandos de arriba.
+avisa: instalalo de nuevo con los mismos tres comandos de arriba y volvé a correr la prueba (la página
+conoce la versión del lanzador solo por la prueba). El diálogo del lanzador también avisa cuando el
+lanzador que se probó en ese navegador es más viejo que el que trae la forja, y desde la versión 5 el
+propio lanzador avisa cuando un link necesita un lanzador más nuevo.
 
 **Si la prueba falla:**
 

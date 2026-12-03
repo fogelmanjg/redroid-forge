@@ -54,6 +54,8 @@ function fwRuleArgs(port, source) {
   return ['INPUT', '-s', source, '-p', 'tcp', '--dport', String(port), '-m', 'comment', '--comment', FW_COMMENT, '-j', 'ACCEPT'];
 }
 
+const NOTIFIERS = ['notify-send', 'kdialog', 'zenity', 'none'];
+
 function createTester({
   port = testPort(), exec = execFileAsync, createServer = adbTestDevice.createServer, now = () => Date.now(),
   ttlMs = TTL_MS, log = console, sources = testSources(),
@@ -67,7 +69,8 @@ function createTester({
 
   function onShell(cmd) {
     const parts = cmd.trim().split(/\s+/);
-    // "echo redroid-forge-launcher-test <code> <launcherVersion> <scrcpyVersion> <adbVersion>"
+    // "echo redroid-forge-launcher-test <code> <launcherVersion> <scrcpyVersion> <adbVersion> [<notifier>]"
+    // (#67, launcher 5: what it shows notices and errors with -- notify-send|kdialog|zenity|none)
     if (parts[0] === 'echo') parts.shift();
     if (parts[0] !== SHELL_TAG) return 'unknown-command\n';
     const entry = codes.get(parts[1]);
@@ -76,6 +79,7 @@ function createTester({
     entry.launcherVersion = cleanVersion(parts[2]);
     entry.scrcpyVersion = cleanVersion(parts[3]);
     entry.adbVersion = cleanVersion(parts[4]);
+    entry.notifier = NOTIFIERS.includes(parts[5]) ? parts[5] : null; // null: a launcher before 5 does not say
     entry.confirmedAt = now();
     // Close a little later, not right now: adb still has to read the answer and close its stream.
     setTimeout(() => { sweep().catch(() => {}); }, 2000).unref();
@@ -175,8 +179,8 @@ function createTester({
     const c = codes.get(code);
     if (!c) return { state: 'unknown' };
     if (c.state === 'pending' && now() - c.createdAt > ttlMs) c.state = 'expired';
-    const { state, launcherVersion = null, scrcpyVersion = null, adbVersion = null } = c;
-    return { state, launcherVersion, scrcpyVersion, adbVersion, firewall };
+    const { state, launcherVersion = null, scrcpyVersion = null, adbVersion = null, notifier = null } = c;
+    return { state, launcherVersion, scrcpyVersion, adbVersion, notifier, firewall };
   }
 
   // At boot: a rule left behind by a previous process that died mid-test.
