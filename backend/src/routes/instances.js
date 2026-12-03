@@ -1508,6 +1508,7 @@ function startVideoSessionTracker() {
 module.exports = router;
 module.exports.startVideoSessionTracker = startVideoSessionTracker;
 module.exports.applyVideoHeadroom = applyVideoHeadroom;
+module.exports.requiredModuleIdsFor = requiredModuleIdsFor;
 module.exports.reattachRunningInstances = reattachRunningInstances;
 module.exports.startAndroidRestartWatch = startAndroidRestartWatch;
 module.exports.handleExternalStart = handleExternalStart;

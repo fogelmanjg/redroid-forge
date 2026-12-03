@@ -504,3 +504,6 @@ tr.instance-row-secondary > td { padding-top: 0.2rem; }
 .api-token-form input[type=text] { min-width: 14rem; }
 .api-token-created { border: 1px solid var(--warn); border-radius: 6px; padding: 0.6rem; margin: 0.5rem 0; }
 .api-token-created code { word-break: break-all; user-select: all; }
+
+/* #47: actions offered by a Doctor check */
+.doctor-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

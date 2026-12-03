@@ -515,6 +515,7 @@ async function checkActiveVideoSessions({
   const own = ownScids();
   const parts = [];
   let leftBehindTotal = 0;
+  const leftBehindInst = [];
   for (const inst of instances) {
     let running = false;
     try { running = await isRunning(inst); } catch { running = false; }
@@ -529,6 +530,7 @@ async function checkActiveVideoSessions({
     if (c.external) kinds.push(`${c.external} external scrcpy`);
     if (c.leftBehind) kinds.push(`${c.leftBehind} LEFT BEHIND`);
     leftBehindTotal += c.leftBehind;
+    if (c.leftBehind) leftBehindInst.push(inst);
     parts.push(`${inst.name}: ${total} (${kinds.join(', ')})`);
   }
   if (parts.length === 0) return { status: 'ok', detail: 'No instance has a video session (scrcpy) right now.' };
@@ -542,6 +544,7 @@ async function checkActiveVideoSessions({
       + '(a teardown that failed, or another forge on this host): they may keep encoding for nobody.';
     result.fix = 'If no other forge on this host is showing that instance, restarting the instance ends the left-behind '
       + 'session.';
+    result.actions = leftBehindInst.map(action.restart);
   }
   return result;
 }
@@ -572,6 +575,22 @@ async function checkImagesPresent() {
     };
   });
 }
+
+// #47: what the Doctor offers to do about a finding, next to it. The frontend draws one button per
+// action and translates `label` (an i18n key, with `params`):
+//   { kind: 'open', tab }                     -> opens that tab of the UI, where it is done;
+//   { kind: 'url', href }                     -> opens an outside page (new tab);
+//   { kind: 'call', method, path, confirm? }  -> calls this app's own API (/api + path) and runs
+//                                                the Doctor again. The API checks permissions as
+//                                                usual: the button is only an offer.
+const action = {
+  open: (tab, label) => ({ kind: 'open', tab, label }),
+  url: (href, label) => ({ kind: 'url', href, label }),
+  restart: (inst) => ({
+    kind: 'call', method: 'POST', path: `/instances/${encodeURIComponent(inst.id)}/restart`,
+    label: 'doctor.action.restartInstance', params: { name: inst.name }, confirm: 'doctor.action.restartInstanceConfirm',
+  }),
+};
 
 // Google blocks GApps on uncertified instances if their Android ID (GSF) is not
 // registered by hand at https://www.google.com/android/uncertified within 48
@@ -611,6 +630,13 @@ function checkAndroidIdRegistration({ list = () => store.readAll() } = {}) {
         '2. Register it at https://www.google.com/android/uncertified',
         `3. Mark it as done: POST /api/instances/${i.id}/android-id/registered (or from the UI)`,
       ].join('\n'),
+      actions: [
+        action.url('https://www.google.com/android/uncertified', 'doctor.action.openUncertified'),
+        {
+          kind: 'call', method: 'POST', path: `/instances/${encodeURIComponent(i.id)}/android-id/registered`,
+          label: 'doctor.action.markRegistered', params: { name: i.name }, confirm: 'doctor.action.markRegisteredConfirm',
+        },
+      ],
     };
   });
 }
@@ -630,8 +656,10 @@ async function checkGrallocFix({ readFile = runtime.readFile, vendorOf = hwAccel
   if (instances.length === 0) return [{ id, label, status: 'ok', detail: 'There are no instances to check.' }];
 
   const buggy = [];
+  const buggyInst = [];
   const partial = []; // patched, but Mesa's EGL still offers 10-bit configurations: an app that uses one draws a garbled picture
   const unknown = [];
+  const videoMissingInst = [];
   const videoMissing = []; // 1.0.0-rc.5: the YV12 video layout patch, applied on the next start/restart
   const videoUnknown = [];
   let fixed = 0;
@@ -639,9 +667,9 @@ async function checkGrallocFix({ readFile = runtime.readFile, vendorOf = hwAccel
     try {
       // eslint-disable-next-line no-await-in-loop
       const { status, yv12 } = fix.patchGralloc(await readFile(i.containerId, fix.TARGET));
-      if (yv12 === 'patched') videoMissing.push(i.name); // "it would be patched" = not applied yet
+      if (yv12 === 'patched') { videoMissing.push(i.name); videoMissingInst.push(i); } // "it would be patched" = not applied yet
       else if (yv12 === 'unknown') videoUnknown.push(i.name);
-      if (status === 'patched') buggy.push(i.name); // "it would be patched" = it still has the bug
+      if (status === 'patched') { buggy.push(i.name); buggyInst.push(i); } // "it would be patched" = it still has the bug
       else if (status === 'already') {
         // eslint-disable-next-line no-await-in-loop
         const hasRc = await readFile(i.containerId, fix.RC_TARGET).then(() => true, () => false);
@@ -672,6 +700,7 @@ async function checkGrallocFix({ readFile = runtime.readFile, vendorOf = hwAccel
     status: 'warn',
     detail: `${buggy.length} instance(s) still have the redroid bug (${buggy.slice(0, 6).join(', ')}${buggy.length > 6 ? ', ...' : ''}): when an app asks for a 10-bit buffer (RGBA_1010102, P010: Unity 6 games, benchmarks, HDR) the graphics allocator dies with SIGFPE and the whole of Android restarts inside the container. It is a known bug of redroid, reported at https://github.com/remote-android/redroid-doc/issues/930.`,
     fix: 'Restart the instance: the redroid-gralloc-fix module patches its copy of gralloc.gbm.so before every start and restart (accept its current contract first if the Modules page asks for it).',
+    actions: buggyInst.slice(0, 6).map(action.restart),
   });
 
   const videoLabel = 'Known redroid bug: video (YV12) crashes Android or shows stripes';
@@ -687,7 +716,10 @@ async function checkGrallocFix({ readFile = runtime.readFile, vendorOf = hwAccel
     label: videoLabel,
     status: videoNotes.length ? 'warn' : 'ok',
     detail: videoNotes.length ? videoNotes.join(' ') : `All ${instances.length} instance(s) have the video fix.`,
-    ...(videoMissing.length ? { fix: 'Restart those instances (accept the redroid-gralloc-fix contract on the Modules page first if it asks for it).' } : {}),
+    ...(videoMissing.length ? {
+      fix: 'Restart those instances (accept the redroid-gralloc-fix contract on the Modules page first if it asks for it).',
+      actions: videoMissingInst.slice(0, 6).map(action.restart),
+    } : {}),
   });
   return results;
 }
@@ -794,6 +826,7 @@ function checkLoopbackTrust({ authMode = require('./auth').AUTH_MODE, trust = re
         + '2. Set REDROID_FORGE_TRUST_LOOPBACK=0 in .env (it is set to 1 there now) and restart.'
       : '1. Give each local tool its own API token (Identities -> API tokens) and send it as "Authorization: Bearer <token>".\n'
         + '2. Turn the legacy loopback trust off in Identities -> API tokens.',
+    actions: [action.open('identities', 'doctor.action.openIdentities')],
   };
 }
 
@@ -843,6 +876,38 @@ function checkHostMemory({
     status: 'warn',
     detail: `${sum} If they all fill up at once, the host itself runs out of memory.`,
     fix: 'Lower the memory of some instances, stop the ones not in use, or lower the memory for video sessions in Settings.',
+    actions: [action.open('instances', 'doctor.action.openInstances'), action.open('settings', 'doctor.action.openSettings')],
+  };
+}
+
+// #47: modules that instances use whose current contract nobody has accepted yet (a new install, or
+// the module's contract changed in an update). Until it is accepted, the module is not applied:
+// creating, starting or recreating such an instance asks for it.
+function checkModuleContracts({
+  instances = () => store.readAll(),
+  requiredFor = (i) => require('../routes/instances').requiredModuleIdsFor(i),
+  manifest = (id) => require('./moduleManifests').get(id),
+  accepted = (id, version) => require('./moduleAcceptance').isAccepted(id, version),
+} = {}) {
+  const pending = new Map(); // module id -> instance names
+  for (const inst of instances()) {
+    for (const id of requiredFor(inst) || []) {
+      const m = manifest(id);
+      if (!m || accepted(id, m.version)) continue;
+      if (!pending.has(id)) pending.set(id, []);
+      pending.get(id).push(inst.name);
+    }
+  }
+  if (pending.size === 0) {
+    return { status: 'ok', detail: 'Every module your instances use has its current contract accepted.' };
+  }
+  const list = [...pending].map(([id, names]) => `${id} (${names.slice(0, 4).join(', ')}${names.length > 4 ? ', ...' : ''})`);
+  return {
+    status: 'warn',
+    detail: `${pending.size} module contract(s) wait for acceptance: ${list.join('; ')}. Until then those modules are not `
+      + 'applied, and starting or recreating those instances asks for it.',
+    fix: 'Read and accept the contract on the Modules page.',
+    actions: [action.open('modules', 'doctor.action.openModules')],
   };
 }
 
@@ -884,6 +949,7 @@ async function runAll() {
     { id: 'loopback-trust', label: 'Local requests without login (legacy)', ...checkLoopbackTrust() },
     { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },
     { id: 'host-memory', label: 'Instance memory against the host', ...checkHostMemory() },
+    { id: 'module-contracts', label: 'Module contracts waiting for acceptance', ...checkModuleContracts() },
     ...imagePresence,
     ...grallocFix,
     ...checkAndroidIdRegistration(),
@@ -920,4 +986,4 @@ async function runForUser(instances, { all = runAll } = {}) {
 }
 
 module.exports = {
-  checkLoopbackTrust, checkFrameAncestors, checkHostMemory, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };
+  checkLoopbackTrust, checkFrameAncestors, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };

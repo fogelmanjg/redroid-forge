@@ -47,6 +47,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   Existing instances get it live at startup, with no restart. The instance's RAM chip shows it
   apart (`ram: 3072MB + 384MB video`), and a new Doctor check compares the running instances'
   limits with the host's RAM.
+- The Doctor offers the action next to what it finds (#47): restart the instances a known redroid
+  bug fix still has to reach, or the one with a left-behind video session; register an Android ID
+  at Google and mark it as done; open Modules, Identities, Instances or Settings where the fix is
+  made. A new check lists module contracts waiting for acceptance.
 
 ### Changed
 - The legacy trust that made any request from the host itself (loopback, no `X-Forwarded-For`) an

@@ -3870,6 +3870,38 @@ $('#new-user-form').addEventListener('submit', async (ev) => {
 
 const DOCTOR_STATUS_ORDER = { fail: 0, warn: 1, ok: 2 };
 
+// #47: one button per action of a Doctor check. Labels are i18n keys from the backend.
+function buildDoctorActions(actions) {
+  const wrap = document.createElement('div');
+  wrap.className = 'doctor-actions';
+  for (const a of actions) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'secondary';
+    btn.textContent = t(a.label, a.params || {});
+    if (a.kind === 'open') {
+      btn.addEventListener('click', () => switchTab(a.tab));
+    } else if (a.kind === 'url') {
+      btn.textContent += ' ↗';
+      btn.addEventListener('click', () => window.open(a.href, '_blank', 'noopener'));
+    } else if (a.kind === 'call') {
+      btn.addEventListener('click', async () => {
+        if (a.confirm && !confirm(t(a.confirm, a.params || {}))) return;
+        btn.disabled = true;
+        try {
+          await api(a.path, { method: a.method || 'POST' });
+        } catch (e) {
+          alert(e.message);
+        }
+        loadDoctor();
+        loadInstances({ silent: true });
+      });
+    } else continue;
+    wrap.appendChild(btn);
+  }
+  return wrap;
+}
+
 async function loadDoctor() {
   const list = $('#doctor-list');
   list.innerHTML = `<li>${t('doctor.running')}</li>`;
@@ -3905,6 +3937,8 @@ async function loadDoctor() {
       // Known-combinations database (1.0.0-beta.4): the check looks for a newer signed database
       // when the Doctor runs; if there is one, offer to apply it right here (admin only on the
       // backend -- a non-admin just gets the error message).
+      // #47: what the Doctor offers to do about it, right here (backend lib/doctor.js `action`).
+      if (Array.isArray(c.actions) && c.actions.length) li.appendChild(buildDoctorActions(c.actions));
       if (c.id === 'known-db' && c.updateAvailable) {
         const btn = document.createElement('button');
         btn.type = 'button';
