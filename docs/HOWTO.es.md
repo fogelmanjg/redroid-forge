@@ -105,6 +105,9 @@ La **vista expandida** (⛶) da control completo de la instancia desde el navega
 - **Pantallas táctiles** (tablet, celular): varios dedos a la vez, para pellizcar, rotar y gestos con
   varios dedos. **⌨** abre el teclado en pantalla del propio dispositivo para escribir texto.
 
+Necesita un navegador con WebCodecs: Chrome, Edge, Safari o Firefox de escritorio. **Firefox para
+Android** no puede mostrar el video (la vista lo avisa); en ese dispositivo usá scrcpy.
+
 ## Fijar una instancia a cores de CPU específicos (y leer bien el selector)
 
 Abrí el panel **Recursos** de la instancia. La grilla de cores de CPU pone una columna por cada

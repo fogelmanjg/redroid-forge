@@ -417,8 +417,33 @@ const ViewerExpanded = (() => {
     return st;
   }
 
+  // A browser without WebCodecs (Firefox for Android, as of 12/2026) cannot decode the video at all:
+  // say so instead of a black screen, and do not start a scrcpy session for nothing. Not supported
+  // on purpose -- scrcpy (📲) covers those devices.
+  function openUnsupported(instanceId) {
+    const overlay = document.createElement('div');
+    overlay.className = 'viewer-expanded-overlay';
+    overlay.tabIndex = -1;
+    const msg = document.createElement('p');
+    msg.className = 'viewer-expanded-unsupported';
+    msg.textContent = I18n.t('instances.viewer.expandedUnsupported');
+    overlay.appendChild(msg);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'viewer-expanded-navbtn';
+    btn.textContent = '✕';
+    btn.title = I18n.t('instances.viewer.expandedClose');
+    btn.addEventListener('click', () => close());
+    overlay.appendChild(btn);
+    overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+    document.body.appendChild(overlay);
+    state = { instanceId, overlay };
+    overlay.focus();
+  }
+
   function open(instanceId) {
     if (state) close();
+    if (typeof window.VideoDecoder !== 'function') { openUnsupported(instanceId); return; }
 
     const st = buildOverlay(instanceId);
     st.pendingConfigPayload = null;
@@ -456,10 +481,10 @@ const ViewerExpanded = (() => {
     const st = state;
     state = null;
     if (st.onBlur) { st.onBlur(); window.removeEventListener('blur', st.onBlur); } // no key left held down
-    try { st.ws.close(); } catch (e) { /* already closing/closed */ }
+    try { st.ws?.close(); } catch (e) { /* already closing/closed */ }
     try { st.videoDecoder?.close(); } catch (e) { /* already closed/errored */ }
     try { st.audioDecoder?.close(); } catch (e) { /* already closed/errored */ }
-    try { st.audioCtx.close(); } catch (e) { /* best effort */ }
+    try { st.audioCtx?.close(); } catch (e) { /* best effort */ }
     if (document.fullscreenElement === st.overlay) document.exitFullscreen().catch(() => {});
     st.overlay.remove();
   }

@@ -68,6 +68,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   games read them), the mouse wheel, right button = Back and middle = Home, Ctrl+V pastes the
   computer's clipboard on the device, and several fingers at once on touch devices (pinch, rotate,
   multi-finger gestures). Every input message is checked on the server before it reaches scrcpy.
+  A browser that cannot decode the video (no WebCodecs: Firefox for Android) now gets a message
+  pointing to another browser or scrcpy, instead of the controls over a black screen.
 
 ### Changed
 - The legacy trust that made any request from the host itself (loopback, no `X-Forwarded-For`) an

@@ -348,6 +348,7 @@ tr.instance-row-secondary > td { padding-top: 0.2rem; }
   display: flex; flex-direction: column; align-items: center; justify-content: center;
 }
 .viewer-expanded-overlay:focus { outline: none; }
+.viewer-expanded-unsupported { max-width: 28rem; margin: 0 1rem 1rem; color: #fff; text-align: center; line-height: 1.45; }
 .viewer-expanded-canvas { max-width: 100%; max-height: calc(100% - 3rem); object-fit: contain; cursor: crosshair; }
 /* Off-screen, not display:none -- an invisible-but-present input keeps IME/composition and
    focus() working on it (display:none elements can't be focused in any browser). */

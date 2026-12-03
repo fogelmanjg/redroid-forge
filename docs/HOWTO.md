@@ -102,6 +102,9 @@ The **expanded viewer** (⛶) gives full control of the instance from the browse
 - **Touch devices** (tablet, phone): several fingers at once, for pinch, rotate and multi-finger
   gestures. **⌨** opens the device's own on-screen keyboard to type text.
 
+It needs a browser with WebCodecs: Chrome, Edge, Safari or desktop Firefox. **Firefox for Android**
+cannot show the video (the viewer says so); on that device use scrcpy instead.
+
 ## Pin an instance to specific CPU cores (and read the core picker correctly)
 
 Open the instance's **Resources** panel. The CPU-core grid lays out one column per *physical*
