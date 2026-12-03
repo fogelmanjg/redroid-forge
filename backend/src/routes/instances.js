@@ -9,6 +9,7 @@ const androidRestartWatch = require('../lib/androidRestartWatch');
 const crashLogs = require('../lib/crashLogs');
 const videoSessions = require('../lib/videoSessions');
 const videoMemory = require('../lib/videoMemory');
+const scrcpyProfile = require('../lib/scrcpyProfile');
 const grallocFix = require('../modules/redroid-gralloc-fix/integrate');
 const androidIdentity = require('../lib/androidIdentity');
 const deviceProfile = require('../lib/deviceProfile');
@@ -299,6 +300,7 @@ router.get('/', async (req, res) => {
     if (watchdogs.length) inst.watchdogs = watchdogs;
     // #54: memory added on top of the chosen limit for video sessions (shown apart from it).
     if (inst.memoryMb) inst.videoMemoryMb = videoMemory.headroomMb();
+    inst.scrcpyProfile = scrcpyProfile.of(inst); // #34: always complete, defaults filled in
   }
   res.json(await instanceSupport.attachSupport(withStatus));
 });
@@ -727,6 +729,20 @@ router.post('/:id/android-id/registered', (req, res) => {
   const updated = androidIdentity.markRegistered(req.params.id);
   if (!updated) return res.status(404).json({ error: 'Instancia no encontrada' });
   res.json({ androidId: updated.androidId, androidIdRegisteredAt: updated.androidIdRegisteredAt });
+});
+
+// #34: the instance's scrcpy profile for the 📲 local launcher (lib/scrcpyProfile.js).
+router.put('/:id/scrcpy-profile', (req, res) => {
+  const instance = store.get(req.params.id);
+  if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
+  try {
+    permissions.assertCan(req.user, 'configure', instance);
+    const profile = scrcpyProfile.normalize(req.body);
+    store.upsert({ ...store.get(instance.id), scrcpyProfile: profile });
+    res.json(profile);
+  } catch (e) {
+    sendError(res, e);
+  }
 });
 
 // Live update of CPU/RAM limits -- unlike width/height/dpi/fps (baked into the kernel cmdline

@@ -357,6 +357,42 @@ gunzip -c image.tar.gz | docker load</pre>
     </form>
   </dialog>
 
+  <dialog id="scrcpy-profile-dialog">
+    <form method="dialog" id="scrcpy-profile-form">
+      <h2 id="scrcpy-profile-title"></h2>
+      <p class="contract-meta" data-i18n="scrcpyProfile.intro"></p>
+      <fieldset id="scrcpy-profile-mode" class="scrcpy-profile-mode">
+        <legend data-i18n="scrcpyProfile.mode">When 📲 is pressed</legend>
+        <label><input type="radio" name="mode" value="direct" /> <span data-i18n="scrcpyProfile.mode.direct">Open right away</span></label>
+        <label><input type="radio" name="mode" value="adjust" /> <span data-i18n="scrcpyProfile.mode.adjust">Show this first, to adjust it</span></label>
+      </fieldset>
+      <div class="scrcpy-profile-fields">
+        <label><span data-i18n="scrcpyProfile.maxSize">Max size (px, longer side)</span>
+          <input type="number" name="maxSize" min="100" max="16384" step="1" data-i18n-placeholder="scrcpyProfile.default" /></label>
+        <label><span data-i18n="scrcpyProfile.videoCodec">Video codec</span>
+          <select name="videoCodec">
+            <option value="" data-i18n="scrcpyProfile.default">default</option>
+            <option value="h264">H.264</option>
+            <option value="h265">H.265</option>
+            <option value="av1">AV1</option>
+          </select></label>
+        <label><span data-i18n="scrcpyProfile.bitRate">Bitrate (Mbit/s)</span>
+          <input type="number" name="bitRateMbps" min="0.1" max="200" step="0.1" data-i18n-placeholder="scrcpyProfile.default" /></label>
+        <label><span data-i18n="scrcpyProfile.maxFps">Max FPS</span>
+          <input type="number" name="maxFps" min="1" max="240" step="1" data-i18n-placeholder="scrcpyProfile.default" /></label>
+        <label class="checkbox"><input type="checkbox" name="audio" /> <span data-i18n="scrcpyProfile.audio">Audio</span></label>
+      </div>
+      <p class="contract-meta" data-i18n="scrcpyProfile.codecHint"></p>
+      <label class="checkbox" id="scrcpy-profile-save-wrap"><input type="checkbox" name="saveAsProfile" /> <span data-i18n="scrcpyProfile.saveAsProfile">Save as this instance's profile</span></label>
+      <p id="scrcpy-profile-launcher-note" class="resources-warn-error" hidden></p>
+      <p id="scrcpy-profile-error" class="resources-warn-error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="btn-scrcpy-profile-cancel" class="secondary" data-i18n="common.cancel">Cancel</button>
+        <button type="submit" id="btn-scrcpy-profile-ok"></button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="login-dialog">
     <form id="login-form-local" method="dialog">
       <h2 data-i18n="auth.loginTitle">Log in</h2>

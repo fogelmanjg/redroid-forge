@@ -2166,7 +2166,11 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
         btn.title = t('instances.viewer.scrcpyHint');
         // Same hand-off as the launcher test (a programmatic link click), not a visible <a>: a real
         // link click opened an empty tab showing the scrcpy-redroid:// URL in Firefox.
-        btn.addEventListener('click', () => ScrcpyLauncher.open(inst));
+        // #34: "adjust first" shows the instance's profile before opening; "direct" opens right away.
+        btn.addEventListener('click', () => {
+          if (inst.scrcpyProfile && inst.scrcpyProfile.mode === 'adjust') ScrcpyProfileDialog.open(inst, 'launch');
+          else ScrcpyLauncher.open(inst);
+        });
         return btn;
       };
       const buildAddressSpan = (className) => {
@@ -2553,6 +2557,17 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
         manageItems.push(ownersBtn);
       }
 
+      // #34: the instance's scrcpy profile for the 📲 local launcher.
+      if (AuthUi.can('configure', inst)) {
+        const profileBtn = document.createElement('button');
+        profileBtn.type = 'button';
+        profileBtn.className = 'secondary';
+        profileBtn.textContent = t('scrcpyProfile.toggle');
+        profileBtn.title = t('scrcpyProfile.toggleHint');
+        profileBtn.addEventListener('click', () => ScrcpyProfileDialog.open(inst, 'edit'));
+        manageItems.push(profileBtn);
+      }
+
       const storageBtn = document.createElement('button');
       storageBtn.type = 'button';
       storageBtn.className = 'secondary';
@@ -2691,6 +2706,87 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
     target.innerHTML = isViewers ? `<p>${t('common.error', { msg: e.message })}</p>` : `<tr><td>${t('common.error', { msg: e.message })}</td></tr>`;
   }
 }
+
+// #34: the scrcpy profile dialog. "edit" (⚙ menu): change and save the profile, including whether
+// 📲 opens right away. "launch" (📲 on an instance in "adjust first" mode): the profile prefilled,
+// changed for this one time, optionally saved, then opened in the local scrcpy.
+const ScrcpyProfileDialog = (() => {
+  let dialog; let form; let current = null; let mode = 'edit';
+  const el = (sel) => dialog.querySelector(sel);
+
+  function fill(p) {
+    form.elements.mode.value = p.mode || 'direct';
+    form.elements.maxSize.value = p.maxSize || '';
+    form.elements.videoCodec.value = p.videoCodec || '';
+    form.elements.bitRateMbps.value = p.bitRateKbps ? String(p.bitRateKbps / 1000) : '';
+    form.elements.maxFps.value = p.maxFps || '';
+    form.elements.audio.checked = p.audio !== false;
+    form.elements.saveAsProfile.checked = false;
+  }
+  function read() {
+    const num = (v) => (v === '' ? null : Number(v));
+    const mbps = num(form.elements.bitRateMbps.value);
+    return {
+      mode: form.elements.mode.value || (current.scrcpyProfile && current.scrcpyProfile.mode) || 'direct',
+      maxSize: num(form.elements.maxSize.value),
+      videoCodec: form.elements.videoCodec.value || null,
+      bitRateKbps: mbps === null ? null : Math.round(mbps * 1000),
+      maxFps: num(form.elements.maxFps.value),
+      audio: form.elements.audio.checked,
+    };
+  }
+  function showError(msg) {
+    const e = el('#scrcpy-profile-error');
+    e.textContent = msg || '';
+    e.hidden = !msg;
+  }
+  function refreshLauncherNote() {
+    const note = el('#scrcpy-profile-launcher-note');
+    const ignored = ScrcpyLauncher.isEnabled() && ScrcpyLauncher.profileIgnored(read());
+    note.textContent = ignored ? t('scrcpyProfile.oldLauncher') : '';
+    note.hidden = !ignored;
+  }
+
+  function open(inst, how) {
+    if (!dialog) {
+      dialog = $('#scrcpy-profile-dialog');
+      form = $('#scrcpy-profile-form');
+      el('#btn-scrcpy-profile-cancel').addEventListener('click', () => dialog.close());
+      form.addEventListener('input', refreshLauncherNote);
+      form.addEventListener('submit', onSubmit);
+    }
+    current = inst;
+    mode = how;
+    el('#scrcpy-profile-title').textContent = t(how === 'launch' ? 'scrcpyProfile.titleLaunch' : 'scrcpyProfile.titleEdit', { name: inst.name });
+    el('#scrcpy-profile-mode').hidden = how === 'launch';
+    el('#scrcpy-profile-save-wrap').hidden = how !== 'launch' || !AuthUi.can('configure', inst);
+    el('#btn-scrcpy-profile-ok').textContent = t(how === 'launch' ? 'scrcpyProfile.open' : 'common.save');
+    fill(inst.scrcpyProfile || {});
+    showError('');
+    refreshLauncherNote();
+    dialog.showModal();
+  }
+
+  async function onSubmit(ev) {
+    ev.preventDefault();
+    const profile = read();
+    const save = mode === 'edit' || form.elements.saveAsProfile.checked;
+    if (save) {
+      try {
+        const saved = await api(`/instances/${current.id}/scrcpy-profile`, { method: 'PUT', body: JSON.stringify(profile) });
+        current.scrcpyProfile = saved;
+      } catch (e) {
+        showError(e.message);
+        return;
+      }
+    }
+    dialog.close();
+    if (mode === 'launch') ScrcpyLauncher.open(current, profile);
+    if (save) loadInstances({ silent: true });
+  }
+
+  return { open };
+})();
 
 function moduleStatusBadge(m) {
   if (m.accepted) return `<span class="status-dot ok"></span> ${t('modules.accepted', { v: m.acceptedVersion })}`;

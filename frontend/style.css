@@ -507,3 +507,7 @@ tr.instance-row-secondary > td { padding-top: 0.2rem; }
 
 /* #47: actions offered by a Doctor check */
 .doctor-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
+/* #34: scrcpy profile dialog */
+.scrcpy-profile-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 12px; margin: 8px 0; }
+.scrcpy-profile-mode label { display: block; }

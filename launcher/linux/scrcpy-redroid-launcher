@@ -6,9 +6,16 @@
 # ever does two fixed things, and validates every part of the link first -- a web page decides the
 # link, so nothing in it is ever passed to scrcpy or adb as a free argument:
 #
-#   scrcpy-redroid://connect/<host>:<port>/<title>  adb connect + scrcpy -s <host>:<port> (+ your config)
+#   scrcpy-redroid://connect/<host>:<port>/<title>[?<profile>]
+#                                                  adb connect + scrcpy -s <host>:<port> (+ your config)
 #   scrcpy-redroid://test/<host>:<port>/<code>      adb connect + adb shell echo <code> <versions>, for
 #                                                  redroid-forge's "Test local scrcpy" button
+#
+# <profile> (v4, the instance's scrcpy profile in redroid-forge): only these, each checked against a
+# fixed pattern -- anything else in the link is ignored and logged:
+#   max-size=<100-16384>  video-codec=h264|h265|av1  video-bit-rate=<100-200000>K  max-fps=<1-240>
+#   audio=0|1
+# Your config's SCRCPY_ARGS come after the profile, so they win when both set the same option.
 #
 # Your own settings (extra scrcpy flags, allowed hosts, binaries) go in
 # ~/.config/redroid-forge-launcher/config -- see config.example next to this script.
@@ -16,7 +23,7 @@
 
 set -uo pipefail
 
-LAUNCHER_VERSION=3
+LAUNCHER_VERSION=4
 SCHEME=scrcpy-redroid
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/redroid-forge-launcher/config"
@@ -62,6 +69,37 @@ Log: $LOG"
 
 # %XX decoding, for the title only (it is shown as the window title, nothing else).
 urldecode() { local s="${1//+/ }"; printf '%b' "${s//%/\\x}"; }
+
+# #34: the profile part of a connect link -> PROFILE_ARGS (scrcpy flags) and PROFILE_AUDIO.
+PROFILE_ARGS=()
+PROFILE_AUDIO=1
+parse_profile() {   # $1 = the query string, without the "?"
+    local pair key val n
+    local IFS='&'
+    for pair in $1; do
+        key="${pair%%=*}"; val="${pair#*=}"; val="${val%/}"  # some browsers append a slash
+        [ "$pair" = "$key" ] && val=""
+        case "$key" in
+            max-size)
+                if [[ "$val" =~ ^[0-9]{3,5}$ ]] && [ "$val" -ge 100 ] && [ "$val" -le 16384 ]; then PROFILE_ARGS+=("--max-size=$val")
+                else log "profile: ignored max-size=$val"; fi ;;
+            video-codec)
+                if [[ "$val" =~ ^(h264|h265|av1)$ ]]; then PROFILE_ARGS+=("--video-codec=$val")
+                else log "profile: ignored video-codec=$val"; fi ;;
+            video-bit-rate)
+                n="${val%K}"
+                if [[ "$val" =~ ^[0-9]{3,6}K$ ]] && [ "$n" -ge 100 ] && [ "$n" -le 200000 ]; then PROFILE_ARGS+=("--video-bit-rate=$val")
+                else log "profile: ignored video-bit-rate=$val"; fi ;;
+            max-fps)
+                if [[ "$val" =~ ^[0-9]{1,3}$ ]] && [ "$val" -ge 1 ] && [ "$val" -le 240 ]; then PROFILE_ARGS+=("--max-fps=$val")
+                else log "profile: ignored max-fps=$val"; fi ;;
+            audio)
+                if [ "$val" = 0 ]; then PROFILE_AUDIO=0; elif [ "$val" != 1 ]; then log "profile: ignored audio=$val"; fi ;;
+            '') ;;
+            *) log "profile: ignored unknown option ${key:0:40}" ;;
+        esac
+    done
+}
 
 valid_target() {   # host:port, host = DNS name, IPv4, or [IPv6]
     local t="$1" host port
@@ -118,6 +156,9 @@ case "$action" in
         ;;
     connect)
         command -v "$SCRCPY" >/dev/null 2>&1 || fail "scrcpy is not installed (Debian: sudo apt install scrcpy)."
+        query=""
+        if [[ "$arg" == *\?* ]]; then query="${arg#*\?}"; arg="${arg%%\?*}"; fi
+        parse_profile "$query"
         title=$(urldecode "$arg" | tr -cd '[:print:]' | cut -c1-80)
         [ -n "$title" ] || title="$target"
         adb_connect "$target" || fail "adb could not connect to $target. Is the instance running and reachable from this computer? See $LOG."
@@ -125,7 +166,10 @@ case "$action" in
         # server dies on the audio thread and takes the video down with it (found live 22/11/2026 on
         # 3 of 4 instances). AAC works on every image tried; added unless your config already picks
         # an audio codec or turns audio off.
-        args=("${SCRCPY_ARGS[@]}")
+        # The profile first, your config after it (scrcpy keeps the last value given for an option).
+        args=("${PROFILE_ARGS[@]}")
+        [ "$PROFILE_AUDIO" = 0 ] && args+=(--no-audio)
+        args+=("${SCRCPY_ARGS[@]}")
         case " ${args[*]} " in
             *" --audio-codec="*|*" --no-audio "*|*" --audio-source="*) ;;
             *) args=(--audio-codec=aac "${args[@]}") ;;

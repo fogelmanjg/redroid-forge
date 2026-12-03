@@ -39,8 +39,16 @@ that computer; it handles the `scrcpy-redroid://` links the button uses. Linux o
 
 **Your own scrcpy flags** go in `~/.config/redroid-forge-launcher/config` (created by the installer):
 e.g. `SCRCPY_ARGS=(--hwdec=disabled)` to force software decode, or `ALLOWED_HOSTS=(...)` to only accept
-links to your forges. The launcher never takes scrcpy/adb options from the link itself — a link only
-says which `host:port` to open.
+links to your forges. The launcher never takes free scrcpy/adb options from a link: a link says which
+`host:port` to open and, at most, the instance's scrcpy profile below, as a few fixed options it checks
+one by one.
+
+**A scrcpy profile per instance** (launcher version 4 or later): in the instance's ⚙ menu, **scrcpy
+profile** sets the size, video codec, bitrate, fps and audio 📲 opens it with. **Open right away** uses
+it as it is; **Show this first** opens it prefilled so you can change it for that time (for example a
+lower bitrate on a slow network) and, if you want, save it. Your config's `SCRCPY_ARGS` still apply and
+win. An older launcher opens scrcpy without the profile, and the page says so: install it again with the
+same three commands above.
 
 **If the test fails:**
 

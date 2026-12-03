@@ -37,9 +37,26 @@ const ScrcpyLauncher = (() => {
   const isTested = () => !!saved.testedAt;
   const isEnabled = () => !isMobile && isTested() && saved.enabled !== false;
 
-  // The link carries host:port only -- the launcher validates it and never takes free arguments.
-  function linkFor(inst) {
-    return `scrcpy-redroid://connect/${host()}:${inst.adbPort}/${encodeURIComponent(inst.name || '')}`;
+  // The link carries host:port, the window title and (#34, launcher v4) the instance's scrcpy profile
+  // as a few fixed options -- the launcher validates each one and never takes free arguments.
+  const PROFILE_LAUNCHER_VERSION = 4;
+  function profileQuery(p) {
+    if (!p) return '';
+    const q = [];
+    if (p.maxSize) q.push(`max-size=${p.maxSize}`);
+    if (p.videoCodec) q.push(`video-codec=${p.videoCodec}`);
+    if (p.bitRateKbps) q.push(`video-bit-rate=${p.bitRateKbps}K`);
+    if (p.maxFps) q.push(`max-fps=${p.maxFps}`);
+    if (p.audio === false) q.push('audio=0');
+    return q.join('&');
+  }
+  function linkFor(inst, profile = inst.scrcpyProfile) {
+    const q = profileQuery(profile);
+    return `scrcpy-redroid://connect/${host()}:${inst.adbPort}/${encodeURIComponent(inst.name || 'redroid')}${q ? `?${q}` : ''}`;
+  }
+  // true when this browser's launcher is too old to apply a profile that has something set.
+  function profileIgnored(profile) {
+    return profileQuery(profile) !== '' && Number(saved.launcherVersion || 0) < PROFILE_LAUNCHER_VERSION;
   }
 
   // Gives a scrcpy-redroid:// URL to the OS's handler. A top-level navigation to an external scheme
@@ -67,9 +84,9 @@ const ScrcpyLauncher = (() => {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
   }
-  function open(inst) {
-    handOff(linkFor(inst));
-    toast(t('scrcpyLauncher.opening', { name: inst.name }));
+  function open(inst, profile = inst.scrcpyProfile) {
+    handOff(linkFor(inst, profile));
+    toast(t(profileIgnored(profile) ? 'scrcpyLauncher.openingOldLauncher' : 'scrcpyLauncher.opening', { name: inst.name }));
   }
 
   function guideUrl() { return GUIDE[I18n.lang] || GUIDE.en; }
@@ -212,5 +229,5 @@ const ScrcpyLauncher = (() => {
     renderButton();
   }
 
-  return { init, isEnabled, linkFor, open };
+  return { init, isEnabled, linkFor, open, profileIgnored };
 })();

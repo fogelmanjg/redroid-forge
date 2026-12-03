@@ -51,6 +51,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   bug fix still has to reach, or the one with a left-behind video session; register an Android ID
   at Google and mark it as done; open Modules, Identities, Instances or Settings where the fix is
   made. A new check lists module contracts waiting for acceptance.
+- A scrcpy profile per instance for the 📲 local launcher (#34): size, video codec, bitrate, fps and
+  audio, in the instance's ⚙ menu, and whether 📲 opens right away or shows the profile first to
+  adjust it for that time (and optionally save it). Needs launcher version 4: the link carries the
+  profile as a few fixed options the launcher checks one by one; an older launcher opens scrcpy
+  without it, and the page says so. Install the launcher again to update it.
 
 ### Changed
 - The legacy trust that made any request from the host itself (loopback, no `X-Forwarded-For`) an
