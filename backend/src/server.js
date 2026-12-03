@@ -127,6 +127,7 @@ require('./lib/externalStartWatcher').start(require('./routes/instances').handle
 // whole instance restarted, so everything set up at start comes back (lib/androidRestartWatch.js).
 require('./routes/instances').startAndroidRestartWatch();
 require('./routes/instances').startVideoSessionTracker();
+require('./routes/instances').applyVideoHeadroom().catch((e) => console.warn(`[videoMemory] ${e.message}`));
 
 // Last safety net: a bug in a single request cannot bring down the whole process
 // (and with it the management of ALL the running instances).

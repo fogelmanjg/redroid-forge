@@ -494,7 +494,13 @@ function buildResourcesChips(inst) {
     return chip;
   };
   frag.appendChild(mk(`cpu: ${inst.cpusetCpus || t('instances.resources.noLimit')}`));
-  frag.appendChild(mk(`ram: ${inst.memoryMb ? `${inst.memoryMb}MB` : t('instances.resources.noLimit')}`));
+  const ram = mk(`ram: ${inst.memoryMb ? `${inst.memoryMb}MB` : t('instances.resources.noLimit')}`);
+  // #54: the memory added for video sessions, apart from the limit the user chose.
+  if (inst.memoryMb && inst.videoMemoryMb) {
+    ram.textContent += ` + ${inst.videoMemoryMb}MB ${t('instances.resources.video')}`;
+    ram.title = t('instances.resources.videoHint', { mb: inst.videoMemoryMb });
+  }
+  frag.appendChild(ram);
   return frag;
 }
 
@@ -2886,6 +2892,7 @@ async function loadSettings() {
     const settings = await api('/settings');
     $('#settings-backup-dir').value = settings.backupDir;
     $('#settings-backup-keep').value = settings.backupKeepPerInstance || 0;
+    $('#settings-video-memory').value = settings.videoSessionMemoryMb ?? 384;
     renderNetIfacesSettings(await api('/network/interfaces/all'));
     renderAppBindHostsList(settings.appBindHosts || [], await loadNetworkInterfacesCache());
     // Operator quotas (docs/ROADMAP.md Phase 7, 25/10/2026) only mean anything once there is
@@ -2965,6 +2972,7 @@ $('#settings-form').addEventListener('submit', async (ev) => {
       body: JSON.stringify({
         backupDir, networkInterfaceOverrides, appBindHosts,
         backupKeepPerInstance: Math.max(0, Math.floor(Number($('#settings-backup-keep').value) || 0)),
+        videoSessionMemoryMb: Math.min(4096, Math.max(0, Math.floor(Number($('#settings-video-memory').value) || 0))),
         operatorPoolMaxVcpus: vcpusVal ? Number(vcpusVal) : null,
         operatorPoolMaxMemoryMb: memVal ? Number(memVal) : null,
         encodeBackend: $('#settings-encode-backend').value || null,
@@ -2975,6 +2983,7 @@ $('#settings-form').addEventListener('submit', async (ev) => {
     });
     $('#settings-backup-dir').value = settings.backupDir;
     $('#settings-backup-keep').value = settings.backupKeepPerInstance || 0;
+    $('#settings-video-memory').value = settings.videoSessionMemoryMb ?? 384;
     $('#settings-encode-backend').value = settings.encodeBackend || '';
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
     $('#settings-adb-host').value = settings.adbHost || '';

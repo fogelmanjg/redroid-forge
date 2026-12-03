@@ -166,6 +166,10 @@ gunzip -c image.tar.gz | docker load</pre>
           <input type="number" min="0" max="1000" step="1" id="settings-backup-keep" />
         </label>
         <p class="muted" data-i18n="settings.backupKeep.hint"></p>
+        <label><span data-i18n="settings.videoMemory">Memory for video sessions (MB)</span>
+          <input type="number" min="0" max="4096" step="1" id="settings-video-memory" />
+        </label>
+        <p class="muted" data-i18n="settings.videoMemory.hint"></p>
         <fieldset class="display-fields" style="grid-template-columns: 1fr;">
           <legend data-i18n="settings.appBindHost.legend">This app's own network (not any instance's)</legend>
           <p class="muted" data-i18n="settings.appBindHost.hint"></p>

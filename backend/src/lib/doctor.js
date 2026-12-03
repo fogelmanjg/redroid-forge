@@ -819,6 +819,33 @@ function checkFrameAncestors({ fa = require('./frameAncestors') } = {}) {
   };
 }
 
+// #54: the memory limits of the running instances, video headroom included, against the host's RAM.
+// Limits are ceilings, not reservations, so going over is not an error -- but past the host's RAM,
+// instances that all fill up at once make the HOST run out of memory, not just one instance.
+function checkHostMemory({
+  instances = () => store.readAll(),
+  isRunning = (i) => require('./videoSessions').isRunning(i.containerId),
+  headroomMb = () => require('./videoMemory').headroomMb(),
+  hostMb = () => Math.round(require('os').totalmem() / (1024 * 1024)),
+} = {}) {
+  const running = instances().filter((i) => i.containerId && isRunning(i));
+  const limited = running.filter((i) => i.memoryMb);
+  const unlimited = running.length - limited.length;
+  const extra = headroomMb();
+  const chosen = limited.reduce((n, i) => n + i.memoryMb, 0);
+  const total = chosen + extra * limited.length;
+  const host = hostMb();
+  const noLimit = unlimited ? ` ${unlimited} running instance(s) have no memory limit and are not counted.` : '';
+  const sum = `${limited.length} running instance(s) with a limit: ${chosen} MB chosen + ${extra * limited.length} MB `
+    + `for video sessions = ${total} MB, on a host with ${host} MB.${noLimit}`;
+  if (total <= host) return { status: 'ok', detail: sum };
+  return {
+    status: 'warn',
+    detail: `${sum} If they all fill up at once, the host itself runs out of memory.`,
+    fix: 'Lower the memory of some instances, stop the ones not in use, or lower the memory for video sessions in Settings.',
+  };
+}
+
 async function runAll() {
   const [
     dockerSocket, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
@@ -856,6 +883,7 @@ async function runAll() {
     { id: 'locked-instances', label: 'Locked instances', ...checkLockedInstances() },
     { id: 'loopback-trust', label: 'Local requests without login (legacy)', ...checkLoopbackTrust() },
     { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },
+    { id: 'host-memory', label: 'Instance memory against the host', ...checkHostMemory() },
     ...imagePresence,
     ...grallocFix,
     ...checkAndroidIdRegistration(),
@@ -892,4 +920,4 @@ async function runForUser(instances, { all = runAll } = {}) {
 }
 
 module.exports = {
-  checkLoopbackTrust, checkFrameAncestors, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };
+  checkLoopbackTrust, checkFrameAncestors, checkHostMemory, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };

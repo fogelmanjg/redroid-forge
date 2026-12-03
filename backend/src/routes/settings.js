@@ -89,8 +89,11 @@ router.put('/', async (req, res) => {
   if (!permissions.canManageSettings(req.user)) return res.status(403).json({ error: 'Admin only' });
   const {
     backupDir, networkInterfaceOverrides, appBindHosts, operatorPoolMaxVcpus, operatorPoolMaxMemoryMb, encodeBackend,
-    adbPortStart, adbPortEnd, adbHost, backupKeepPerInstance,
+    adbPortStart, adbPortEnd, adbHost, backupKeepPerInstance, videoSessionMemoryMb,
   } = req.body || {};
+  if (videoSessionMemoryMb !== undefined && !(Number.isInteger(videoSessionMemoryMb) && videoSessionMemoryMb >= 0 && videoSessionMemoryMb <= 4096)) {
+    return res.status(400).json({ error: 'videoSessionMemoryMb must be an integer from 0 (off) to 4096' });
+  }
   if (backupKeepPerInstance !== undefined && !(Number.isInteger(backupKeepPerInstance) && backupKeepPerInstance >= 0 && backupKeepPerInstance <= 1000)) {
     return res.status(400).json({ error: 'backupKeepPerInstance must be an integer from 0 (keep all) to 1000' });
   }
@@ -165,6 +168,8 @@ router.put('/', async (req, res) => {
   if (adbPortEnd !== undefined) patch.adbPortEnd = adbPortEnd === '' ? null : adbPortEnd;
   if (adbHost !== undefined) patch.adbHost = adbHost ? adbHost.trim() : null;
   if (backupKeepPerInstance !== undefined) patch.backupKeepPerInstance = backupKeepPerInstance;
+  const beforeVideoMemory = settings.get().videoSessionMemoryMb;
+  if (videoSessionMemoryMb !== undefined) patch.videoSessionMemoryMb = videoSessionMemoryMb;
   const updated = settings.update(patch);
   // Unlike authMode (needs a full app restart, never automated -- see auth.js's own comment),
   // this one can be hot-applied: hwAccel.restartDaemonWithCurrentSettings() waits for the old
@@ -190,6 +195,11 @@ router.put('/', async (req, res) => {
   // delaying the response for.
   const adbPortsChanged = (adbPortStart !== undefined && patch.adbPortStart !== beforeAdbPorts.start)
     || (adbPortEnd !== undefined && patch.adbPortEnd !== beforeAdbPorts.end);
+  // #54: a new video-session headroom goes onto every instance's container limit, live.
+  if (videoSessionMemoryMb !== undefined && patch.videoSessionMemoryMb !== beforeVideoMemory) {
+    require('./instances').applyVideoHeadroom()
+      .catch((e) => console.warn(`[settings] could not apply the new video-session memory: ${e.message}`));
+  }
   if (adbPortsChanged) {
     try {
       fwknop.restart();

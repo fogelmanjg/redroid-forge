@@ -51,6 +51,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const store = require('./store');
+const videoMemory = require('./videoMemory');
 
 const execFileAsync = promisify(execFile);
 
@@ -276,8 +277,17 @@ function refresh(instanceId) {
   // cache is dropped on the first reclaim, exactly what a real phone's kswapd would have freed;
   // the active part stays as Cached. When apps really fill the instance, the inactive cache
   // shrinks first and MemFree goes down with it, so lmkd still kills when it should.
+  //
+  // #54: the container's limit is the chosen memory plus the video-session headroom, and while a
+  // session is open the headroom is added to what Android sees as free (lib/videoMemory.js).
   const cachedKb = (fileBytes - inactiveFileBytes) / 1024;
-  const freeKb = totalKb - currentBytes / 1024 + inactiveFileBytes / 1024;
+  const freeKb = videoMemory.freeKb({
+    totalKb,
+    currentKb: currentBytes / 1024,
+    inactiveFileKb: inactiveFileBytes / 1024,
+    activeFileKb: cachedKb,
+    extraKb: videoMemory.hasOpen(instance.id) ? videoMemory.headroomMb() * 1024 : 0,
+  });
   writeFile(instance.volumeName, { totalKb, freeKb, cachedKb });
 }
 

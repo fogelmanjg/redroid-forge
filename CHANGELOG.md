@@ -39,6 +39,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   connection and its peak in the 30 seconds after. Read from the host's `/proc` and cgroups, with
   no `docker exec`; kept in `backend/data/video-sessions/` with the crash logs' retention rule, and
   added to each crash capture. Available at `GET /api/instances/<id>/video-sessions`.
+- Room for video sessions (#54): connecting with scrcpy or the viewer no longer pushes the
+  instance's apps out of memory. Every instance with a memory limit gets 384 MB more in its
+  container (Settings → Memory for video sessions; 0 = off), used only while a session is open:
+  Android keeps seeing the limit you chose, and while a session is open that much more shows as
+  free. It is a ceiling, not a reservation, so the host gives nothing up while no session is open.
+  Existing instances get it live at startup, with no restart. The instance's RAM chip shows it
+  apart (`ram: 3072MB + 384MB video`), and a new Doctor check compares the running instances'
+  limits with the host's RAM.
 
 ### Changed
 - The legacy trust that made any request from the host itself (loopback, no `X-Forwarded-For`) an

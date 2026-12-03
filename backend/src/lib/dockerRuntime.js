@@ -19,6 +19,11 @@ async function listLocalImageTags() {
 // gpuMode=host, to the rest of the host's GPU devices — plenum-redroid solves
 // this with Privileged:true instead of listing /dev/dri by hand (see
 // instance-orchestrator.service.ts:170), and the same criterion is kept here.
+// The container's memory limit: the chosen memory plus the video-session headroom (#54).
+function limitBytes(memoryMb) {
+  return require('./videoMemory').containerLimitMb(memoryMb) * 1024 * 1024;
+}
+
 async function create({
   name, image, cmd, binds, adbPort, memoryMb, cpusetCpus, bindHosts = ['127.0.0.1'],
 }) {
@@ -39,7 +44,8 @@ async function create({
       // with unlimited swap behind it is not really a hard cap -- Android can keep growing
       // past it by swapping instead of ever triggering the cgroup OOM kill, which defeats the
       // point (see updateResources' comment for the Update API's own version of this).
-      ...(memoryMb ? { Memory: memoryMb * 1024 * 1024, MemorySwap: memoryMb * 1024 * 1024 } : {}),
+      // #54: plus the video-session headroom (lib/videoMemory.js); Android still sees memoryMb.
+      ...(memoryMb ? { Memory: limitBytes(memoryMb), MemorySwap: limitBytes(memoryMb) } : {}),
       ...(cpusetCpus ? { CpusetCpus: cpusetCpus } : {}),
     },
     ExposedPorts: { '5555/tcp': {} },
@@ -54,7 +60,7 @@ async function create({
 async function updateResources(containerId, { memoryMb, cpusetCpus }) {
   const update = {};
   if (memoryMb) {
-    update.Memory = memoryMb * 1024 * 1024;
+    update.Memory = limitBytes(memoryMb);
     // Docker's Update API rejects a new Memory limit on its own if the container's current
     // MemorySwap would end up smaller than it (found for real: a container created with no
     // limit at all gets a 409 "Memory limit should be smaller than already set memoryswap

@@ -8,6 +8,7 @@ const psiFix = require('../lib/psiFix');
 const androidRestartWatch = require('../lib/androidRestartWatch');
 const crashLogs = require('../lib/crashLogs');
 const videoSessions = require('../lib/videoSessions');
+const videoMemory = require('../lib/videoMemory');
 const grallocFix = require('../modules/redroid-gralloc-fix/integrate');
 const androidIdentity = require('../lib/androidIdentity');
 const deviceProfile = require('../lib/deviceProfile');
@@ -296,6 +297,8 @@ router.get('/', async (req, res) => {
   for (const inst of withStatus) {
     const watchdogs = moduleScheduler.status(inst.id, requiredModuleIdsFor(inst));
     if (watchdogs.length) inst.watchdogs = watchdogs;
+    // #54: memory added on top of the chosen limit for video sessions (shown apart from it).
+    if (inst.memoryMb) inst.videoMemoryMb = videoMemory.headroomMb();
   }
   res.json(await instanceSupport.attachSupport(withStatus));
 });
@@ -1464,12 +1467,39 @@ function startAndroidRestartWatch() {
   return watch;
 }
 
+// #54: every instance with a memory limit gets the video-session headroom on top of it, live
+// (Docker's Update API, no restart). At startup -- instances created before 1.1.0 -- and after
+// the headroom setting changes. Returns how many containers were changed.
+async function applyVideoHeadroom({ log = (m) => console.log(`[videoMemory] ${m}`) } = {}) {
+  let changed = 0;
+  for (const instance of store.readAll()) {
+    if (!instance.memoryMb || !instance.containerId) continue;
+    const want = videoMemory.containerLimitMb(instance.memoryMb) * 1024 * 1024;
+    try {
+      const info = await runtime.inspect(instance.containerId);
+      if (info.HostConfig && info.HostConfig.Memory === want) continue;
+      await runtime.updateResources(instance.containerId, { memoryMb: instance.memoryMb });
+      changed++;
+      log(`"${instance.name}": container limit set to ${instance.memoryMb} MB + ${videoMemory.headroomMb()} MB for video sessions`);
+    } catch (e) {
+      log(`"${instance.name}": could not set the container limit: ${e.message}`);
+    }
+  }
+  return changed;
+}
+
 // #53: records when each video session (scrcpy) starts and ends (lib/videoSessions.js). Started
 // once from server.js.
 function startVideoSessionTracker() {
   const tracker = videoSessions.createTracker({
     listRunning: async () => store.readAll().filter((i) => videoSessions.isRunning(i.containerId)),
     ownScids: () => require('../lib/scrcpy/viewerSession').activeServerScids(),
+    // #54: while a session is open, Android sees the video headroom as free memory -- right away,
+    // not at the next meminfo tick.
+    onOpenChange(instanceId, has) {
+      videoMemory.setOpen(instanceId, has);
+      try { meminfoFix.refresh(instanceId); } catch { /* next tick */ }
+    },
   });
   tracker.start();
   return tracker;
@@ -1477,6 +1507,7 @@ function startVideoSessionTracker() {
 
 module.exports = router;
 module.exports.startVideoSessionTracker = startVideoSessionTracker;
+module.exports.applyVideoHeadroom = applyVideoHeadroom;
 module.exports.reattachRunningInstances = reattachRunningInstances;
 module.exports.startAndroidRestartWatch = startAndroidRestartWatch;
 module.exports.handleExternalStart = handleExternalStart;

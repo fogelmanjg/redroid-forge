@@ -33,7 +33,7 @@ const { readJsonArray, writeJsonArray } = require('./jsonFileStore');
 const DIR = process.env.REDROID_FORGE_VIDEO_SESSIONS_DIR || path.join(__dirname, '..', '..', 'data', 'video-sessions');
 const PROC_ROOT = process.env.REDROID_FORGE_PROC_ROOT || '/proc';
 const CGROUP_ROOT = process.env.REDROID_FORGE_CGROUP_ROOT || '/sys/fs/cgroup';
-const TICK_MS = 3000;
+const TICK_MS = 2000; // #54 acts on a new session, so it is noticed within this
 const PEAK_WINDOW_MS = 30 * 1000;
 const SAMPLE_KEEP_MS = 2 * 60 * 1000;
 const KEEP_LAST = 50;
@@ -151,7 +151,9 @@ function createTracker({
   dir = DIR,
   now = () => Date.now(),
   log = (m) => console.log(`[videoSessions] ${m}`),
+  onOpenChange = () => {}, // (instanceId, hasOpenSession) -- called when it changes
 } = {}) {
+  const openState = new Map(); // instance id -> last hasOpenSession reported
   const samples = new Map(); // instance id -> [{ t, mem }], the last SAMPLE_KEEP_MS
   const open = new Map(); // key -> { instanceId, record, fromDisk }
   let firstTick = true;
@@ -241,6 +243,14 @@ function createTracker({
 
     for (const [id, recs] of changed) {
       try { save(id, recs); } catch (e) { log(`could not save the history of ${id}: ${e.message}`); }
+    }
+
+    const nowOpen = new Set([...open.values()].map((o) => o.instanceId));
+    for (const id of new Set([...nowOpen, ...openState.keys()])) {
+      const has = nowOpen.has(id);
+      if (openState.get(id) === has) continue;
+      if (has) openState.set(id, true); else openState.delete(id);
+      try { onOpenChange(id, has); } catch (e) { log(`onOpenChange failed for ${id}: ${e.message}`); }
     }
   }
 
