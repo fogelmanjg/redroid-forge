@@ -83,6 +83,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   redroid-hwenc commit checked against its tag (`REDROID_HWENC_COMMIT` goes with
   `REDROID_HWENC_VERSION` when overriding it), and npm packages installed with `npm ci`. The new
   base image replaces the VA-API daemon container once on upgrade.
+- New security advisories for the npm dependencies are reported automatically (#64): Dependabot
+  alerts and security updates are on for the repository (see `SECURITY.md`).
 
 ## [1.0.1] - 2026-12-02
 

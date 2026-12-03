@@ -10,6 +10,14 @@ it lists every permission, what it changes on the host, what it downloads and ho
 
 Only the latest release gets security fixes.
 
+## Dependencies
+
+GitHub's Dependabot watches the npm dependencies (`backend/package-lock.json`): a new security
+advisory for any of them raises an alert for the maintainer and, when a fixed version exists, a
+pull request with the update. The other inputs of the image (the base image, FFmpeg,
+`scrcpy-server`, redroid-hwenc) are pinned by digest, checksum or commit (see the security
+model) and are reviewed by hand when they are updated.
+
 ## Reporting a vulnerability
 
 Please **do not open a public issue** for a security problem. Use GitHub's private reporting
