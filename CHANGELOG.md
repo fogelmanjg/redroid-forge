@@ -76,6 +76,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 - The VA-API daemon container no longer runs privileged: it gets only the GPU render nodes, Docker's
   default capabilities and `no-new-privileges` (#61). Its container is replaced once on upgrade,
   which drops open video sessions that one time.
+- Dependencies with no known vulnerabilities (#62): `qs` 6.16.2 (through Express) and `dockerode`
+  5.0.1, which no longer uses `uuid`. `npm audit` reports none.
 
 ## [1.0.1] - 2026-12-02
 
