@@ -18,4 +18,5 @@ backend/data/meminfo-fix/
 backend/data/logs/
 backend/data/fwknop/
 backend/data/crash-logs/
+backend/data/video-sessions/
 __pycache__/

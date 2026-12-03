@@ -7,6 +7,7 @@ const cpuFix = require('../lib/cpuFix');
 const psiFix = require('../lib/psiFix');
 const androidRestartWatch = require('../lib/androidRestartWatch');
 const crashLogs = require('../lib/crashLogs');
+const videoSessions = require('../lib/videoSessions');
 const grallocFix = require('../modules/redroid-gralloc-fix/integrate');
 const androidIdentity = require('../lib/androidIdentity');
 const deviceProfile = require('../lib/deviceProfile');
@@ -1245,6 +1246,18 @@ router.get('/:id/backup-job', (req, res) => {
   }
 });
 
+// #53: history of video sessions (scrcpy) of this instance, newest first.
+router.get('/:id/video-sessions', (req, res) => {
+  const instance = store.get(req.params.id);
+  if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
+  try {
+    permissions.assertCan(req.user, 'view', instance);
+  } catch (e) {
+    return sendError(res, e);
+  }
+  res.json(videoSessions.list(instance.id).map(({ key, ...rest }) => rest));
+});
+
 router.get('/:id/watchdogs', (req, res) => {
   const instance = store.get(req.params.id);
   if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
@@ -1297,6 +1310,7 @@ router.delete('/:id', async (req, res) => {
     if (instance.volumeName) await runtime.removeVolume(instance.volumeName);
     meminfoFix.cleanup(instance.volumeName);
     crashLogs.cleanup(instance.id);
+    videoSessions.cleanup(instance.id);
     store.remove(instance.id);
     res.status(204).end();
   } catch (e) {
@@ -1431,7 +1445,15 @@ function startAndroidRestartWatch() {
       return out;
     },
     restart: (instance) => restartInstanceRuntime(store.get(instance.id) || instance),
-    beforeRestart: (instance, info) => crashLogs.capture(instance, info),
+    // #53: the video sessions of the last half hour go into the capture too, to see at a glance
+    // whether the crash came right after a connection.
+    beforeRestart: (instance, info) => {
+      const sessions = videoSessions.describeRecent(instance.id);
+      return crashLogs.capture(instance, {
+        ...info,
+        'video sessions in the last 30 min': sessions.length ? `\n  ${sessions.join('\n  ')}` : 'none',
+      });
+    },
     onBaseline: (instance) => crashLogs.setBufferSize(instance),
     onRestarted(instance, at) {
       const current = store.get(instance.id);
@@ -1442,7 +1464,19 @@ function startAndroidRestartWatch() {
   return watch;
 }
 
+// #53: records when each video session (scrcpy) starts and ends (lib/videoSessions.js). Started
+// once from server.js.
+function startVideoSessionTracker() {
+  const tracker = videoSessions.createTracker({
+    listRunning: async () => store.readAll().filter((i) => videoSessions.isRunning(i.containerId)),
+    ownScids: () => require('../lib/scrcpy/viewerSession').activeServerScids(),
+  });
+  tracker.start();
+  return tracker;
+}
+
 module.exports = router;
+module.exports.startVideoSessionTracker = startVideoSessionTracker;
 module.exports.reattachRunningInstances = reattachRunningInstances;
 module.exports.startAndroidRestartWatch = startAndroidRestartWatch;
 module.exports.handleExternalStart = handleExternalStart;

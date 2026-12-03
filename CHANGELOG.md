@@ -34,6 +34,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   current role, read-only by default (read-only tokens can neither write nor open the live viewer),
   optional expiry, last-used time, one-click revocation. Shown once; only a SHA-256 is stored
   (`backend/data/api-tokens.json`). Tokens cannot manage tokens: that needs a real login.
+- A history of video sessions (scrcpy) per instance (#53): when each one started and ended, whether
+  it was the forge's own viewer or an external scrcpy, and the instance's memory just before the
+  connection and its peak in the 30 seconds after. Read from the host's `/proc` and cgroups, with
+  no `docker exec`; kept in `backend/data/video-sessions/` with the crash logs' retention rule, and
+  added to each crash capture. Available at `GET /api/instances/<id>/video-sessions`.
 
 ### Changed
 - The legacy trust that made any request from the host itself (loopback, no `X-Forwarded-For`) an

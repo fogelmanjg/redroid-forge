@@ -126,6 +126,7 @@ require('./lib/externalStartWatcher').start(require('./routes/instances').handle
 // An Android that restarts on its own inside a running container (system_server died) gets the
 // whole instance restarted, so everything set up at start comes back (lib/androidRestartWatch.js).
 require('./routes/instances').startAndroidRestartWatch();
+require('./routes/instances').startVideoSessionTracker();
 
 // Last safety net: a bug in a single request cannot bring down the whole process
 // (and with it the management of ALL the running instances).
