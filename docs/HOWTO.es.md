@@ -66,6 +66,32 @@ avisa: instalalo de nuevo con los mismos tres comandos de arriba.
 Desinstalar: `bash install.sh --uninstall` (y desactivá la función en el navegador — no puede darse
 cuenta sola).
 
+## Actualizar, reconstruir o recrear redroid-forge
+
+**Configuración → Este redroid-forge** (solo admin) lo hace sin tocar el host. Un contenedor ayudante
+de un solo uso, que arranca desde la propia imagen de la forja con el checkout y el socket de Docker,
+hace el trabajo mientras la forja se reinicia; las instancias siguen corriendo.
+
+- **Actualizar a vX.Y.Z** aparece después de que **Buscar un release nuevo** encuentra uno, y solo si
+  el checkout está en un tag de release (como se mantiene una instalación de producción). Un checkout
+  que sigue una rama nunca se saca de ella: ese se actualiza con git.
+- **Reconstruir** compila de nuevo el mismo checkout (por ejemplo después de cambiar
+  `REDROID_HWENC_VERSION` y `REDROID_HWENC_COMMIT` en el `.env`). **Recrear** reinicia el contenedor
+  con la misma imagen, en segundos.
+- Los cambios locales en archivos versionados se guardan aparte y se vuelven a aplicar sobre el release
+  nuevo; si chocan con él, no se cambia nada. Un build fallido deja la forja que corre intacta. Si la
+  forja nueva no responde en dos minutos, vuelve sola al release y la imagen anteriores.
+- El resultado y su log quedan en **Configuración → Este redroid-forge** (y en
+  `backend/data/self-update/`).
+
+**Desde la línea de comandos**, para cuando la forja misma no responde (en la carpeta del checkout):
+
+```
+docker compose up -d --force-recreate      # recrear
+docker compose up -d --build               # reconstruir
+git fetch --tags && git stash && git checkout vX.Y.Z && git stash pop && docker compose up -d --build   # actualizar
+```
+
 ## Escribir en una instancia desde la vista expandida (pantalla completa)
 
 1. Abrí la **vista expandida** de la instancia (pantalla completa, video/audio/input en tiempo

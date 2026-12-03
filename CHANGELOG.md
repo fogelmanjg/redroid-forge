@@ -56,6 +56,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   adjust it for that time (and optionally save it). Needs launcher version 4: the link carries the
   profile as a few fixed options the launcher checks one by one; an older launcher opens scrcpy
   without it, and the page says so. Install the launcher again to update it.
+- Update, rebuild or recreate redroid-forge from its own UI (#33), in Settings → This
+  redroid-forge (admin only). A one-shot helper container does it while the forge restarts:
+  update to a new release (only when the checkout sits on a release tag; a checkout that follows a
+  branch is never moved), rebuild, or recreate. Local changes are kept across an update (a conflict
+  changes nothing), a failed build leaves the running forge untouched, and a forge that does not
+  answer within two minutes goes back to the previous release and image by itself. The image now
+  includes `git` and the Docker Compose and Buildx plugins for this.
 
 ### Changed
 - The legacy trust that made any request from the host itself (loopback, no `X-Forwarded-For`) an

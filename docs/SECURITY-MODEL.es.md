@@ -30,7 +30,7 @@ Según [`docker-compose.yml`](../docker-compose.yml):
 
 | Permiso | Para qué lo usa | Qué implica |
 |---|---|---|
-| `/var/run/docker.sock` | Crear, arrancar, parar y borrar las instancias de Android; contenedores auxiliares de corta vida para los backups | **Equivale a root por sí solo**: cualquier cosa que hable con el socket de Docker puede montar `/` del host en un contenedor |
+| `/var/run/docker.sock` | Crear, arrancar, parar y borrar las instancias de Android; contenedores auxiliares de corta vida para los backups y para actualizar o reconstruir la propia forja (con el checkout montado) | **Equivale a root por sí solo**: cualquier cosa que hable con el socket de Docker puede montar `/` del host en un contenedor |
 | `privileged: true` | Dispositivos binder, carga de módulos del kernel (`binder_linux`, `mac80211_hwsim`, el opcional `virt_wifi`), reglas de iptables para el port knocking, dispositivos de la GPU | Todos los dispositivos y todas las capacidades del host |
 | `pid: host` | Ver y manejar procesos del host que él mismo arranca: el daemon de video VA-API, su propio `fwknopd`, las sesiones de scrcpy | Puede ver y mandar señales a cualquier proceso del host |
 | `network_mode: host` | Escuchar en las interfaces reales, iptables, port knocking | Comparte la red del host |

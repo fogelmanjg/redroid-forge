@@ -3028,7 +3028,101 @@ $('#settings-hwenc-daemon-restart').addEventListener('click', async () => {
   loadHwencDaemonStatus();
 });
 
+// #33: update, rebuild or recreate this forge from its own UI (backend lib/selfUpdate.js). While a run
+// is going on the forge goes away and comes back; this keeps asking until it answers again with the
+// result, then offers to reload the page (the new version's frontend).
+let selfUpdateLatest = null;
+let selfUpdatePoll = null;
+async function loadSelfUpdate() {
+  const where = $('#self-update-where');
+  const state = $('#self-update-state');
+  const panel = $('#self-update-panel');
+  let o;
+  try {
+    o = await api('/self-update');
+  } catch (e) {
+    if (selfUpdatePoll) { state.textContent = t('selfUpdate.waiting'); return; } // the forge is restarting
+    state.textContent = t('common.error', { msg: e.message });
+    return;
+  }
+  panel.hidden = false;
+  const buttons = ['#btn-self-update-check', '#btn-self-update-update', '#btn-self-update-rebuild', '#btn-self-update-recreate'];
+  if (!o.available) {
+    where.textContent = o.reason;
+    buttons.forEach((b) => { $(b).disabled = true; });
+    return;
+  }
+  const c = o.checkout || {};
+  where.textContent = c.tag
+    ? t('selfUpdate.whereTag', { dir: o.workingDir, tag: c.tag })
+    : t('selfUpdate.whereBranch', { dir: o.workingDir, branch: c.branch || c.head || '?' });
+  if (c.dirty) where.textContent += ` ${t('selfUpdate.localChanges', { files: c.dirty.trim() })}`;
+  if (o.statusError) where.textContent = t('common.error', { msg: o.statusError });
+
+  if (o.running) {
+    state.textContent = t('selfUpdate.running', { action: o.pending ? o.pending.action : '' });
+  } else if (o.last) {
+    const when = new Date(o.last.finishedAt).toLocaleString();
+    state.textContent = t(`selfUpdate.last.${o.last.status}`, { action: o.last.action, when, message: o.last.message });
+  } else {
+    state.textContent = '';
+  }
+  $('#self-update-log-wrap').hidden = !(o.last && o.last.log);
+  $('#self-update-log').textContent = (o.last && o.last.log) || '';
+  buttons.forEach((b) => { $(b).disabled = o.running; });
+
+  const upd = $('#btn-self-update-update');
+  upd.hidden = !(o.actions.update && selfUpdateLatest);
+  if (selfUpdateLatest) upd.textContent = t('selfUpdate.update', { tag: selfUpdateLatest });
+  $('#btn-self-update-check').hidden = !o.actions.update;
+  panel.dataset.openSessions = (o.openSessions || []).join(', ');
+
+  if (o.running && !selfUpdatePoll) {
+    selfUpdatePoll = setInterval(async () => {
+      if (currentTab !== 'settings') return;
+      await loadSelfUpdate();
+    }, 5000);
+  } else if (!o.running && selfUpdatePoll) {
+    clearInterval(selfUpdatePoll);
+    selfUpdatePoll = null;
+    if (confirm(t('selfUpdate.reloadAsk'))) location.reload();
+  }
+}
+
+async function startSelfUpdate(action, tag) {
+  const sessions = $('#self-update-panel').dataset.openSessions;
+  const msg = [t(`selfUpdate.confirm.${action}`, { tag }), t('selfUpdate.confirm.instances')];
+  if (sessions) msg.push(t('selfUpdate.confirm.sessions', { names: sessions }));
+  if (!confirm(msg.join('\n\n'))) return;
+  try {
+    await api('/self-update', { method: 'POST', body: JSON.stringify({ action, tag }) });
+  } catch (e) {
+    alert(e.message);
+    return;
+  }
+  $('#self-update-state').textContent = t('selfUpdate.running', { action });
+  if (!selfUpdatePoll) selfUpdatePoll = setInterval(() => { if (currentTab === 'settings') loadSelfUpdate(); }, 5000);
+}
+
+$('#btn-self-update-check').addEventListener('click', async () => {
+  const b = $('#btn-self-update-check');
+  b.disabled = true;
+  try {
+    const r = await api('/version/check', { method: 'POST' });
+    selfUpdateLatest = r.newer ? `v${String(r.latest).replace(/^v/, '')}` : null;
+    if (!r.newer) $('#self-update-state').textContent = t('version.upToDate', { version: r.installed });
+  } catch (e) {
+    $('#self-update-state').textContent = t('version.error', { error: e.message });
+  }
+  b.disabled = false;
+  loadSelfUpdate();
+});
+$('#btn-self-update-update').addEventListener('click', () => startSelfUpdate('update', selfUpdateLatest));
+$('#btn-self-update-rebuild').addEventListener('click', () => startSelfUpdate('rebuild'));
+$('#btn-self-update-recreate').addEventListener('click', () => startSelfUpdate('recreate'));
+
 async function loadSettings() {
+  loadSelfUpdate(); // #33
   try {
     const settings = await api('/settings');
     $('#settings-backup-dir').value = settings.backupDir;

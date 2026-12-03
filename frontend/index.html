@@ -233,6 +233,19 @@ gunzip -c image.tar.gz | docker load</pre>
           <span id="settings-saved" class="muted" hidden data-i18n="settings.saved">Saved.</span>
         </div>
       </form>
+      <fieldset id="self-update-panel" class="self-update-panel">
+        <legend data-i18n="selfUpdate.legend">This redroid-forge</legend>
+        <p class="muted" data-i18n="selfUpdate.intro"></p>
+        <p id="self-update-where"></p>
+        <p id="self-update-state"></p>
+        <div class="dialog-actions self-update-actions">
+          <button type="button" id="btn-self-update-check" class="secondary" data-i18n="selfUpdate.check">Look for a new release</button>
+          <button type="button" id="btn-self-update-update" hidden></button>
+          <button type="button" id="btn-self-update-rebuild" class="secondary" data-i18n="selfUpdate.rebuild">Rebuild</button>
+          <button type="button" id="btn-self-update-recreate" class="secondary" data-i18n="selfUpdate.recreate">Recreate</button>
+        </div>
+        <details id="self-update-log-wrap" hidden><summary data-i18n="selfUpdate.log">Log of the last run</summary><pre id="self-update-log"></pre></details>
+      </fieldset>
     </section>
 
     <section id="tab-identities" class="tab">

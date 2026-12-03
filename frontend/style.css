@@ -511,3 +511,7 @@ tr.instance-row-secondary > td { padding-top: 0.2rem; }
 /* #34: scrcpy profile dialog */
 .scrcpy-profile-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 12px; margin: 8px 0; }
 .scrcpy-profile-mode label { display: block; }
+
+/* #33: self-update panel */
+.self-update-panel { margin-top: 16px; }
+.self-update-panel pre { max-height: 320px; overflow: auto; font-size: 12px; white-space: pre-wrap; }

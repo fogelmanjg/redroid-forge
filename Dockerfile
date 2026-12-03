@@ -102,7 +102,10 @@ FROM ${NODE_IMAGE}
 # Found missing the hard way: `spawn adb ENOENT` running the real viewer against a live instance,
 # the host's own `adb` (used only by the scrcpy-probe.js dev script, run directly on the host) had
 # masked this until the actual server process needed it too)
-RUN apk add --no-cache iproute2 iw kmod util-linux python3 pciutils docker-cli libva mesa-gbm mesa-egl mesa-va-gallium intel-media-driver fwknop fwknop-server iptables android-tools curl
+# git, docker-cli-compose, docker-cli-buildx -> the one-shot self-update helper (#33,
+# backend/src/lib/selfUpdate.sh), which runs from this same image ;
+RUN apk add --no-cache iproute2 iw kmod util-linux python3 pciutils docker-cli libva mesa-gbm mesa-egl mesa-va-gallium intel-media-driver fwknop fwknop-server iptables android-tools curl \
+    git docker-cli-compose docker-cli-buildx
 
 # scrcpy-server.jar itself (15/11/2026, web viewer work) -- Apache 2.0, same trust level as `adb`
 # right above, so a pinned+checksummed download rather than a user-provided+sha256-registry

@@ -65,6 +65,31 @@ same three commands above.
 Uninstall: `bash install.sh --uninstall` (and turn the feature off in the browser — it cannot tell by
 itself).
 
+## Update, rebuild or recreate redroid-forge
+
+**Settings → This redroid-forge** (admin only) does it without touching the host. A one-shot helper
+container, started from the forge's own image with the checkout and the Docker socket, does the work
+while the forge restarts; instances keep running.
+
+- **Update to vX.Y.Z** appears after **Look for a new release** finds one, and only when the checkout
+  sits on a release tag (how a production install is kept). A checkout that follows a branch is never
+  taken off it: update that one with git.
+- **Rebuild** builds the same checkout again (for example after changing `REDROID_HWENC_VERSION` and
+  `REDROID_HWENC_COMMIT` in `.env`). **Recreate** restarts the container from the same image, in seconds.
+- Local changes to tracked files are kept aside and put back on top of the new release; if they
+  conflict with it, nothing changes. A failed build leaves the running forge untouched. If the new
+  forge does not answer within two minutes, it goes back to the previous release and image by itself.
+- The result and its log stay under **Settings → This redroid-forge** (and in
+  `backend/data/self-update/`).
+
+**From the command line**, for when the forge itself does not answer (in the checkout's folder):
+
+```
+docker compose up -d --force-recreate      # recreate
+docker compose up -d --build               # rebuild
+git fetch --tags && git stash && git checkout vX.Y.Z && git stash pop && docker compose up -d --build   # update
+```
+
 ## Type into an instance from the expanded viewer (full-screen)
 
 1. Open the instance's **expanded viewer** (full-screen, real-time video/audio/input).

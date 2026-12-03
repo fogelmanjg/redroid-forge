@@ -89,6 +89,7 @@ app.use('/api/network', require('./routes/network'));
 app.use('/api/version', require('./routes/version'));
 app.use('/api/scrcpy-launcher', require('./routes/scrcpyLauncher'));
 app.use('/api/api-tokens', require('./routes/apiTokens'));
+app.use('/api/self-update', require('./routes/selfUpdate'));
 
 if (auth.LOCAL_ENABLED) require('./lib/userStore').ensureBootstrapAdmin();
 

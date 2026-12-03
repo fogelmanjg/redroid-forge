@@ -30,7 +30,7 @@ From [`docker-compose.yml`](../docker-compose.yml):
 
 | Permission | What it is used for | What it means |
 |---|---|---|
-| `/var/run/docker.sock` | Creating, starting, stopping and deleting the Android instances; short-lived helper containers for backups | **Root-equivalent by itself**: anything that can talk to the Docker socket can mount `/` of the host into a container |
+| `/var/run/docker.sock` | Creating, starting, stopping and deleting the Android instances; short-lived helper containers for backups and for updating or rebuilding the forge itself (with the checkout mounted) | **Root-equivalent by itself**: anything that can talk to the Docker socket can mount `/` of the host into a container |
 | `privileged: true` | Binder devices, loading kernel modules (`binder_linux`, `mac80211_hwsim`, the optional `virt_wifi`), iptables rules for port knocking, GPU devices | Every device and every capability of the host |
 | `pid: host` | Seeing and managing host processes it starts: the VA-API video daemon, its own `fwknopd`, scrcpy sessions | Can see and signal any process on the host |
 | `network_mode: host` | Listening on real interfaces, iptables, port knocking | Shares the host's network stack |
