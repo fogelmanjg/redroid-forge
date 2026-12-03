@@ -90,9 +90,9 @@ const CONTROL_MSG_TYPE = {
   BACK_OR_SCREEN_ON: 4, SET_CLIPBOARD: 9, ROTATE_DEVICE: 11,
 };
 
-// AMOTION_EVENT_ACTION_* (app/src/android/input.h:211-278) -- only the ones this project's
-// single-pointer, no-multitouch, no-IME viewer actually needs (see the user's own product
-// decisions: no multitouch in the browser, no IME/text composition).
+// AMOTION_EVENT_ACTION_* (app/src/android/input.h:211-278). Plain DOWN/UP/MOVE per pointer, also
+// with several fingers (#45): the server itself turns a DOWN while other pointers are down into
+// ACTION_POINTER_DOWN with the right index (and UP likewise), from its own pointers state.
 const MOTION_ACTION = { DOWN: 0, UP: 1, MOVE: 2 };
 
 // AKEY_EVENT_ACTION_* (app/src/android/input.h:97-108).
@@ -103,6 +103,9 @@ const KEY_ACTION = { DOWN: 0, UP: 1 };
 // the finger id rather than the mouse one avoids Android treating it as a desktop mouse pointer
 // with hover semantics). app/src/control_msg.h:23-27.
 const POINTER_ID_GENERIC_FINGER = 0xFFFFFFFFFFFFFFFEn;
+// #45: each finger of a multi-touch gesture gets its own small id (0..9); anything but the special
+// ids above (mouse = -1, generic finger = -2, virtual finger = -3) is a plain finger to the server.
+const MAX_FINGERS = 10;
 
 // control_msg.c:118-127 / ControlMessageReader.java:111-119. 32 bytes.
 function encodeTouchEvent({
@@ -120,6 +123,42 @@ function encodeTouchEvent({
   buf.writeUInt16BE(Math.max(0, Math.min(65535, Math.round(pressure * 65535))), 22);
   buf.writeInt32BE(actionButton, 24);
   buf.writeInt32BE(buttons, 28);
+  return buf;
+}
+
+// #45, INJECT_SCROLL_EVENT (control_msg.c:128-141 / ControlMessageReader.java:121-128 at v5.0.1).
+// 21 bytes: position (x, y int32, screen w, h uint16), hscroll and vscroll as int16 fixed point of
+// value/16 (the range is [-16, 16]), buttons int32. Android: vscroll > 0 scrolls up, hscroll > 0 right.
+function toI16fp(v) {
+  const f = Math.max(-1, Math.min(1, v / 16));
+  return Math.max(-0x8000, Math.min(0x7fff, Math.trunc(f * 0x8000)));
+}
+function encodeScrollEvent({ x, y, screenWidth, screenHeight, hscroll = 0, vscroll = 0, buttons = 0 }) {
+  const buf = Buffer.alloc(21);
+  buf[0] = CONTROL_MSG_TYPE.INJECT_SCROLL_EVENT;
+  buf.writeInt32BE(x, 1);
+  buf.writeInt32BE(y, 5);
+  buf.writeUInt16BE(screenWidth, 9);
+  buf.writeUInt16BE(screenHeight, 11);
+  buf.writeInt16BE(toI16fp(hscroll), 13);
+  buf.writeInt16BE(toI16fp(vscroll), 15);
+  buf.writeInt32BE(buttons, 17);
+  return buf;
+}
+
+// #45, SET_CLIPBOARD (control_msg.c:148-153 / ControlMessageReader.java:140-146): sequence uint64
+// (0 = no acknowledgement wanted), paste flag, 4-byte length + UTF-8 text. With paste set, the server
+// puts the text on the device clipboard and injects PASTE: what Ctrl+V in the viewer does.
+const CLIPBOARD_MAX_BYTES = 100 * 1024;
+function encodeSetClipboard({ text, paste = true, sequence = 0n }) {
+  let textBuf = Buffer.from(String(text), 'utf-8');
+  if (textBuf.length > CLIPBOARD_MAX_BYTES) textBuf = Buffer.from(textBuf.subarray(0, CLIPBOARD_MAX_BYTES).toString('utf-8').replace(/\uFFFD$/, ''), 'utf-8');
+  const buf = Buffer.alloc(14 + textBuf.length);
+  buf[0] = CONTROL_MSG_TYPE.SET_CLIPBOARD;
+  buf.writeBigUInt64BE(sequence, 1);
+  buf[9] = paste ? 1 : 0;
+  buf.writeUInt32BE(textBuf.length, 10);
+  textBuf.copy(buf, 14);
   return buf;
 }
 
@@ -155,6 +194,6 @@ function encodeRotateDevice() {
 module.exports = {
   generateScid, socketName,
   parseFrameHeader, parseCodecId, parseDeviceName, DEVICE_NAME_FIELD_LENGTH,
-  CONTROL_MSG_TYPE, MOTION_ACTION, KEY_ACTION, POINTER_ID_GENERIC_FINGER,
-  encodeTouchEvent, encodeKeyEvent, encodeTextEvent, encodeRotateDevice,
+  CONTROL_MSG_TYPE, MOTION_ACTION, KEY_ACTION, POINTER_ID_GENERIC_FINGER, MAX_FINGERS, CLIPBOARD_MAX_BYTES,
+  encodeTouchEvent, encodeKeyEvent, encodeTextEvent, encodeRotateDevice, encodeScrollEvent, encodeSetClipboard,
 };

@@ -92,17 +92,18 @@ docker compose up -d --build               # reconstruir
 git fetch --tags && git stash && git checkout vX.Y.Z && git stash pop && docker compose up -d --build   # actualizar
 ```
 
-## Escribir en una instancia desde la vista expandida (pantalla completa)
+## Controlar una instancia desde la vista expandida (pantalla completa)
 
-1. Abrí la **vista expandida** de la instancia (pantalla completa, video/audio/input en tiempo
-   real).
-2. Clickeá el botón **⌨** de la barra inferior — hay que clickearlo una vez antes de que escribir
-   con el teclado físico haga algo; aparece un globo de ayuda arriba al pasar el mouse o enfocarlo.
-3. Escribí normal con tu teclado físico. Solo llega texto plano al dispositivo.
+La **vista expandida** (⛶) da control completo de la instancia desde el navegador:
 
-Para Backspace, Enter o las flechas, tocá directamente el propio teclado en pantalla de Android
-(se ve en el video) — ver `TROUBLESHOOTING.md` para el por qué esas no se reenvían desde el
-teclado físico.
+- **Mouse:** el botón izquierdo toca y arrastra, como un dedo; la **rueda** desplaza; el **botón
+  derecho** es Atrás y el **del medio** Inicio (como en scrcpy).
+- **Teclado:** hacé clic una vez en la imagen para que la vista tenga el foco y escribí. Pasan todas las
+  teclas, Enter, Backspace, flechas, Tab y F incluidas, con Shift, Ctrl y Alt (los juegos las leen como
+  teclas apretadas). **Ctrl+V** pega en el dispositivo el portapapeles de tu computadora. **Esc** cierra
+  la vista.
+- **Pantallas táctiles** (tablet, celular): varios dedos a la vez, para pellizcar, rotar y gestos con
+  varios dedos. **⌨** abre el teclado en pantalla del propio dispositivo para escribir texto.
 
 ## Fijar una instancia a cores de CPU específicos (y leer bien el selector)
 

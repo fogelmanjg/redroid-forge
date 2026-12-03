@@ -63,6 +63,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   changes nothing), a failed build leaves the running forge untouched, and a forge that does not
   answer within two minutes goes back to the previous release and image by itself. The image now
   includes `git` and the Docker Compose and Buildx plugins for this.
+- Full control of an instance from the expanded viewer (#45): every key of the physical keyboard
+  (Enter, Backspace, arrows, Tab, F-keys, with Shift/Ctrl/Alt; letters and digits as key presses, so
+  games read them), the mouse wheel, right button = Back and middle = Home, Ctrl+V pastes the
+  computer's clipboard on the device, and several fingers at once on touch devices (pinch, rotate,
+  multi-finger gestures). Every input message is checked on the server before it reaches scrcpy.
 
 ### Changed
 - The legacy trust that made any request from the host itself (loopback, no `X-Forwarded-For`) an
@@ -82,6 +87,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   without touching what is typed in it, and a panel that is no longer on screen is forgotten.
 
 ### Security
+- The image no longer carries this host's `backend/data` (GApps files, backups, crash logs, the
+  port-knocking keys...): `.dockerignore` only excluded its top-level JSON files, so the rest was
+  copied into the image at build time, although the mounted folder hides it at run time. It also
+  made a manual build fail after a self-update (#33) had created a root-only folder there.
+- The WebSocket server closes a connection that sends a message over 1 MiB instead of buffering it.
 - Instance backups are owner-only (`0600`) wherever the backup directory is, also when it is
   outside `backend/data`; older backups are tightened at the next start. A backup directory that
   already exists keeps its own permissions (#60).

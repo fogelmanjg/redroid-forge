@@ -23,6 +23,7 @@ const httpListeners = require('../lib/httpListeners');
 const wsServer = require('../lib/wsServer');
 const viewerSession = require('../lib/scrcpy/viewerSession');
 const protocol = require('../lib/scrcpy/protocol');
+const inputMessage = require('../lib/scrcpy/inputMessage');
 const { OpusTranscoder } = require('../lib/scrcpy/opusTranscoder');
 
 const PATH_RE = /^\/api\/instances\/([^/]+)\/viewer\/full(?:\?.*)?$/;
@@ -156,22 +157,13 @@ async function handleUpgrade(req, socket, head) {
     if (isBinary || !canControl) return;
     let msg;
     try { msg = JSON.parse(data.toString('utf-8')); } catch (e) { return; }
+    // #45: every message is checked and turned into one control call (lib/scrcpy/inputMessage.js):
+    // touch (several fingers), mouse wheel, keys, text, paste, rotate. Anything else is dropped.
+    const call = inputMessage.toControl(msg);
+    if (!call) return;
     try {
-      if (msg.type === 'touch') {
-        session.control.sendTouch({
-          action: protocol.MOTION_ACTION[msg.action?.toUpperCase()],
-          x: msg.x, y: msg.y, screenWidth: msg.screenWidth, screenHeight: msg.screenHeight,
-        });
-      } else if (msg.type === 'key') {
-        session.control.sendKey({ action: protocol.KEY_ACTION[msg.action?.toUpperCase()], keycode: msg.keycode });
-      } else if (msg.type === 'text') {
-        session.control.sendText(String(msg.text));
-      } else if (msg.type === 'rotate') {
-        // 1.0.0-beta.2: portrait <-> landscape. Same start-stop gate as every other input above.
-        session.control.sendRotate();
-      }
-    } catch (e) { /* malformed/out-of-range field in an otherwise-valid message -- ignore, same
-      reasoning as the JSON.parse catch above: this is a best-effort input channel. */ }
+      session.control[call.method](call.args);
+    } catch (e) { /* the session is closing -- same best-effort stance as the JSON.parse catch above */ }
   });
 
 }

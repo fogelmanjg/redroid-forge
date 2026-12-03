@@ -18,6 +18,8 @@ async function connectControl(localPort) {
     sendKey(opts) { socket.write(protocol.encodeKeyEvent(opts)); },
     sendText(text) { socket.write(protocol.encodeTextEvent(text)); },
     sendRotate() { socket.write(protocol.encodeRotateDevice()); },
+    sendScroll(opts) { socket.write(protocol.encodeScrollEvent(opts)); },
+    sendClipboard(opts) { socket.write(protocol.encodeSetClipboard(opts)); },
   };
 }
 

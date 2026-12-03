@@ -36,6 +36,8 @@ function buildArgs({ scid, maxSize, maxFps, bitRate, logLevel = 'info', audio, a
   // already re-pushes before every launch regardless, so disabling the server's own self-cleanup
   // costs nothing.
   const args = [`scid=${scid}`, `log_level=${logLevel}`, 'tunnel_forward=true', 'cleanup=false'];
+  // #45: the device's clipboard is never read back (this project only writes to the control socket).
+  args.push('clipboard_autosync=false');
   if (maxSize) args.push(`max_size=${maxSize}`);
   if (maxFps) args.push(`max_fps=${maxFps}`);
   // scrcpy's own default is 8000000 (8 Mbps) -- tuned for a real desktop-sized window, not a

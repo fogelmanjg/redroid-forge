@@ -90,16 +90,17 @@ docker compose up -d --build               # rebuild
 git fetch --tags && git stash && git checkout vX.Y.Z && git stash pop && docker compose up -d --build   # update
 ```
 
-## Type into an instance from the expanded viewer (full-screen)
+## Control an instance from the expanded viewer (full-screen)
 
-1. Open the instance's **expanded viewer** (full-screen, real-time video/audio/input).
-2. Click the **⌨** button in the bottom bar — it has to be clicked once before physical typing
-   does anything; a tooltip appears above it on hover/focus as a reminder.
-3. Type normally on your physical keyboard. Only plain text reaches the device.
+The **expanded viewer** (⛶) gives full control of the instance from the browser:
 
-For Backspace, Enter or the arrow keys, tap Android's own on-screen keyboard directly (visible in
-the video) instead — see `TROUBLESHOOTING.md` for why those aren't forwarded from the physical
-keyboard.
+- **Mouse:** the left button touches and drags, as a finger; the **wheel** scrolls; the **right
+  button** is Back and the **middle button** Home (as in scrcpy).
+- **Keyboard:** click the picture once so the viewer has the focus, then type. Every key goes through,
+  Enter, Backspace, arrows, Tab and F-keys included, with Shift, Ctrl and Alt (games read the keys as
+  key presses). **Ctrl+V** pastes your computer's clipboard on the device. **Esc** closes the viewer.
+- **Touch devices** (tablet, phone): several fingers at once, for pinch, rotate and multi-finger
+  gestures. **⌨** opens the device's own on-screen keyboard to type text.
 
 ## Pin an instance to specific CPU cores (and read the core picker correctly)
 

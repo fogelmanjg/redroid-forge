@@ -1,4 +1,7 @@
 node_modules/
-backend/data/*.json
+# Everything under backend/data is this host's own state (instances, accounts, keys, backups, GApps
+# files...): it is mounted at run time and must never end up in the image. Only the empty folder.
+backend/data/*
+!backend/data/.gitkeep
 .claude/
 backend/native/vaapi-daemon/daemon

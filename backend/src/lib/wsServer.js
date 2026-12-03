@@ -1,5 +1,7 @@
 'use strict';
 
+const MAX_MESSAGE_BYTES = 1024 * 1024;
+
 // A hand-rolled WebSocket server (RFC 6455) -- no `ws` npm dependency, same posture as this
 // project's existing auth/session code (session.js's own comment: "no new dependency, same
 // reasoning as userStore.js preferring scrypt over adding bcrypt"). The handshake is a single
@@ -137,6 +139,17 @@ class WsConnection extends EventEmitter {
       // not a real concern here, unlike protocol.js's genuinely 61-bit scrcpy PTS field.
       len = Number(buf.readBigUInt64BE(offset));
       offset += 8;
+    }
+    // #45: nothing a client sends is ever near this (touch, keys, a pasted text up to 100 KB); a
+    // larger frame, or a message larger in total across fragments, closes the connection instead of
+    // buffering it -- otherwise a client could make this process hold gigabytes.
+    const pending = this._fragments.reduce((n, f) => n + f.length, 0);
+    if (len > MAX_MESSAGE_BYTES || pending + len > MAX_MESSAGE_BYTES) {
+      this._buf = Buffer.alloc(0);
+      this._fragments = [];
+      this.close(1009, 'message too big');
+      this.socket.destroy(); // not a half-close: a client that sends this is not waited for
+      return false;
     }
     let maskKey;
     if (masked) {
