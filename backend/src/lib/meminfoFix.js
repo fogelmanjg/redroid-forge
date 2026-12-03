@@ -108,8 +108,12 @@ function hostFilePath(volumeName) {
 // Pure. Clamped so the fields stay internally consistent (free+cached <= total) even if a read
 // lands mid-update or a cgroup number is momentarily inconsistent -- cosmetic only, Android reads
 // a slightly-off snapshot for at most one tick (REFRESH_MS), never a nonsensical one.
-function render({ totalKb, freeKb, cachedKb }) {
+// #39: swapTotalKb/swapFreeKb = the swap the instance may use and how much of it is still free
+// (0/0 without swap, as before).
+function render({ totalKb, freeKb, cachedKb, swapTotalKb = 0, swapFreeKb = 0 }) {
   const t = Math.max(0, Math.round(totalKb));
+  const st = Math.max(0, Math.round(swapTotalKb));
+  const sf = Math.max(0, Math.min(st, Math.round(swapFreeKb)));
   const f = Math.max(0, Math.min(t, Math.round(freeKb)));
   const c = Math.max(0, Math.min(t - f, Math.round(cachedKb)));
   const avail = f + c;
@@ -124,8 +128,8 @@ function render({ totalKb, freeKb, cachedKb }) {
     + line('Buffers', 0)
     + line('Cached', c)
     + line('SwapCached', 0)
-    + line('SwapTotal', 0)
-    + line('SwapFree', 0)
+    + line('SwapTotal', st)
+    + line('SwapFree', sf)
     + line('Dirty', 0)
     + line('Shmem', 0)
     + line('Slab', 0)
@@ -288,7 +292,9 @@ function refresh(instanceId) {
     activeFileKb: cachedKb,
     extraKb: videoMemory.hasOpen(instance.id) ? videoMemory.headroomMb() * 1024 : 0,
   });
-  writeFile(instance.volumeName, { totalKb, freeKb, cachedKb });
+  const swapTotalKb = (instance.swapMb || 0) * 1024;
+  const swapUsedKb = swapTotalKb ? (readMatch(path.join(cg, 'memory.swap.current'), /^(\d+)/) || 0) / 1024 : 0;
+  writeFile(instance.volumeName, { totalKb, freeKb, cachedKb, swapTotalKb, swapFreeKb: swapTotalKb - swapUsedKb });
 }
 
 // Idempotent and safe to call on every create/start/restart/recreate, same style as

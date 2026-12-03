@@ -852,6 +852,14 @@ function checkFrameAncestors({ fa = require('./frameAncestors') } = {}) {
   };
 }
 
+// The host's swap in MB (the forge container sees the host's /proc/meminfo), or null if unreadable.
+function readHostSwapMb() {
+  try {
+    const m = require('fs').readFileSync('/proc/meminfo', 'utf8').match(/^SwapTotal:\s+(\d+)/m);
+    return m ? Math.round(Number(m[1]) / 1024) : null;
+  } catch { return null; }
+}
+
 // #54: the memory limits of the running instances, video headroom included, against the host's RAM.
 // Limits are ceilings, not reservations, so going over is not an error -- but past the host's RAM,
 // instances that all fill up at once make the HOST run out of memory, not just one instance.
@@ -860,6 +868,7 @@ function checkHostMemory({
   isRunning = (i) => require('./videoSessions').isRunning(i.containerId),
   headroomMb = () => require('./videoMemory').headroomMb(),
   hostMb = () => Math.round(require('os').totalmem() / (1024 * 1024)),
+  hostSwapMb = readHostSwapMb,
 } = {}) {
   const running = instances().filter((i) => i.containerId && isRunning(i));
   const limited = running.filter((i) => i.memoryMb);
@@ -871,6 +880,21 @@ function checkHostMemory({
   const noLimit = unlimited ? ` ${unlimited} running instance(s) have no memory limit and are not counted.` : '';
   const sum = `${limited.length} running instance(s) with a limit: ${chosen} MB chosen + ${extra * limited.length} MB `
     + `for video sessions = ${total} MB, on a host with ${host} MB.${noLimit}`;
+  // #39: swap given to instances only exists if the host has that much swap.
+  const swapChosen = limited.reduce((n, i) => n + (i.swapMb || 0), 0);
+  if (swapChosen > 0) {
+    const hostSwap = hostSwapMb();
+    const swapSum = ` Swap: ${swapChosen} MB given to running instances, host has ${hostSwap} MB.`;
+    if (hostSwap !== null && swapChosen > hostSwap) {
+      return {
+        status: 'warn',
+        detail: `${sum}${swapSum} ${hostSwap === 0 ? 'The host has no swap, so the instances get none.' : 'The host has less swap than that, so the instances may not get all of it.'}`,
+        fix: 'Add swap on the host (a swap file is enough), or lower the swap of the instances.',
+        actions: [action.open('instances', 'doctor.action.openInstances')],
+      };
+    }
+    if (total <= host) return { status: 'ok', detail: `${sum}${swapSum}` };
+  }
   if (total <= host) return { status: 'ok', detail: sum };
   return {
     status: 'warn',

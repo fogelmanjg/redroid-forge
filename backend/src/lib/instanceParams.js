@@ -45,6 +45,7 @@ function parseDisplay(body = {}, fallback = DEFAULTS) {
 // defense in depth (same reasoning as parseDisplay: never let a request body smuggle something
 // unexpected into a Docker HostConfig field), not a topology check.
 const MEMORY_MB_LIMITS = [128, 65536];
+const SWAP_MB_LIMITS = [0, 65536];
 const CPUSET_RE = /^[\d,-]{1,64}$/;
 
 // -> { memoryMb?, cpusetCpus? } -- only the keys that were actually given, so the caller (e.g.
@@ -69,7 +70,26 @@ function parseResources(body = {}) {
     }
     out.cpusetCpus = body.cpusetCpus;
   }
+  // #39: swap the instance may use beyond its memory limit (0 = none, the default). Only means
+  // something next to a memory limit: the caller checks that one is set (assertSwapHasLimit).
+  if (body.swapMb !== undefined && body.swapMb !== null && body.swapMb !== '') {
+    const raw = body.swapMb;
+    const ok = (typeof raw === 'number' && Number.isInteger(raw))
+      || (typeof raw === 'string' && /^\d{1,6}$/.test(raw));
+    const n = ok ? Number(raw) : NaN;
+    const [min, max] = SWAP_MB_LIMITS;
+    if (!Number.isInteger(n) || n < min || n > max) {
+      throw httpError(`"swapMb" must be an integer between ${min} and ${max}`, 400);
+    }
+    out.swapMb = n;
+  }
   return out;
+}
+
+// Swap with no memory limit would mean nothing (an instance without a limit already uses the
+// host's swap freely, like any process). -> throws 400 when swap is asked for without one.
+function assertSwapHasLimit(memoryMb, swapMb) {
+  if (swapMb && !memoryMb) throw httpError('"swapMb" needs a memory limit ("memoryMb") on the instance', 400);
 }
 
 // gpuMode override -- same family of boot-cmdline value as display (androidboot.redroid_gpu_mode),
@@ -205,6 +225,6 @@ function parseAdbPort(body = {}, fallback = undefined) {
 }
 
 module.exports = {
-  parseDisplay, DEFAULTS, LIMITS, parseResources, MEMORY_MB_LIMITS, CPUSET_RE, parseGpuMode, GPU_MODES,
+  parseDisplay, DEFAULTS, LIMITS, parseResources, MEMORY_MB_LIMITS, SWAP_MB_LIMITS, assertSwapHasLimit, CPUSET_RE, parseGpuMode, GPU_MODES,
   parseBindHosts, DEFAULT_BIND_HOSTS, IP_SHAPE_RE, countCpus, parseKnockRequiredHosts, parseAdbPort,
 };

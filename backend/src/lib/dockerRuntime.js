@@ -23,9 +23,13 @@ async function listLocalImageTags() {
 function limitBytes(memoryMb) {
   return require('./videoMemory').containerLimitMb(memoryMb) * 1024 * 1024;
 }
+// Docker's MemorySwap is memory + swap: the limit plus the swap the instance may use (#39, 0 = none).
+function memorySwapBytes(memoryMb, swapMb) {
+  return limitBytes(memoryMb) + (swapMb || 0) * 1024 * 1024;
+}
 
 async function create({
-  name, image, cmd, binds, adbPort, memoryMb, cpusetCpus, bindHosts = ['127.0.0.1'],
+  name, image, cmd, binds, adbPort, memoryMb, swapMb, cpusetCpus, bindHosts = ['127.0.0.1'],
 }) {
   const container = await docker.createContainer({
     name,
@@ -45,7 +49,8 @@ async function create({
       // past it by swapping instead of ever triggering the cgroup OOM kill, which defeats the
       // point (see updateResources' comment for the Update API's own version of this).
       // #54: plus the video-session headroom (lib/videoMemory.js); Android still sees memoryMb.
-      ...(memoryMb ? { Memory: limitBytes(memoryMb), MemorySwap: limitBytes(memoryMb) } : {}),
+      // #39: plus the swap the user chose for the instance, if any (a bounded amount, never -1).
+      ...(memoryMb ? { Memory: limitBytes(memoryMb), MemorySwap: memorySwapBytes(memoryMb, swapMb) } : {}),
       ...(cpusetCpus ? { CpusetCpus: cpusetCpus } : {}),
     },
     ExposedPorts: { '5555/tcp': {} },
@@ -57,7 +62,9 @@ async function create({
 // height/dpi/fps (RECREATE_FIELDS-style in jg-dashboard, since those are kernel cmdline
 // arguments baked in at create time), Docker's own Update API supports changing Memory/
 // CpusetCpus on a container that already exists, no stop/recreate needed.
-async function updateResources(containerId, { memoryMb, cpusetCpus }) {
+// #39: `swapMb` is the instance's swap (0 = none); give it whenever memoryMb is given, since
+// MemorySwap is always rewritten together with Memory.
+async function updateResources(containerId, { memoryMb, swapMb, cpusetCpus }) {
   const update = {};
   if (memoryMb) {
     update.Memory = limitBytes(memoryMb);
@@ -69,7 +76,7 @@ async function updateResources(containerId, { memoryMb, cpusetCpus }) {
     // cap is for). Same value both places is also what create() effectively gets by default
     // from Docker when only Memory is given at creation time -- update() just does not infer
     // it the way create() does.
-    update.MemorySwap = update.Memory;
+    update.MemorySwap = memorySwapBytes(memoryMb, swapMb);
   }
   if (cpusetCpus) update.CpusetCpus = cpusetCpus;
   if (Object.keys(update).length === 0) return;

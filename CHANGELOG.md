@@ -29,6 +29,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 ## [Unreleased]
 
 ### Added
+- Optional swap per instance (#39): in the Resources panel (and when creating one), a bounded amount
+  of the host's swap the instance may use beyond its RAM limit, applied live; 0 = none, as before.
+  Android sees it in its `/proc/meminfo`, and Doctor warns when the host has less swap than the
+  instances were given.
 - API tokens for scripts and tools (#58), in Identities → API tokens: sent as
   `Authorization: Bearer <token>`, each acts as the account that created it with that account's
   current role, read-only by default (read-only tokens can neither write nor open the live viewer),

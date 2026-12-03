@@ -177,9 +177,10 @@ async function applyDeviceProfile(instanceId, profileValue) {
 // resource limits (HostConfig.Memory/CpusetCpus), the same thing any container orchestrator
 // does -- nothing third-party, nothing touching the host beyond what Docker itself already
 // does for every container, nothing worth a "read and accept" step.
-async function applyResources(instanceId, { memoryMb, cpusetCpus }) {
+async function applyResources(instanceId, { memoryMb, swapMb, cpusetCpus }) {
   const body = {};
   if (memoryMb !== undefined) body.memoryMb = memoryMb;
+  if (swapMb !== undefined) body.swapMb = swapMb;
   if (cpusetCpus !== undefined) body.cpusetCpus = cpusetCpus;
   return api(`/instances/${instanceId}/resources`, { method: 'POST', body: JSON.stringify(body) });
 }
@@ -500,6 +501,8 @@ function buildResourcesChips(inst) {
     ram.textContent += ` + ${inst.videoMemoryMb}MB ${t('instances.resources.video')}`;
     ram.title = t('instances.resources.videoHint', { mb: inst.videoMemoryMb });
   }
+  // #39: swap beyond the limit, if the instance has any.
+  if (inst.memoryMb && inst.swapMb) ram.textContent += ` + ${inst.swapMb}MB swap`;
   frag.appendChild(ram);
   return frag;
 }
@@ -772,6 +775,26 @@ function buildResourcesEditRow(inst, allInstances) {
   panel.appendChild(ramInput);
   panel.appendChild(document.createTextNode(' MB'));
 
+  // #39: swap beyond the RAM limit (0 = none). Needs a RAM limit; applied live, up or down.
+  const swapHeader = document.createElement('div');
+  swapHeader.className = 'resources-edit-header';
+  swapHeader.textContent = t('instances.resources.swapHeader');
+  panel.appendChild(swapHeader);
+  const swapInput = document.createElement('input');
+  swapInput.type = 'number';
+  swapInput.min = '0';
+  swapInput.max = '65536';
+  swapInput.step = '256';
+  swapInput.placeholder = '0';
+  swapInput.value = inst.swapMb || '';
+  swapInput.title = t('new.swapHint');
+  panel.appendChild(swapInput);
+  panel.appendChild(document.createTextNode(' MB'));
+  const swapHint = document.createElement('div');
+  swapHint.className = 'resources-hint';
+  swapHint.textContent = t('new.swapHint');
+  panel.appendChild(swapHint);
+
   if (inst.status === 'running') {
     const ramHint = document.createElement('div');
     ramHint.className = 'resources-warn';
@@ -786,16 +809,17 @@ function buildResourcesEditRow(inst, allInstances) {
   applyBtn.addEventListener('click', async () => {
     if (selected.size === 0) return;
     const memoryMb = ramInput.value === '' ? undefined : Number(ramInput.value);
+    const swapMb = swapInput.value === '' ? 0 : Number(swapInput.value);
     const lowering = memoryMb !== undefined && !!inst.memoryMb && memoryMb < inst.memoryMb;
     if (lowering && inst.status === 'running' && !confirm(t('instances.resources.ramLowerConfirm'))) return;
     applyBtn.disabled = true;
     try {
       if (lowering && inst.status === 'running') {
         await api(`/instances/${inst.id}/stop`, { method: 'POST' });
-        await applyResources(inst.id, { cpusetCpus: coreSetToCpuset(selected), memoryMb });
+        await applyResources(inst.id, { cpusetCpus: coreSetToCpuset(selected), memoryMb, swapMb });
         await api(`/instances/${inst.id}/start`, { method: 'POST' });
       } else {
-        const result = await applyResources(inst.id, { cpusetCpus: coreSetToCpuset(selected), memoryMb });
+        const result = await applyResources(inst.id, { cpusetCpus: coreSetToCpuset(selected), memoryMb, swapMb });
         // 1.0.0-rc.5: the new CPUs normally reach Android on the spot. Only an instance booted
         // without the CPU fix needs a restart for Android to count them; the limit itself is
         // already in force either way, so declining just leaves the count for the next start.
@@ -4493,6 +4517,7 @@ $('#new-instance-form').addEventListener('submit', async (e) => {
   // Empty = no limit (the backend's own default, see instanceParams.parseResources) -- only sent
   // when the user actually typed something.
   if (form.memoryMb.value) display.memoryMb = Number(form.memoryMb.value);
+  if (form.swapMb.value && Number(form.swapMb.value) > 0) display.swapMb = Number(form.swapMb.value);
   if (form.cpusetCpus.value) display.cpusetCpus = form.cpusetCpus.value;
   // Empty option = the image's own default, same as never sending it (see instanceParams.parseGpuMode).
   if (form.gpuMode.value) display.gpuMode = form.gpuMode.value;

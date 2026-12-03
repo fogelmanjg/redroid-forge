@@ -118,3 +118,16 @@ Practical upshot: pinning an instance to, say, cores `0` and `8` does **not** gi
 independent cores worth of headroom — it gives it both threads of one physical core, which share
 capacity. If you want two instances to genuinely not compete for the same silicon, pick cores from
 different columns in the grid, not just different numbers.
+
+## Give an instance some swap
+
+By default an instance has no swap: when it reaches its RAM limit, Android closes apps. In the
+instance's **Resources** panel, **Swap** lets it use a bounded amount of the host's swap beyond
+that limit (0 = none). It needs a RAM limit, and it is applied live, up or down.
+
+- It is the **host's** swap, shared by everything on the host, not a separate zram per instance. If
+  the host has none, the instance gets none (Doctor warns about it).
+- It keeps Android from closing apps when it is a little short. It does not make anything faster:
+  whatever lands in swap is slower to come back, so a game may stutter. Better for instances that
+  keep apps in the background than for one you play on.
+- Android sees it (`SwapTotal` / `SwapFree` in its `/proc/meminfo`).

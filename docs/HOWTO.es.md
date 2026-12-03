@@ -121,3 +121,17 @@ En la práctica: fijar una instancia a, por ejemplo, los cores `0` y `8` **no** 
 dos cores independientes — le da los dos hilos de un mismo core físico, que comparten capacidad.
 Si querés que dos instancias realmente no compitan por la misma circuitería, elegí cores de
 columnas distintas en la grilla, no solo números distintos.
+
+## Darle swap a una instancia
+
+Por defecto una instancia no tiene swap: cuando llega a su límite de RAM, Android cierra apps. En el
+panel **Recursos** de la instancia, **Swap** le permite usar una cantidad acotada del swap del host
+además de ese límite (0 = nada). Necesita un límite de RAM, y se aplica en caliente, para subirlo o
+bajarlo.
+
+- Es el swap **del host**, compartido con todo lo que corre ahí, no una zram propia por instancia. Si
+  el host no tiene, la instancia no recibe nada (Doctor lo avisa).
+- Evita que Android cierre apps cuando le falta un poco. No hace nada más rápido: lo que cae al swap
+  tarda en volver, así que un juego puede tener tirones. Sirve más para instancias que mantienen apps
+  en segundo plano que para una en la que jugás.
+- Android lo ve (`SwapTotal` / `SwapFree` en su `/proc/meminfo`).

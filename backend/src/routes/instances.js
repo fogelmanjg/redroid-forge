@@ -332,6 +332,7 @@ router.post('/', async (req, res) => {
     const { name, imageId, modules } = req.body;
     const display = instanceParams.parseDisplay(req.body);
     const resources = instanceParams.parseResources(req.body);
+    instanceParams.assertSwapHasLimit(resources.memoryMb, resources.swapMb);
     const gpuModeChoice = instanceParams.parseGpuMode(req.body);
     const bindHosts = instanceParams.parseBindHosts(req.body);
     if (!name || !imageId) throw httpError('name and imageId are required', 400);
@@ -463,6 +464,7 @@ router.post('/', async (req, res) => {
       display,
       gpuMode: img.gpuMode,
       memoryMb: resources.memoryMb || null,
+      swapMb: resources.swapMb || 0,
       cpusetCpus: resources.cpusetCpus || null,
       bindHosts,
       // A request with no account behind it (the loopback admin, auth "none") has no id: it used to
@@ -775,7 +777,13 @@ router.post('/:id/resources', async (req, res) => {
       operatorIdSet: quotas.operatorIds(),
       pool: settings.get(),
     });
-    await runtime.updateResources(instance.containerId, resources);
+    const memoryMb = resources.memoryMb !== undefined ? resources.memoryMb : instance.memoryMb;
+    const swapMb = resources.swapMb !== undefined ? resources.swapMb : (instance.swapMb || 0);
+    instanceParams.assertSwapHasLimit(memoryMb, swapMb);
+    // Memory and swap always go to Docker together (MemorySwap = memory + swap, #39).
+    const dockerUpdate = { cpusetCpus: resources.cpusetCpus };
+    if (resources.memoryMb !== undefined || resources.swapMb !== undefined) Object.assign(dockerUpdate, { memoryMb, swapMb });
+    await runtime.updateResources(instance.containerId, dockerUpdate);
     let restartSuggestedAt = instance.restartSuggestedAt || null;
     if (resources.cpusetCpus !== undefined) {
       let removed = [];
@@ -785,7 +793,8 @@ router.post('/:id/resources', async (req, res) => {
     const updated = store.upsert({
       ...instance,
       restartSuggestedAt,
-      memoryMb: resources.memoryMb !== undefined ? resources.memoryMb : instance.memoryMb,
+      memoryMb,
+      swapMb,
       cpusetCpus: resources.cpusetCpus !== undefined ? resources.cpusetCpus : instance.cpusetCpus,
     });
     const withStatus = await withRuntimeStatus(updated);
@@ -978,6 +987,7 @@ router.post('/:id/display', async (req, res) => {
       adbPort,
       bindHosts,
       memoryMb: instance.memoryMb,
+      swapMb: instance.swapMb || 0,
       cpusetCpus: instance.cpusetCpus,
     });
 
@@ -1493,8 +1503,9 @@ async function applyVideoHeadroom({ log = (m) => console.log(`[videoMemory] ${m}
     const want = videoMemory.containerLimitMb(instance.memoryMb) * 1024 * 1024;
     try {
       const info = await runtime.inspect(instance.containerId);
-      if (info.HostConfig && info.HostConfig.Memory === want) continue;
-      await runtime.updateResources(instance.containerId, { memoryMb: instance.memoryMb });
+      const wantSwap = want + (instance.swapMb || 0) * 1024 * 1024;
+      if (info.HostConfig && info.HostConfig.Memory === want && info.HostConfig.MemorySwap === wantSwap) continue;
+      await runtime.updateResources(instance.containerId, { memoryMb: instance.memoryMb, swapMb: instance.swapMb || 0 });
       changed++;
       log(`"${instance.name}": container limit set to ${instance.memoryMb} MB + ${videoMemory.headroomMb()} MB for video sessions`);
     } catch (e) {
