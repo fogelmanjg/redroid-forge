@@ -13,6 +13,7 @@ services:
         # working stays on the known-good tag while another host tries a newer one, with a plain
         # rebuild as the rollback if that one turns out to regress something.
         REDROID_HWENC_VERSION: ${REDROID_HWENC_VERSION:-v0.4.0}
+        REDROID_HWENC_COMMIT: ${REDROID_HWENC_COMMIT:-729e6d9a3354d4712095ce8bf1ee5c9140a6ed82}
     container_name: ${CONTAINER_NAME:-redroid-forge}
     # SECURITY: these three lines, plus the Docker socket in `volumes:` below, give this container
     # root-equivalent access to the host. That is what managing privileged Android containers,

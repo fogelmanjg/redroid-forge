@@ -16,7 +16,16 @@
 # 8.0.1) -- no API difference from Alpine's package, only the license-affecting configure
 # flags differ. This is what finally makes HWDEC a safe default (see below) instead of a
 # "development only" opt-in.
-FROM node:22-alpine AS ffmpeg-lgpl
+# #63: every input of the build is pinned, so building the same commit always uses the same
+# inputs. The base image by digest (a tag like node:22-alpine moves, and Docker keeps building
+# from whatever copy of it the host pulled once, months ago); redroid-hwenc by commit as well as
+# tag; FFmpeg and scrcpy-server by SHA-256; npm packages from the lockfile (npm ci). Alpine's own
+# packages (apk add) stay unpinned by version: Alpine removes old package versions from its
+# mirrors, so exact pins would break the build; the pinned base image fixes the Alpine release.
+# To move the base image: docker buildx imagetools inspect node:22-alpine (the Digest line).
+ARG NODE_IMAGE=node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+
+FROM ${NODE_IMAGE} AS ffmpeg-lgpl
 RUN apk add --no-cache build-base pkgconf libva-dev nasm curl tar xz
 ARG FFMPEG_VERSION=8.0.1
 # 1.0.1: pinned SHA-256 of the release tarball, checked before extracting (it used to be piped
@@ -52,18 +61,25 @@ RUN curl -sSfLo /tmp/ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-${FFMPEG_V
 # and rebuilding -- no vendored files to hand-maintain or diff against upstream ever again. This
 # stage only ever touches redroid-hwenc's own tier5-vaapi-daemon/ directory; nothing else in
 # that repo is pulled in.
-FROM node:22-alpine AS redroid-hwenc-daemon
+FROM ${NODE_IMAGE} AS redroid-hwenc-daemon
 RUN apk add --no-cache git build-base libva-dev mesa-dev libdrm-dev vulkan-headers pkgconf
 ARG REDROID_HWENC_VERSION=v0.4.0
+# #63: the commit that tag must point to -- a tag can be moved, a commit cannot. Overriding the
+# version (REDROID_HWENC_VERSION in .env) needs its commit too (REDROID_HWENC_COMMIT).
+ARG REDROID_HWENC_COMMIT=729e6d9a3354d4712095ce8bf1ee5c9140a6ed82
 RUN git clone --depth 1 --branch ${REDROID_HWENC_VERSION} \
-      https://github.com/fogelmanjg/redroid-hwenc.git /tmp/redroid-hwenc
+      https://github.com/fogelmanjg/redroid-hwenc.git /tmp/redroid-hwenc && \
+    actual="$(git -C /tmp/redroid-hwenc rev-parse HEAD)" && \
+    if [ "$actual" != "${REDROID_HWENC_COMMIT}" ]; then \
+      echo "redroid-hwenc ${REDROID_HWENC_VERSION} is at commit $actual, expected ${REDROID_HWENC_COMMIT}" >&2; exit 1; \
+    fi
 COPY --from=ffmpeg-lgpl /opt/ffmpeg-lgpl/lib/*.so* /usr/lib/
 COPY --from=ffmpeg-lgpl /opt/ffmpeg-lgpl/include /opt/ffmpeg-lgpl/include
 COPY --from=ffmpeg-lgpl /opt/ffmpeg-lgpl/lib/pkgconfig /opt/ffmpeg-lgpl/lib/pkgconfig
 ARG HWDEC=1
 RUN PKG_CONFIG_PATH=/opt/ffmpeg-lgpl/lib/pkgconfig make -C /tmp/redroid-hwenc/tier5-vaapi-daemon HWDEC=$HWDEC
 
-FROM node:22-alpine
+FROM ${NODE_IMAGE}
 
 # iproute2 -> ip, iw ; kmod -> modprobe/modinfo ; util-linux -> mountpoint ;
 # python3 -> ioctl that creates binderfs devices (see backend/src/lib/binder.js) ;
@@ -103,7 +119,8 @@ RUN mkdir -p /usr/local/share/scrcpy && \
 
 WORKDIR /app/backend
 COPY backend/package.json backend/package-lock.json ./
-RUN npm install --omit=dev
+# #63: exactly the lockfile (npm install could update it).
+RUN npm ci --omit=dev
 COPY backend ./
 COPY frontend ../frontend
 COPY launcher ../launcher

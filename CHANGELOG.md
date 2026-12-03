@@ -78,6 +78,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   which drops open video sessions that one time.
 - Dependencies with no known vulnerabilities (#62): `qs` 6.16.2 (through Express) and `dockerode`
   5.0.1, which no longer uses `uuid`. `npm audit` reports none.
+- Every input of the image build is pinned (#63): the base image by digest (now Node 22.23.5; a
+  host used to keep building from whatever copy of `node:22-alpine` it had pulled once), the
+  redroid-hwenc commit checked against its tag (`REDROID_HWENC_COMMIT` goes with
+  `REDROID_HWENC_VERSION` when overriding it), and npm packages installed with `npm ci`. The new
+  base image replaces the VA-API daemon container once on upgrade.
 
 ## [1.0.1] - 2026-12-02
 

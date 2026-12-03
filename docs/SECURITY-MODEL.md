@@ -88,11 +88,12 @@ At **build time** (`docker compose up --build`), from the [`Dockerfile`](../Dock
 
 | What | From | Verified |
 |---|---|---|
-| Base image `node:22-alpine` and Alpine packages | Docker Hub, Alpine mirrors | By tag (not pinned by digest) |
+| Base image `node:22-alpine` | Docker Hub | **Pinned by digest** |
+| Alpine packages | Alpine mirrors | Alpine release fixed by the base image; package versions not pinned (Alpine drops old ones) |
 | FFmpeg 8.0.1 source (built LGPL-only) | `ffmpeg.org` over HTTPS | **SHA-256 pinned** (taken from a GPG-verified release) |
-| VA-API encoder daemon | `github.com/fogelmanjg/redroid-hwenc`, at a fixed tag | By tag |
+| VA-API encoder daemon | `github.com/fogelmanjg/redroid-hwenc`, at a fixed tag | **Commit checked** (the build fails if the tag moved) |
 | `scrcpy-server` 5.0.1 | Genymobile's GitHub releases | **SHA-256 pinned** |
-| npm dependencies (`express`, `dockerode`, `openid-client`, `sharp`, `opusscript`) | npm registry | `package-lock.json` |
+| npm dependencies (`express`, `dockerode`, `openid-client`, `sharp`, `opusscript`) | npm registry | `package-lock.json`, installed with `npm ci` |
 
 At **run time**, only these, and only when the feature is used:
 
