@@ -28,6 +28,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Security
+- The gapps and aurora-store modules no longer write a WebView command line (`--no-sandbox
+  --single-process`) on every start (#65). It was added in October 2026 for a sign-in screen whose
+  sandboxed renderer crashed inside the container. With the official Android 15 image and its
+  WebView 128, the Google and Aurora sign-ins work with the WebView sandbox on, in host and in guest
+  GPU mode, and running instances showed sandboxed renderers WITH the file in place: this WebView
+  does not apply it. The modules now remove the file from existing instances at start, only when it
+  holds exactly the line they wrote; a command line written by hand is left alone. Their contract
+  texts say so.
+
 ## [1.1.0] - 2026-12-05
 
 Full keyboard, mouse and multi-touch control from the browser's expanded viewer, API tokens for

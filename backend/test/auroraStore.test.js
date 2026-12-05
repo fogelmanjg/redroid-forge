@@ -83,7 +83,7 @@ test('isInstalled: parses "pm list packages" output', async () => {
   assert.strictEqual(await aurora.isInstalled('cid', { exec: absent }), false);
 });
 
-test('ensureRuntimeReady: already installed -- skips the download/copy/install, still applies the WebView fix', async () => {
+test('ensureRuntimeReady: already installed -- skips the download/copy/install, still removes the old WebView command line', async () => {
   const seen = [];
   const exec = async (cmd, args) => {
     seen.push(args.slice(2));
@@ -92,11 +92,12 @@ test('ensureRuntimeReady: already installed -- skips the download/copy/install, 
   };
   const copy = async () => { throw new Error('must not copy when already installed'); };
   await aurora.ensureRuntimeReady('cid', { exec, copy });
-  assert.ok(seen.some((a) => a.join(' ').includes('webview-command-line')));
+  assert.ok(seen.some((a) => a[0] === 'sh' && a[2].includes('webview-command-line') && a[2].includes('rm -f')));
+  assert.ok(!seen.some((a) => a.join(' ').includes('> /data/local/tmp/webview-command-line')), 'it must not write the line any more');
   assert.ok(!seen.some((a) => a.includes('install')));
 });
 
-test('ensureRuntimeReady: not installed -- caches the apk, copies it in, installs it, then applies the WebView fix', async () => {
+test('ensureRuntimeReady: not installed -- caches the apk, copies it in, installs it, then removes the old WebView command line', async () => {
   const dir = tmpDir();
   try {
     const body = Buffer.from('fake apk bytes for this test');
@@ -115,7 +116,7 @@ test('ensureRuntimeReady: not installed -- caches the apk, copies it in, install
       assert.deepStrictEqual(kinds, ['pm', 'cp', 'pm', 'sh']);
       assert.deepStrictEqual(order[1], ['cp', fetchApk.cachedApkPath(dir), aurora.REMOTE_APK_PATH]);
       assert.deepStrictEqual(order[2], ['pm', 'install', '-r', aurora.REMOTE_APK_PATH]);
-      assert.match(order[3].join(' '), /webview-command-line/);
+      assert.match(order[3].join(' '), /webview-command-line.*rm -f/);
     });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

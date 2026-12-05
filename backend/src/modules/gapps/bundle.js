@@ -22,11 +22,6 @@ const {
   ALLOWED_PARTITIONS, ALLOWED_SUBDIRS, RULES, validateFiles, bundleDigest,
 } = require('../../lib/fileBundle');
 
-// WebView command line that makes the Google sign-in screen work inside the container
-// (validated on 09/10/2026: without it the sandboxed renderer dies with SIGSYS and the
-// Google account flow ends in addaccount.ErrorActivity).
-const WEBVIEW_COMMAND_LINE = '_ --no-sandbox --single-process --disable-features=WebViewSandboxedRenderer';
-const WEBVIEW_COMMAND_LINE_PATH = '/data/local/tmp/webview-command-line';
 
 function sha256File(file) {
   return new Promise((resolve, reject) => {
@@ -131,8 +126,6 @@ function choosePackage(dbPackages, localPackage, tipo = 'gapps') {
 module.exports = {
   ALLOWED_PARTITIONS,
   ALLOWED_SUBDIRS,
-  WEBVIEW_COMMAND_LINE,
-  WEBVIEW_COMMAND_LINE_PATH,
   sha256File,
   validateFiles,
   bundleDigest,

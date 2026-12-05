@@ -25,6 +25,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const bundle = require('./bundle');
 const { execAndroidWithRetry } = require('../../lib/androidExec');
+const webviewCommandLine = require('../../lib/webviewCommandLine');
 const execFileAsync = promisify(execFile);
 
 const GAPPS_DIR = process.env.REDROID_FORGE_GAPPS_DIR
@@ -93,21 +94,17 @@ async function integrate(containerId, ctx = {}, { dir = GAPPS_DIR, packages, cop
   log(`injected "${pkg.id || 'gapps'}" (${pkg.archivos.length} files, ${source}) into ${containerId}`);
 }
 
-// Stage 6: after every start. Both settings live in /data (per instance) and are
-// idempotent. The WebView line has to be there BEFORE the user tries to sign in: without
-// it the sandboxed renderer of the sign-in screen dies with SIGSYS inside the container.
+// Stage 6: after every start. Both settings live in /data (per instance) and are idempotent.
+// The WebView command line this module used to write is no longer needed (#65, see
+// lib/webviewCommandLine.js): an instance created before still has it, so it is removed here.
 async function ensureRuntimeReady(containerId, { exec } = {}) {
   const opts = exec ? { exec, delayMs: 1 } : {};
-  // /data/local/tmp is created by Android's init during the first boot, with the owner and
-  // mode that `adb`/scrcpy need (shell:shell 0771). It is NOT created here: if it is not
-  // there yet the command fails (exit 3) and execAndroidWithRetry tries again later.
-  await execAndroidWithRetry(containerId, [
-    'sh', '-c',
-    `test -d /data/local/tmp || exit 3; echo '${bundle.WEBVIEW_COMMAND_LINE}' > ${bundle.WEBVIEW_COMMAND_LINE_PATH} && chmod 0644 ${bundle.WEBVIEW_COMMAND_LINE_PATH}`,
-  ], opts);
+  if (await webviewCommandLine.removeLegacy(containerId, opts)) {
+    log(`removed the old WebView command line from ${containerId}`);
+  }
   await execAndroidWithRetry(containerId, ['settings', 'put', 'global', 'device_provisioned', '1'], opts);
   await execAndroidWithRetry(containerId, ['settings', 'put', 'secure', 'user_setup_complete', '1'], opts);
-  log(`WebView command line and provisioning flags applied in ${containerId}`);
+  log(`provisioning flags applied in ${containerId}`);
 }
 
 module.exports = { integrate, ensureRuntimeReady, resolveAndVerify, GAPPS_DIR };

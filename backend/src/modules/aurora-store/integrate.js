@@ -16,16 +16,10 @@ const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 const { execAndroidWithRetry } = require('../../lib/androidExec');
 const fetchApk = require('./fetch');
+const webviewCommandLine = require('../../lib/webviewCommandLine');
 
 function log(msg) { console.log(`[aurora-store-integrate] ${msg}`); }
 
-// Same fix gapps/bundle.js applies for its own sign-in WebView, needed here independently:
-// Aurora's own login screen opens a WebView too and crashes the exact same way without it
-// (validated by hand, 23/10/2026 -- same native SIGSEGV in the sandboxed renderer). Kept as its
-// own constant instead of importing gapps/bundle.js: the two modules are meant to work with or
-// without each other, not depend on one another.
-const WEBVIEW_COMMAND_LINE = '_ --no-sandbox --single-process --disable-features=WebViewSandboxedRenderer';
-const WEBVIEW_COMMAND_LINE_PATH = '/data/local/tmp/webview-command-line';
 const REMOTE_APK_PATH = '/data/local/tmp/aurora-store.apk';
 
 async function isInstalled(containerId, opts = {}) {
@@ -57,14 +51,12 @@ async function ensureRuntimeReady(containerId, {
     log(`installed Aurora Store ${fetchApk.VERSION} into ${containerId}`);
   }
 
-  // Idempotent WebView fix, see the comment above -- applied every time regardless of whether
-  // the install above just ran, same as gapps does for its own sign-in screen.
-  await execAndroidWithRetry(containerId, [
-    'sh', '-c',
-    `test -d /data/local/tmp || exit 3; echo '${WEBVIEW_COMMAND_LINE}' > ${WEBVIEW_COMMAND_LINE_PATH} && chmod 0644 ${WEBVIEW_COMMAND_LINE_PATH}`,
-  ], opts);
+  // The WebView command line this module used to write is no longer needed (#65, see
+  // lib/webviewCommandLine.js): Aurora's sign-in works with the sandbox on. An instance created
+  // before still has it, so it is removed here (gapps does the same; either one is enough).
+  if (await webviewCommandLine.removeLegacy(containerId, opts)) {
+    log(`removed the old WebView command line from ${containerId}`);
+  }
 }
 
-module.exports = {
-  ensureRuntimeReady, isInstalled, WEBVIEW_COMMAND_LINE, WEBVIEW_COMMAND_LINE_PATH, REMOTE_APK_PATH,
-};
+module.exports = { ensureRuntimeReady, isInstalled, REMOTE_APK_PATH };

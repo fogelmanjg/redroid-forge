@@ -176,19 +176,15 @@ test('knownDb: a package defined by files must carry, as its sha256, the digest 
   );
 });
 
-test('gapps stage 6: waits for /data/local/tmp instead of creating it, then applies the three settings', async () => {
+test('gapps stage 6: removes the old WebView command line instead of writing it, then applies the two settings', async () => {
   const seen = [];
-  let tries = 0;
-  const exec = async (cmd, args) => {
-    seen.push(args.slice(2));
-    if (args.includes('sh') && tries++ < 2) throw Object.assign(new Error('exit 3'), { code: 3 });
-    return { stdout: '' };
-  };
+  const exec = async (cmd, args) => { seen.push(args.slice(2)); return { stdout: '' }; };
   await gapps.ensureRuntimeReady('cid', { exec });
   const shCalls = seen.filter((a) => a[0] === 'sh');
-  assert.strictEqual(shCalls.length, 3, 'two failures (no /data/local/tmp yet) and one success');
-  assert.match(shCalls[0][2], /test -d \/data\/local\/tmp \|\| exit 3/);
-  assert.ok(!seen.some((a) => a.join(' ').includes('mkdir')), 'it must not create /data/local/tmp itself');
+  assert.strictEqual(shCalls.length, 1);
+  assert.match(shCalls[0][2], /webview-command-line/);
+  assert.match(shCalls[0][2], /rm -f/);
+  assert.ok(!seen.some((a) => a.join(' ').includes('> /data/local/tmp/webview-command-line')), 'it must not write the line any more');
   assert.deepStrictEqual(seen.filter((a) => a[0] === 'settings').map((a) => a.slice(1).join(' ')),
     ['put global device_provisioned 1', 'put secure user_setup_complete 1']);
 });
