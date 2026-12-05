@@ -28,6 +28,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-05
+
+Full keyboard, mouse and multi-touch control from the browser's expanded viewer, API tokens for
+scripts, updates from the forge's own UI, swap and room for video sessions per instance, a scrcpy
+profile per instance, and a known-combinations database that understands GPU families and module
+subsets. No manual step is needed to upgrade from `1.0.1`. The upgrade replaces the VA-API daemon
+container once, which drops open video sessions that one time. Doctor warns about the two older
+defaults kept for existing installs (loopback trust and framing by any site) until you change them.
+To use the scrcpy profiles, install the local launcher again (version 5).
+
 ### Added
 - Optional swap per instance (#39): in the Resources panel (and when creating one), a bounded amount
   of the host's swap the instance may use beyond its RAM limit, applied live; 0 = none, as before.
