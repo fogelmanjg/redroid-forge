@@ -134,6 +134,24 @@ that limit (0 = none). It needs a RAM limit, and it is applied live, up or down.
   keep apps in the background than for one you play on.
 - Android sees it (`SwapTotal` / `SwapFree` in its `/proc/meminfo`).
 
+## See what crashed or was closed in an instance
+
+**Events** (next to Instances) lists the crashes and unexpected closures of every instance: an app that
+failed, one that stopped responding, one Android closed to free memory or killed, and Android restarting
+inside the instance. They are read from Android's own records every two minutes, so nothing is lost when
+the instance keeps running, and kept for 30 days. **Events** in an instance's menu opens the page
+filtered to it.
+
+- **It was** says what the app was to you at that moment: *on screen* is the one you were using, *cached*
+  is Android trimming something you were not using (normal, and usually not worth worrying about).
+- Filters: instance, kind, part of the app's name, period, only apps you installed, and only apps that
+  were on screen or in use. The last two together answer "did my game close on me?".
+- **saved text** downloads what Android recorded for a crash or an ANR; an Android restart offers the
+  logs the forge kept.
+
+Closures done on purpose (by you, by **Apps in memory**, or by an instance dedicated to one app) are
+not listed.
+
 ## See which apps are using an instance's memory
 
 When Android runs short of memory it closes apps to make room, sometimes the one you are using, while

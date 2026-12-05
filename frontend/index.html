@@ -43,6 +43,7 @@
   <div class="subnav-bar">
     <nav class="subnav" data-group="instances" hidden>
       <button class="tab-btn active" data-tab="instances" data-i18n="nav.instances">Instances</button>
+      <button class="tab-btn" data-tab="events" data-i18n="nav.events">Events</button>
     </nav>
     <nav class="subnav" data-group="modules" hidden>
       <button class="tab-btn" data-tab="modules" data-i18n="nav.modules">Modules</button>
@@ -124,6 +125,39 @@
       <p class="tab-intro" data-i18n="scrcpyLauncher.tabIntro"></p>
       <div class="toolbar">
         <button id="btn-scrcpy-launcher" type="button" class="secondary">Test local scrcpy</button>
+      </div>
+    </section>
+
+    <section id="tab-events" class="tab">
+      <p class="contract-meta" data-i18n="events.intro"></p>
+      <div class="events-filters">
+        <label><span data-i18n="events.f.instance">Instance</span> <select id="events-instance"></select></label>
+        <label><span data-i18n="events.f.period">Period</span> <select id="events-period">
+          <option value="86400000" data-i18n="events.period.day">last 24 hours</option>
+          <option value="604800000" data-i18n="events.period.week" selected>last 7 days</option>
+          <option value="2592000000" data-i18n="events.period.month">last 30 days</option>
+          <option value="" data-i18n="events.period.all">everything kept</option>
+        </select></label>
+        <label><span data-i18n="events.f.app">App</span> <input type="search" id="events-app" data-i18n-placeholder="events.f.appHint" /></label>
+        <fieldset id="events-types" class="events-types"><legend data-i18n="events.f.types">Kind</legend></fieldset>
+        <label class="checkbox"><input type="checkbox" id="events-user-only" /> <span data-i18n="events.f.userOnly">Only apps installed by the user</span></label>
+        <label class="checkbox"><input type="checkbox" id="events-in-use-only" /> <span data-i18n="events.f.inUseOnly">Only apps that were on screen or in use</span></label>
+        <button type="button" id="btn-events-refresh" class="secondary" data-i18n="events.refresh">Refresh</button>
+      </div>
+      <p id="events-summary" class="apps-summary"></p>
+      <div class="events-table-wrap">
+        <table id="events-table" class="apps-table events-table">
+          <thead><tr>
+            <th data-i18n="events.col.when">When</th>
+            <th data-i18n="events.col.instance">Instance</th>
+            <th data-i18n="events.col.app">App</th>
+            <th data-i18n="events.col.type">Kind</th>
+            <th data-i18n="events.col.was">It was</th>
+            <th data-i18n="events.col.detail">Detail</th>
+            <th></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
       </div>
     </section>
 

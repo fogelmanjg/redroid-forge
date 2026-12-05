@@ -20,4 +20,5 @@ backend/data/fwknop/
 backend/data/crash-logs/
 backend/data/video-sessions/
 backend/data/self-update/
+backend/data/app-events/
 __pycache__/

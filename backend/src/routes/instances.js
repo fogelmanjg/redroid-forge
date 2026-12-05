@@ -1456,6 +1456,7 @@ router.delete('/:id', async (req, res) => {
     if (instance.volumeName) await runtime.removeVolume(instance.volumeName);
     meminfoFix.cleanup(instance.volumeName);
     crashLogs.cleanup(instance.id);
+    require('../lib/appEvents').cleanup(instance.id);
     videoSessions.cleanup(instance.id);
     store.remove(instance.id);
     res.status(204).end();

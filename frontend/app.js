@@ -5,7 +5,7 @@ const { t, loc } = I18n;
 // Navigation (1.0.0-beta.12): three groups in the header, each with its own row of tabs below;
 // Help has no group, it opens from the header menu. `currentTab` is the one on screen.
 const TAB_GROUP = {
-  instances: 'instances', modules: 'modules', 'user-modules': 'modules', settings: 'config', 'scrcpy-local': 'config', doctor: 'config', identities: 'config',
+  instances: 'instances', events: 'instances', modules: 'modules', 'user-modules': 'modules', settings: 'config', 'scrcpy-local': 'config', doctor: 'config', identities: 'config',
 };
 const lastTabOfGroup = {};
 let currentTab = 'instances';
@@ -28,6 +28,7 @@ function switchTab(name) {
   if (TAB_GROUP[name]) lastTabOfGroup[TAB_GROUP[name]] = name;
   syncNav();
   if (name === 'instances') loadInstances();
+  if (name === 'events') EventsPage.load();
   if (name === 'modules') loadModules();
   if (name === 'user-modules') loadUserModulesTab();
   if (name === 'doctor') loadDoctor();
@@ -2600,6 +2601,15 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
         manageItems.push(appsBtn);
       }
 
+      // #49: this instance's crashes and unexpected closures, on the common Events page.
+      const eventsBtn = document.createElement('button');
+      eventsBtn.type = 'button';
+      eventsBtn.className = 'secondary';
+      eventsBtn.textContent = t('events.toggle');
+      eventsBtn.title = t('events.toggleHint');
+      eventsBtn.addEventListener('click', () => EventsPage.openFor(inst.id));
+      manageItems.push(eventsBtn);
+
       // #34: the instance's scrcpy profile for the 📲 local launcher.
       if (AuthUi.can('configure', inst)) {
         const profileBtn = document.createElement('button');
@@ -2829,6 +2839,122 @@ const ScrcpyProfileDialog = (() => {
   }
 
   return { open };
+})();
+
+// #49: crashes and unexpected app closures of every instance (backend lib/appEvents.js), on one page with
+// filters. An instance's menu opens it already filtered to that instance.
+const EventsPage = (() => {
+  let wired = false;
+  let instancesCache = [];
+  const TYPE_ORDER = ['crash', 'crash-native', 'anr', 'low-memory', 'killed', 'android-restart'];
+
+  function wire() {
+    if (wired) return;
+    wired = true;
+    const box = $('#events-types');
+    for (const type of TYPE_ORDER) {
+      const l = document.createElement('label');
+      l.className = 'checkbox';
+      l.innerHTML = `<input type="checkbox" value="${type}" checked /> <span>${t(`events.type.${type}`)}</span>`;
+      box.appendChild(l);
+    }
+    for (const id of ['#events-instance', '#events-period', '#events-user-only', '#events-in-use-only']) $(id).addEventListener('change', load);
+    box.addEventListener('change', load);
+    let debounce = null;
+    $('#events-app').addEventListener('input', () => { clearTimeout(debounce); debounce = setTimeout(load, 300); });
+    $('#btn-events-refresh').addEventListener('click', load);
+  }
+
+  async function fillInstances(selected) {
+    instancesCache = await api('/instances').catch(() => instancesCache);
+    const sel = $('#events-instance');
+    const keep = selected !== undefined ? selected : sel.value;
+    sel.replaceChildren();
+    const all = document.createElement('option');
+    all.value = '';
+    all.textContent = t('events.allInstances');
+    sel.appendChild(all);
+    for (const i of [...instancesCache].sort((a, b) => a.name.localeCompare(b.name))) {
+      const o = document.createElement('option');
+      o.value = i.id;
+      o.textContent = i.name;
+      sel.appendChild(o);
+    }
+    sel.value = keep || '';
+  }
+
+  function query() {
+    const q = new URLSearchParams();
+    if ($('#events-instance').value) q.set('instance', $('#events-instance').value);
+    const period = Number($('#events-period').value);
+    if (period) q.set('since', String(Date.now() - period));
+    const app = $('#events-app').value.trim();
+    if (app) q.set('app', app);
+    const types = $$('#events-types input:checked').map((c) => c.value);
+    if (types.length < TYPE_ORDER.length) q.set('types', types.join(',') || 'none');
+    if ($('#events-user-only').checked) q.set('userOnly', '1');
+    if ($('#events-in-use-only').checked) q.set('inUseOnly', '1');
+    return q.toString();
+  }
+
+  function downloadLinks(e) {
+    const links = [];
+    if (e.hasText) links.push([`/api/events/${e.instanceId}/${e.id}/text`, t('events.download.text')]);
+    if (e.type === 'android-restart') {
+      const stamp = e.id.replace(/^restart-/, '');
+      for (const f of e.files || []) links.push([`/api/events/${e.instanceId}/restart/${stamp}/${encodeURIComponent(f)}`, f]);
+    }
+    return links;
+  }
+
+  function render(events) {
+    $('#events-summary').textContent = events.length ? t('events.summary', { n: events.length }) : t('events.none');
+    const tbody = $('#events-table tbody');
+    tbody.replaceChildren();
+    for (const e of events) {
+      const tr = document.createElement('tr');
+      tr.className = `events-row events-${e.type}${e.was === 'foreground' ? ' events-on-screen' : ''}`;
+      const cell = (text, title) => { const td = document.createElement('td'); td.textContent = text; if (title) td.title = title; return td; };
+      const when = new Date(e.at);
+      tr.appendChild(cell(when.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }), when.toISOString()));
+      tr.appendChild(cell(e.instanceName));
+      tr.appendChild(cell(e.app, e.process !== e.app ? e.process : ''));
+      tr.appendChild(cell(t(`events.type.${e.type}`)));
+      tr.appendChild(cell(t(`events.was.${e.was}`)));
+      const detail = [t(`events.explain.${e.type}`, { was: t(`events.was.${e.was}`) })];
+      if (e.memoryMb) detail.push(t('events.memoryAt', { mb: e.memoryMb }));
+      tr.appendChild(cell(detail.join(' '), [e.reason, e.description].filter(Boolean).join(' — ')));
+      const dl = document.createElement('td');
+      for (const [href, label] of downloadLinks(e)) {
+        const a = document.createElement('a');
+        a.href = href;
+        a.textContent = label;
+        a.className = 'events-download';
+        dl.appendChild(a);
+      }
+      tr.appendChild(dl);
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function load() {
+    wire();
+    if (!instancesCache.length) await fillInstances();
+    try {
+      const r = await api(`/events?${query()}`);
+      render(r.events);
+    } catch (err) {
+      $('#events-summary').textContent = err.message;
+    }
+  }
+
+  async function openFor(instanceId) {
+    wire();
+    await fillInstances(instanceId);
+    switchTab('events');
+  }
+
+  return { load, openFor };
 })();
 
 // #50: the apps using an instance's memory (backend lib/appMemory.js reads them from the host, never with

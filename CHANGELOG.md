@@ -29,6 +29,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 ## [Unreleased]
 
 ### Added
+- An **Events** page with the crashes and unexpected app closures of every instance (#49): crashes,
+  native crashes, apps that stopped responding (ANR), apps Android closed for lack of memory or that
+  were killed, and Android restarts. Read every two minutes from Android's own records
+  (`dumpsys activity exit-info`, and the crash text from `dumpsys dropbox`), so they are kept even while
+  the instance keeps running, for 30 days. Each event says what it was to the user (on screen, in use,
+  background, cached), and the crash text or the Android restart logs can be downloaded. Filters by
+  instance, kind, app, period, apps the user installed, and apps that were on screen or in use; an
+  instance's menu opens the page filtered to it. API: `GET /api/events`.
 - See which apps are using an instance's memory, and act on them (#50): **Apps in memory** in a running
   instance's menu lists each app's real memory (PSS) and state (on screen, in use, background work,
   cached), read from the host's `/proc` and the instance's cgroup, never with `dumpsys meminfo`. For apps

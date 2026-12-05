@@ -530,3 +530,13 @@ tr.instance-row-secondary > td { padding-top: 0.2rem; }
 .apps-state-foreground { font-weight: 600; }
 .apps-state-cached { opacity: 0.7; }
 .apps-cached { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+
+/* #49: events */
+.events-filters { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin: 0.5rem 0; }
+.events-types { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; border: 1px solid var(--border); padding: 0.25rem 0.5rem; }
+.events-table-wrap { overflow-x: auto; }
+.events-table td { vertical-align: top; }
+.events-table td:nth-child(2) { white-space: normal; text-align: left; }
+.events-on-screen td:nth-child(5) { font-weight: 600; }
+.events-crash td:nth-child(4), .events-crash-native td:nth-child(4), .events-anr td:nth-child(4), .events-android-restart td:nth-child(4) { color: var(--danger, #c0392b); }
+.events-download { display: block; white-space: nowrap; }

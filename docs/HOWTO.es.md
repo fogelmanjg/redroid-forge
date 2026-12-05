@@ -139,6 +139,24 @@ bajarlo.
   en segundo plano que para una en la que jugás.
 - Android lo ve (`SwapTotal` / `SwapFree` en su `/proc/meminfo`).
 
+## Ver qué se cayó o se cerró en una instancia
+
+**Eventos** (al lado de Instancias) lista los crashes y cierres inesperados de todas las instancias: una
+app que falló, una que dejó de responder, una que Android cerró para liberar memoria o mató, y Android
+reiniciándose dentro de la instancia. Se leen de los registros del propio Android cada dos minutos, así
+que no se pierde nada aunque la instancia siga corriendo, y se guardan 30 días. **Eventos** en el menú de
+una instancia abre la página filtrada por ella.
+
+- **Estaba** dice qué era la app para vos en ese momento: *en pantalla* es la que estabas usando, *en
+  caché* es Android recortando algo que no usabas (normal, y casi nunca vale la pena preocuparse).
+- Filtros: instancia, tipo, parte del nombre de la app, período, solo apps que instalaste, y solo apps
+  que estaban en pantalla o en uso. Los dos últimos juntos responden "¿se me cerró el juego?".
+- **texto guardado** descarga lo que Android registró de un crash o un ANR; un reinicio de Android ofrece
+  los logs que guardó la forja.
+
+Los cierres hechos a propósito (por vos, por **Apps en memoria**, o por una instancia dedicada a una app)
+no se listan.
+
 ## Ver qué apps usan la memoria de una instancia
 
 Cuando a Android le falta memoria, cierra apps para hacer lugar, a veces la que estás usando, mientras

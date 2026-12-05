@@ -97,6 +97,7 @@ app.use('/api/version', require('./routes/version'));
 app.use('/api/scrcpy-launcher', require('./routes/scrcpyLauncher'));
 app.use('/api/api-tokens', require('./routes/apiTokens'));
 app.use('/api/self-update', require('./routes/selfUpdate'));
+app.use('/api/events', require('./routes/events'));
 
 if (auth.LOCAL_ENABLED) require('./lib/userStore').ensureBootstrapAdmin();
 
@@ -112,6 +113,11 @@ const PORT = process.env.PORT || 8080;
 require('./lib/httpListeners').listen(app, PORT);
 // #50: instances dedicated to one app get their cache cleaned while that app is on screen.
 require('./lib/dedicatedApp').start();
+// #49: crashes and unexpected app closures, read from every running instance.
+require('./lib/appEvents').start({
+  instances: () => require('./lib/store').readAll(),
+  isRunning: async (inst) => require('./lib/videoSessions').isRunning(inst.containerId),
+});
 // WS upgrade for the scrcpy viewer (Hito 2 of the web viewer work) -- registered AFTER listen()
 // starts creating the real http.Server(s), but httpListeners.onUpgrade's own comment is what
 // actually makes the order not matter here.
