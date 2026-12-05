@@ -407,6 +407,36 @@ gunzip -c image.tar.gz | docker load</pre>
     </form>
   </dialog>
 
+  <dialog id="apps-dialog" class="apps-dialog">
+    <div>
+      <h2 id="apps-title"></h2>
+      <p class="contract-meta" data-i18n="apps.intro"></p>
+      <p id="apps-summary" class="apps-summary"></p>
+      <p id="apps-error" class="resources-warn-error" hidden></p>
+      <div class="apps-table-wrap">
+        <table id="apps-table" class="apps-table">
+          <thead><tr>
+            <th data-i18n="apps.col.app">App</th>
+            <th data-i18n="apps.col.memory">Memory</th>
+            <th data-i18n="apps.col.state">State</th>
+            <th data-i18n="apps.col.background">Background</th>
+            <th></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <label class="apps-cached"><span data-i18n="apps.dedicated">Dedicated to</span>
+        <select id="apps-dedicated"></select></label>
+      <p class="contract-meta" data-i18n="apps.dedicatedHint"></p>
+      <label id="apps-cached-wrap" class="apps-cached"><span data-i18n="apps.cachedLimit">Cached apps Android keeps</span>
+        <select id="apps-cached"></select></label>
+      <p class="contract-meta" data-i18n="apps.cachedHint"></p>
+      <div class="dialog-actions">
+        <button type="button" id="btn-apps-close" class="secondary" data-i18n="common.close">Close</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="login-dialog">
     <form id="login-form-local" method="dialog">
       <h2 data-i18n="auth.loginTitle">Log in</h2>

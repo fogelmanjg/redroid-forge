@@ -110,6 +110,8 @@ const PORT = process.env.PORT || 8080;
 // lives in lib/httpListeners.js (routes/settings.js calls its restart() once appBindHosts
 // actually changes).
 require('./lib/httpListeners').listen(app, PORT);
+// #50: instances dedicated to one app get their cache cleaned while that app is on screen.
+require('./lib/dedicatedApp').start();
 // WS upgrade for the scrcpy viewer (Hito 2 of the web viewer work) -- registered AFTER listen()
 // starts creating the real http.Server(s), but httpListeners.onUpgrade's own comment is what
 // actually makes the order not matter here.

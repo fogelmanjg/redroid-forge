@@ -154,6 +154,12 @@ function scheduleRuntimeFixups(requiredModuleIds, containerId, ctx = {}) {
       warn(`stage 6 of module "${manifest.id}" failed for ${containerId}: ${e.message}`);
     });
   }
+  // #50: not a module, but the same "after every start" moment: the per-app background choices and the
+  // cached-apps limit the forge keeps for this instance.
+  // eslint-disable-next-line global-require
+  const instance = require('./store').readAll().find((i) => i.containerId === containerId);
+  // eslint-disable-next-line global-require
+  if (instance) require('./appMemory').reapply(instance).catch((e) => warn(`app settings could not be put back in ${instance.name}: ${e.message}`));
 }
 
 // Modules declaring stage 7 (periodic watchdog) among the ones required/requested

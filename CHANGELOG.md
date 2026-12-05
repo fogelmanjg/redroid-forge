@@ -29,6 +29,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 ## [Unreleased]
 
 ### Added
+- See which apps are using an instance's memory, and act on them (#50): **Apps in memory** in a running
+  instance's menu lists each app's real memory (PSS) and state (on screen, in use, background work,
+  cached), read from the host's `/proc` and the instance's cgroup, never with `dumpsys meminfo`. For apps
+  the user installed: close one, and choose whether it may run in the background (Android's
+  `RUN_ANY_IN_BACKGROUND`). Per instance, how many cached apps Android keeps (redroid ships 1024; a
+  phone keeps about 32); new instances get 16, and Doctor offers a one-click 16 for the ones that still keep
+  Android's own. An instance can be **dedicated** to one app (a game): while that app is on screen, what is
+  left cached (the Play Store, a browser or the Google app an ad opened) is closed every minute with
+  `am kill`, and Android keeps at most 4 cached apps; the app itself and anything in use are never touched.
+  The choices are put back at every start. API: `GET /api/instances/<id>/apps`,
+  `POST .../apps/<package>/stop`, `POST .../apps/<package>/background`, `POST .../apps/cached-limit`,
+  `POST .../apps/dedicated`.
 - Pieces updated separately say which version of the other they need, instead of failing silently
   (#66):
   - A module manifest can declare the oldest redroid-forge it works with

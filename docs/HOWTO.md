@@ -133,3 +133,28 @@ that limit (0 = none). It needs a RAM limit, and it is applied live, up or down.
   whatever lands in swap is slower to come back, so a game may stutter. Better for instances that
   keep apps in the background than for one you play on.
 - Android sees it (`SwapTotal` / `SwapFree` in its `/proc/meminfo`).
+
+## See which apps are using an instance's memory
+
+When Android runs short of memory it closes apps to make room, sometimes the one you are using, while
+a browser or a game you left a while ago stays loaded. **Apps in memory**, in a running instance's menu,
+shows what is loaded and lets you act on it:
+
+- **Each app's real memory** (shared pages split among the apps that share them) and its **state**: on
+  screen, in use (music, the keyboard), background work, or only cached. Hover over an app for its
+  processes. It is read from the host, without asking Android for a memory report: that report alone
+  can push an instance near its limit over it.
+- **Close** an app you installed that is not on screen. It frees its memory until you open it again.
+- **Background**: untick it and Android stops that app shortly after it leaves the screen, and it does
+  not start on its own.
+- **Cached apps Android keeps**: a phone keeps about 32; redroid ships 1024, so in practice every app
+  opened since the start stays loaded. A lower number (16 or 24) closes cached apps earlier, before
+  the one you are using is at risk. New instances start at 16; Doctor offers 16 for older ones.
+- **Instance dedicated to** one app, for an instance that runs a single game: while it is on screen,
+  what is left cached is closed every minute (an ad often opens the Play Store, a browser or the Google
+  app, and they stay loaded afterwards), and Android keeps at most 4 cached apps. The game itself and
+  anything in use are never touched.
+
+System apps (the launcher, the keyboard, Play services) are shown but left alone: closing or
+restricting them breaks the instance instead of freeing memory. The background choices and the cached
+limit are kept across restarts.

@@ -2589,6 +2589,17 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
         manageItems.push(ownersBtn);
       }
 
+      // #50: the apps using the instance's memory (only while it runs: they are read from its processes).
+      if (inst.status === 'running') {
+        const appsBtn = document.createElement('button');
+        appsBtn.type = 'button';
+        appsBtn.className = 'secondary';
+        appsBtn.textContent = t('apps.toggle');
+        appsBtn.title = t('apps.toggleHint');
+        appsBtn.addEventListener('click', () => AppsDialog.open(inst));
+        manageItems.push(appsBtn);
+      }
+
       // #34: the instance's scrcpy profile for the 📲 local launcher.
       if (AuthUi.can('configure', inst)) {
         const profileBtn = document.createElement('button');
@@ -2815,6 +2826,145 @@ const ScrcpyProfileDialog = (() => {
     dialog.close();
     if (mode === 'launch') ScrcpyLauncher.open(current, profile);
     if (save) loadInstances({ silent: true });
+  }
+
+  return { open };
+})();
+
+// #50: the apps using an instance's memory (backend lib/appMemory.js reads them from the host, never with
+// `dumpsys meminfo`), closing one, whether it may run in the background, and how many cached apps Android
+// keeps. Refreshed every few seconds while it is open.
+const AppsDialog = (() => {
+  let dialog; let current = null; let timer = null; let busy = false;
+  const el = (sel) => dialog.querySelector(sel);
+  const CACHED_CHOICES = [null, 4, 8, 16, 24, 32, 48];
+
+  function showError(msg) {
+    const e = el('#apps-error');
+    e.textContent = msg || '';
+    e.hidden = !msg;
+  }
+
+  function render(data) {
+    const m = data.memory || {};
+    el('#apps-summary').textContent = m.limitMb
+      ? t('apps.summary', { used: m.usedMb, limit: m.limitMb, n: data.apps.length })
+      : t('apps.summaryNoLimit', { used: m.usedMb, n: data.apps.length });
+    const canStop = AuthUi.can('start-stop', current);
+    const canConfigure = AuthUi.can('configure', current);
+    const tbody = el('#apps-table tbody');
+    tbody.replaceChildren();
+    for (const a of data.apps) {
+      const tr = document.createElement('tr');
+      const name = document.createElement('td');
+      name.textContent = a.package;
+      name.title = a.processes.map((p) => `${p.name} — ${p.pssMb} MB, ${t(`apps.state.${p.state}`)}`).join('\n');
+      if (!a.userApp) name.classList.add('apps-system');
+      const mem = document.createElement('td');
+      mem.textContent = `${a.pssMb} MB`;
+      const state = document.createElement('td');
+      state.textContent = t(`apps.state.${a.state}`);
+      state.className = `apps-state apps-state-${a.state}`;
+      const bg = document.createElement('td');
+      const act = document.createElement('td');
+      if (a.userApp) {
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = a.backgroundAllowed;
+        chk.disabled = !canConfigure;
+        chk.title = t('apps.backgroundHint');
+        chk.addEventListener('change', () => act_(`/instances/${current.id}/apps/${encodeURIComponent(a.package)}/background`,
+          { allowed: chk.checked }));
+        bg.appendChild(chk);
+        if (canStop && a.state !== 'foreground') {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'secondary';
+          btn.textContent = t('apps.close');
+          btn.title = t('apps.closeHint');
+          btn.addEventListener('click', () => act_(`/instances/${current.id}/apps/${encodeURIComponent(a.package)}/stop`));
+          act.appendChild(btn);
+        }
+      } else {
+        bg.textContent = '—';
+        bg.title = t('apps.systemHint');
+      }
+      tr.append(name, mem, state, bg, act);
+      tbody.appendChild(tr);
+    }
+    const sel = el('#apps-cached');
+    if (document.activeElement !== sel) sel.value = data.maxCachedApps === null ? '' : String(data.maxCachedApps);
+    sel.disabled = !canConfigure;
+    // The choices are the apps the user installed, plus the one already chosen even if it is not loaded now.
+    const ded = el('#apps-dedicated');
+    if (document.activeElement !== ded) {
+      const userApps = data.apps.filter((a) => a.userApp).map((a) => a.package);
+      if (data.dedicatedApp && !userApps.includes(data.dedicatedApp)) userApps.push(data.dedicatedApp);
+      ded.replaceChildren();
+      const none = document.createElement('option');
+      none.value = '';
+      none.textContent = t('apps.dedicatedNone');
+      ded.appendChild(none);
+      for (const p of userApps.sort()) {
+        const o = document.createElement('option');
+        o.value = p;
+        o.textContent = p;
+        ded.appendChild(o);
+      }
+      ded.value = data.dedicatedApp || '';
+    }
+    ded.disabled = !canConfigure;
+  }
+
+  async function refresh() {
+    if (!current || busy) return;
+    try {
+      render(await api(`/instances/${current.id}/apps`));
+      showError('');
+    } catch (e) {
+      showError(e.message);
+    }
+  }
+
+  async function act_(path, body) {
+    busy = true;
+    try {
+      await api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+      showError('');
+    } catch (e) {
+      showError(e.message);
+    } finally {
+      busy = false;
+    }
+    refresh();
+  }
+
+  function open(inst) {
+    if (!dialog) {
+      dialog = $('#apps-dialog');
+      el('#btn-apps-close').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => { clearInterval(timer); timer = null; current = null; });
+      const sel = el('#apps-cached');
+      for (const n of CACHED_CHOICES) {
+        const o = document.createElement('option');
+        o.value = n === null ? '' : String(n);
+        o.textContent = n === null ? t('apps.cachedAndroid') : String(n);
+        sel.appendChild(o);
+      }
+      sel.addEventListener('change', () => act_(`/instances/${current.id}/apps/cached-limit`,
+        { maxCachedApps: sel.value === '' ? null : Number(sel.value) }));
+      const ded = el('#apps-dedicated');
+      ded.addEventListener('change', () => act_(`/instances/${current.id}/apps/dedicated`,
+        { package: ded.value === '' ? null : ded.value }));
+    }
+    current = inst;
+    el('#apps-title').textContent = t('apps.title', { name: inst.name });
+    el('#apps-summary').textContent = t('apps.loading');
+    el('#apps-table tbody').replaceChildren();
+    showError('');
+    dialog.showModal();
+    refresh();
+    timer = setInterval(refresh, 5000);
   }
 
   return { open };
@@ -4111,7 +4261,7 @@ function buildDoctorActions(actions) {
         if (a.confirm && !confirm(t(a.confirm, a.params || {}))) return;
         btn.disabled = true;
         try {
-          await api(a.path, { method: a.method || 'POST' });
+          await api(a.path, { method: a.method || 'POST', ...(a.body ? { body: JSON.stringify(a.body) } : {}) });
         } catch (e) {
           alert(e.message);
         }

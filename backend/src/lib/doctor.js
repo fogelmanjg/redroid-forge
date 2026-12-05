@@ -586,6 +586,10 @@ async function checkImagesPresent() {
 const action = {
   open: (tab, label) => ({ kind: 'open', tab, label }),
   url: (href, label) => ({ kind: 'url', href, label }),
+  cachedLimit: (inst, n) => ({
+    kind: 'call', method: 'POST', path: `/instances/${encodeURIComponent(inst.id)}/apps/cached-limit`,
+    body: { maxCachedApps: n }, label: 'doctor.action.setCachedLimit', params: { name: inst.name, n },
+  }),
   restart: (inst) => ({
     kind: 'call', method: 'POST', path: `/instances/${encodeURIComponent(inst.id)}/restart`,
     label: 'doctor.action.restartInstance', params: { name: inst.name }, confirm: 'doctor.action.restartInstanceConfirm',
@@ -976,6 +980,23 @@ function checkHwencAndroidSide({
   };
 }
 
+// #50: instances that keep Android's own cached-apps limit (1024 in redroid; a phone keeps about 32): every app
+// opened since the start stays loaded until memory runs out. New instances get 16; older ones are only
+// changed when someone presses the button.
+function checkCachedAppsLimit({ list = () => store.readAll() } = {}) {
+  const n = require('./dedicatedApp').DEFAULT_CACHED_LIMIT;
+  const open = list().filter((i) => !Number.isInteger(i.maxCachedApps));
+  if (open.length === 0) return { status: 'ok', detail: 'Every instance has a limit on the apps Android keeps cached.' };
+  return {
+    status: 'warn',
+    detail: `${open.map((i) => i.name).join(', ')} ${open.length === 1 ? 'keeps' : 'keep'} Android's own limit on cached apps, `
+      + '1024 in redroid: every app opened since the start (the Play Store, a browser an ad opened...) stays loaded until '
+      + 'memory runs out and Android has to close something, sometimes the app in use.',
+    fix: `Set it to ${n} (a phone keeps about 32), or lower it further in the instance's Apps in memory. It applies right away.`,
+    actions: open.map((i) => action.cachedLimit(i, n)),
+  };
+}
+
 // #66: an older redroid-forge running on data a newer one already used (a downgrade).
 function checkDataVersion({ dv = require('./dataVersion') } = {}) {
   const newer = dv.newerThanCurrent();
@@ -1029,6 +1050,7 @@ async function runAll() {
     { id: 'host-memory', label: 'Instance memory against the host', ...checkHostMemory() },
     { id: 'module-contracts', label: 'Module contracts waiting for acceptance', ...checkModuleContracts() },
     { id: 'data-version', label: 'Data used by a newer redroid-forge', ...checkDataVersion() },
+    { id: 'cached-apps-limit', label: 'Cached apps per instance', ...checkCachedAppsLimit() },
     { id: 'hwenc-android-side', label: 'Android side of hwenc/hwdec', ...checkHwencAndroidSide() },
     ...imagePresence,
     ...grallocFix,
@@ -1066,4 +1088,4 @@ async function runForUser(instances, { all = runAll } = {}) {
 }
 
 module.exports = {
-  checkLoopbackTrust, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };
+  checkLoopbackTrust, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };

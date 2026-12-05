@@ -138,3 +138,31 @@ bajarlo.
   tarda en volver, así que un juego puede tener tirones. Sirve más para instancias que mantienen apps
   en segundo plano que para una en la que jugás.
 - Android lo ve (`SwapTotal` / `SwapFree` en su `/proc/meminfo`).
+
+## Ver qué apps usan la memoria de una instancia
+
+Cuando a Android le falta memoria, cierra apps para hacer lugar, a veces la que estás usando, mientras
+un navegador o un juego que dejaste hace rato siguen cargados. **Apps en memoria**, en el menú de una
+instancia encendida, muestra qué está cargado y te deja actuar:
+
+- **La memoria real de cada app** (las páginas compartidas, repartidas entre las apps que las
+  comparten) y su **estado**: en pantalla, en uso (música, el teclado), trabajo en segundo plano, o
+  solo en caché. Pasando el mouse sobre una app se ven sus procesos. Se lee desde el host, sin pedirle
+  a Android un informe de memoria: ese informe solo puede hacer que una instancia cerca de su límite
+  se pase.
+- **Cerrar** una app que instalaste y que no está en pantalla. Libera su memoria hasta que la vuelvas
+  a abrir.
+- **Segundo plano**: destildalo y Android frena esa app poco después de que sale de la pantalla, y no
+  arranca sola.
+- **Apps en caché que guarda Android**: un teléfono guarda unas 32; redroid viene con 1024, así que en
+  la práctica toda app abierta desde el arranque queda cargada. Un número más bajo (16 o 24) cierra
+  antes las apps en caché, antes de que la que estás usando corra riesgo. Las instancias nuevas arrancan
+  en 16; para las anteriores, Doctor ofrece ponerles 16.
+- **Instancia dedicada a** una app, para una instancia que corre un solo juego: mientras está en
+  pantalla, cada minuto se cierra lo que quedó en caché (un ad suele abrir el Play Store, un navegador o
+  la app de Google, que después quedan cargados), y Android guarda como mucho 4 apps en caché. El juego
+  y lo que está en uso nunca se tocan.
+
+Las apps del sistema (el launcher, el teclado, los servicios de Play) se muestran pero no se tocan:
+cerrarlas o restringirlas rompe la instancia en vez de liberar memoria. Las elecciones de segundo
+plano y el límite de caché se mantienen al reiniciar.

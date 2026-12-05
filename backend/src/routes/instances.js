@@ -8,6 +8,7 @@ const psiFix = require('../lib/psiFix');
 const androidRestartWatch = require('../lib/androidRestartWatch');
 const crashLogs = require('../lib/crashLogs');
 const videoSessions = require('../lib/videoSessions');
+const appMemory = require('../lib/appMemory');
 const videoMemory = require('../lib/videoMemory');
 const scrcpyProfile = require('../lib/scrcpyProfile');
 const grallocFix = require('../modules/redroid-gralloc-fix/integrate');
@@ -486,6 +487,8 @@ router.post('/', async (req, res) => {
       // moduleScheduler.defaultPauseForNewModules for why.
       watchdogPaused: moduleScheduler.defaultPauseForNewModules(null, requiredModuleIds),
       hwencAndroid: hwencAndroidRecord(requiredModuleIds, img.androidVersion),
+      // #50: redroid ships 1024 cached apps; a phone keeps about 32. Put back at every start (appMemory.reapply).
+      maxCachedApps: require('../lib/dedicatedApp').DEFAULT_CACHED_LIMIT,
     };
     store.upsert(instance);
 
@@ -1298,6 +1301,107 @@ router.get('/:id/video-sessions', (req, res) => {
     return sendError(res, e);
   }
   res.json(videoSessions.list(instance.id).map(({ key, ...rest }) => rest));
+});
+
+// #50: the apps using this instance's memory, and acting on them. Read from the host (lib/appMemory.js),
+// never with `dumpsys meminfo`, which can push an instance near its limit over it.
+router.get('/:id/apps', async (req, res) => {
+  const instance = store.get(req.params.id);
+  if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
+  try {
+    permissions.assertCan(req.user, 'view', instance);
+    const r = await appMemory.list(instance);
+    if (!r) return res.status(409).json({ error: 'The instance is not running.' });
+    res.json({
+      ...r,
+      maxCachedApps: Number.isInteger(instance.maxCachedApps) ? instance.maxCachedApps : null,
+      dedicatedApp: instance.dedicatedApp || null,
+    });
+  } catch (e) {
+    sendError(res, e);
+  }
+});
+
+// Only apps the user installed: closing or restricting a system app breaks the instance instead of freeing memory.
+async function assertUserApp(instance, pkg) {
+  appMemory.assertPackage(pkg);
+  if (!(await appMemory.thirdPartyPackages(instance.containerId)).has(pkg)) {
+    throw httpError(`"${pkg}" is not an app installed by the user: system apps are left alone.`, 409);
+  }
+}
+
+router.post('/:id/apps/:pkg/stop', async (req, res) => {
+  const instance = store.get(req.params.id);
+  if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
+  try {
+    permissions.assertCan(req.user, 'start-stop', instance);
+    await assertUserApp(instance, req.params.pkg);
+    await appMemory.forceStop(instance.containerId, req.params.pkg);
+    console.log(`[apps] "${instance.name}": closed ${req.params.pkg}`);
+    res.json({ ok: true });
+  } catch (e) {
+    sendError(res, e);
+  }
+});
+
+router.post('/:id/apps/:pkg/background', async (req, res) => {
+  const instance = store.get(req.params.id);
+  if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
+  try {
+    permissions.assertCan(req.user, 'configure', instance);
+    const { allowed } = req.body || {};
+    if (typeof allowed !== 'boolean') throw httpError('"allowed" must be true or false', 400);
+    const pkg = req.params.pkg;
+    await assertUserApp(instance, pkg);
+    await appMemory.setBackground(instance.containerId, pkg, allowed);
+    const denied = new Set(instance.backgroundDenied || []);
+    if (allowed) denied.delete(pkg); else denied.add(pkg);
+    const updated = store.upsert({ ...instance, backgroundDenied: [...denied].sort() });
+    console.log(`[apps] "${instance.name}": ${pkg} ${allowed ? 'may' : 'may not'} run in the background`);
+    res.json({ backgroundDenied: updated.backgroundDenied });
+  } catch (e) {
+    sendError(res, e);
+  }
+});
+
+router.post('/:id/apps/cached-limit', async (req, res) => {
+  const instance = store.get(req.params.id);
+  if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
+  try {
+    permissions.assertCan(req.user, 'configure', instance);
+    const raw = (req.body || {}).maxCachedApps;
+    const n = raw === null || raw === '' || raw === undefined ? null : Number(raw);
+    appMemory.assertCachedLimit(n);
+    const info = await runtime.inspect(instance.containerId).catch(() => null);
+    if (info?.State?.Status === 'running') await appMemory.setCachedLimit(instance.containerId, n);
+    const updated = store.upsert({ ...instance, maxCachedApps: n });
+    console.log(`[apps] "${instance.name}": cached apps limit ${n === null ? "back to Android's own" : n}`);
+    res.json({ maxCachedApps: updated.maxCachedApps });
+  } catch (e) {
+    sendError(res, e);
+  }
+});
+
+// #50: dedicate the instance to one app (lib/dedicatedApp.js). On: the cached-apps limit goes to 4 and what
+// is left cached while that app is on screen gets closed. Off (package null): back to the default limit.
+router.post('/:id/apps/dedicated', async (req, res) => {
+  const instance = store.get(req.params.id);
+  if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
+  try {
+    permissions.assertCan(req.user, 'configure', instance);
+    const raw = (req.body || {}).package;
+    const pkg = raw === null || raw === '' || raw === undefined ? null : String(raw);
+    const dedicated = require('../lib/dedicatedApp');
+    if (pkg) await assertUserApp(instance, pkg);
+    const limit = pkg ? dedicated.DEDICATED_CACHED_LIMIT : dedicated.DEFAULT_CACHED_LIMIT;
+    const info = await runtime.inspect(instance.containerId).catch(() => null);
+    if (info?.State?.Status === 'running') await appMemory.setCachedLimit(instance.containerId, limit);
+    const updated = store.upsert({ ...instance, dedicatedApp: pkg, maxCachedApps: limit });
+    console.log(`[apps] "${instance.name}": ${pkg ? `dedicated to ${pkg}` : 'no longer dedicated to one app'}, cached apps limit ${limit}`);
+    res.json({ dedicatedApp: updated.dedicatedApp, maxCachedApps: updated.maxCachedApps });
+  } catch (e) {
+    sendError(res, e);
+  }
 });
 
 router.get('/:id/watchdogs', (req, res) => {
