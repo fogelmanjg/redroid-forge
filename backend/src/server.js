@@ -16,6 +16,13 @@ require('./lib/logFile').install();
   const n = require('./lib/backup').tightenBackups(backupDir);
   if (n) console.log(`[backup] restricted permissions of ${n} backup file(s) in ${backupDir} to owner-only`);
 }
+// #66: remember the newest version that used this data (Doctor warns when an older one runs on it).
+{
+  const dv = require('./lib/dataVersion');
+  dv.record();
+  const newer = dv.newerThanCurrent();
+  if (newer) console.log(`[data] this data was already used by redroid-forge ${newer}, newer than this ${dv.CURRENT}`);
+}
 // #58: decide once whether this install keeps the legacy loopback trust (existing install: yes,
 // with a Doctor warning; new install: no). Before auth.js is loaded, which reads it.
 require('./lib/loopbackTrust').initDefault();

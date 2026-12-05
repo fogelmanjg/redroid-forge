@@ -103,6 +103,11 @@ A free own-module or user-module should leave this `false`.
   modules this one needs on the same instance. Creating or starting an instance
   that has this module without them is refused, so that combination never exists
   (and the known-combinations database never needs a verdict for it).
+- `compatibleCon.minForgeVersion` (string, e.g. `"1.2.0"`) — the oldest
+  redroid-forge this manifest works with. Set it when the module uses a field or
+  behaviour a forge added in that version. An older forge still loads the
+  manifest but refuses to use the module, saying which version it needs. Forges
+  before 1.2.0 do not know the field and ignore it.
 - `etapa` + `entry` — see §3/§4. A module with neither is a "pure contract"
   module: it shows the consent screen and nothing else, the runner never
   touches it.

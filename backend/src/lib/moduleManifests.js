@@ -2,6 +2,8 @@ const fs = require('fs');
 const path = require('path');
 
 let MODULES_DIR = path.join(__dirname, '..', 'modules');
+const VERSION_RE = /^\d+\.\d+\.\d+$/;
+let forgeVersion = require('../../package.json').version;
 let MANIFESTS_DIR = path.join(MODULES_DIR, 'manifests');
 
 // Schema of the module manifest (section 5 of docs/REQUIREMENTS.md). It is
@@ -52,6 +54,13 @@ function validateManifest(m, sourceLabel) {
     if (m.compatibleCon.requiereModulos !== undefined
       && (!Array.isArray(m.compatibleCon.requiereModulos) || m.compatibleCon.requiereModulos.some((x) => !isNonEmptyString(x)))) {
       errors.push('"compatibleCon.requiereModulos" must be an array of module ids');
+    }
+    // #66: the oldest redroid-forge this manifest works with (optional, "MAJOR.MINOR.PATCH"). A forge
+    // older than that still loads it -- an invalid manifest would stop every module from loading --
+    // but refuses to use it, saying which version it needs (incompatibilityReason).
+    if (m.compatibleCon.minForgeVersion !== undefined
+      && !(typeof m.compatibleCon.minForgeVersion === 'string' && VERSION_RE.test(m.compatibleCon.minForgeVersion))) {
+      errors.push('"compatibleCon.minForgeVersion" must be a version such as "1.2.0"');
     }
   }
 
@@ -151,10 +160,17 @@ function moduleDir(id) {
 // image. It reuses the same `androidVersion`/`gpuMode` fields the catalog
 // (backend/images.json) has had since Phase 1 for the support tier, instead of
 // introducing new compatibility metadata.
+function needsNewerForge(manifest) {
+  const min = manifest.compatibleCon.minForgeVersion;
+  // eslint-disable-next-line global-require
+  return Boolean(min) && require('./knownDb').compareVersions(min, forgeVersion) > 0;
+}
+
 function isCompatible(manifest, image) {
   if (!manifest || !image) return false;
   return (
-    manifest.compatibleCon.androidVersion.includes(image.androidVersion)
+    !needsNewerForge(manifest)
+    && manifest.compatibleCon.androidVersion.includes(image.androidVersion)
     && manifest.compatibleCon.gpuMode.includes(image.gpuMode)
   );
 }
@@ -162,6 +178,10 @@ function isCompatible(manifest, image) {
 // Explains why it is not compatible (or null if it is), so as not to break
 // silently — the same transparency criterion as the rest of the project.
 function incompatibilityReason(manifest, image) {
+  if (needsNewerForge(manifest)) {
+    return `"${manifest.nombre}" needs redroid-forge ${manifest.compatibleCon.minForgeVersion} or later`
+      + ` (this one is ${forgeVersion}): update redroid-forge to use it.`;
+  }
   if (!manifest.compatibleCon.androidVersion.includes(image.androidVersion)) {
     return `"${manifest.nombre}" is not declared compatible with Android ${image.androidVersion}`
       + ` (compatible with: ${manifest.compatibleCon.androidVersion.join(', ')}).`;
@@ -177,6 +197,9 @@ function incompatibilityReason(manifest, image) {
 // in production the cache never needs to be invalidated.
 function _resetCache() { cache = null; dirCache = null; }
 
+// Only for tests: pretend to be another forge version.
+function _setForgeVersionForTests(v) { forgeVersion = v; }
+
 // Only for tests: points the discovery at a test `modules/` (with its own
 // `manifests/` inside), so modules with a real `entry` (which `require()` a
 // file) can be tested without fixtures that touch Docker/child_process.
@@ -188,6 +211,8 @@ function _setModulesRootForTests(dir) {
 }
 
 module.exports = {
+  needsNewerForge,
+  _setForgeVersionForTests,
   // NOTE: MANIFESTS_DIR is not exported -- it becomes mutable with
   // _setModulesRootForTests, and a value taken when the module loads would be
   // stale after a root change. Nothing outside this file consumed it, so it is

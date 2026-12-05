@@ -14,6 +14,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const hwAccel = require('./hwAccel');
@@ -109,6 +110,38 @@ const FILES = FILES_AIDL;
 // file (system-lib64/libion.so) that is not a /vendor path at all.
 function artifactsBaseDir(variant) {
   return variant === 'hidl' ? path.join(ARTIFACTS_DIR, 'android11-hidl') : ARTIFACTS_DIR;
+}
+
+// #66: which Android side of hwenc/hwdec an instance got. The files are copied into the container at
+// creation (or recreate) and stay there, while the daemon on the host is replaced with redroid-forge and
+// the artifacts folder can be updated on its own: an instance can end up talking to a newer daemon with
+// an older Android side, and only a recreate refreshes it. The record lets Doctor say so.
+const fileShaCache = new Map();
+function fileSha(p) {
+  const st = fs.statSync(p);
+  const key = `${p}:${st.size}:${st.mtimeMs}`;
+  if (!fileShaCache.has(key)) fileShaCache.set(key, crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'));
+  return fileShaCache.get(key);
+}
+
+// Short digest of the artifact files this host would inject today for that Android version, or null.
+function artifactsDigest(androidVersion) {
+  if (!ARTIFACTS_DIR) return null;
+  try {
+    const variant = variantFor(androidVersion);
+    const base = artifactsBaseDir(variant);
+    const h = crypto.createHash('sha256');
+    for (const rel of (variant === 'hidl' ? FILES_HIDL : FILES_AIDL)) h.update(`${rel}\0${fileSha(path.join(base, rel))}\n`);
+    return h.digest('hex').slice(0, 16);
+  } catch {
+    return null;
+  }
+}
+
+function androidSideRecord(androidVersion, { now = () => new Date().toISOString() } = {}) {
+  const digest = artifactsDigest(androidVersion);
+  if (!digest) return null;
+  return { digest, daemonVersion: process.env.REDROID_FORGE_HWENC_DAEMON_VERSION || null, injectedAt: now() };
 }
 
 const C2_ENCODER_NAME = 'c2.hardware.encoder.h264';
@@ -437,7 +470,7 @@ async function ensureRuntimeReady(containerId, androidVersion) {
 
 module.exports = {
   ARTIFACTS_DIR, FILES, FILES_AIDL, FILES_HIDL, C2_ENCODER_NAME,
-  variantFor, artifactsBaseDir,
+  variantFor, artifactsBaseDir, artifactsDigest, androidSideRecord,
   decodeSizeLimit, addCodecsToXml, patchMediaCodecsXml, installFiles,
   prepareCreate, ensureHostInfraReady, ensureRuntimeReady, installIonDmaHeapFix,
 };

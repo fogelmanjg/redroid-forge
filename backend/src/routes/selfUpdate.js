@@ -20,11 +20,11 @@ router.get('/', async (req, res) => {
 });
 
 router.post('/', async (req, res) => {
-  const { action, tag } = req.body || {};
+  const { action, tag, allowOlder } = req.body || {};
   try {
     const ctx = await selfUpdate.context();
     if (!ctx) return res.status(409).json({ error: 'This forge was not started with Docker Compose, so it cannot rebuild itself.' });
-    const r = await selfUpdate.start(ctx, { action, tag });
+    const r = await selfUpdate.start(ctx, { action, tag, allowOlder: allowOlder === true });
     console.log(`[self-update] ${req.user && req.user.username ? req.user.username : 'admin'} started ${action}${tag ? ` to ${tag}` : ''}`);
     res.status(202).json(r);
   } catch (e) {

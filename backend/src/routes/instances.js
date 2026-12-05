@@ -326,6 +326,13 @@ router.get('/adb-port-check', async (req, res) => {
   }
 });
 
+// #66: what the instance's Android side of hwenc/hwdec was made from (codec2Service.androidSideRecord).
+function hwencAndroidRecord(requiredModuleIds, androidVersion) {
+  if (!requiredModuleIds.some((id) => id === 'hwenc' || id === 'hwdec')) return null;
+  // eslint-disable-next-line global-require
+  return require('../lib/codec2Service').androidSideRecord(androidVersion);
+}
+
 router.post('/', async (req, res) => {
   try {
     permissions.assertCan(req.user, 'create');
@@ -478,6 +485,7 @@ router.post('/', async (req, res) => {
       // Any watchdog module this instance has (e.g. cifi) starts paused -- see
       // moduleScheduler.defaultPauseForNewModules for why.
       watchdogPaused: moduleScheduler.defaultPauseForNewModules(null, requiredModuleIds),
+      hwencAndroid: hwencAndroidRecord(requiredModuleIds, img.androidVersion),
     };
     store.upsert(instance);
 
@@ -1025,6 +1033,8 @@ router.post('/:id/display', async (req, res) => {
       // skipped the gapps-aware backup/restore logic in backup.js/instanceSupport.js, both of
       // which read instance.hasGapps rather than re-deriving it from requiredModuleIds).
       hasGapps: !!img.hasGapps || requiredModuleIds.includes('gapps'),
+      // #66: a recreate injects the Android side of hwenc/hwdec again, from today's artifacts.
+      hwencAndroid: hwencAndroidRecord(requiredModuleIds, img.androidVersion),
       deviceProfileApplied: null,
       // Same default-paused seeding as creation -- only applies to a watchdog module this
       // instance never had before (e.g. cifi added just now through `modules`); one it already
@@ -1249,6 +1259,9 @@ router.post('/:id/restore', async (req, res) => {
     if (!permissions.canAccessBackup(req.user, backup.readMeta(settings.get().backupDir, file), store.readAll())) {
       throw httpError('Not allowed: this backup belongs to an instance you do not own', 403);
     }
+    // #66: refused here, before the job starts, so the answer comes back right away.
+    const formatProblem = backup.formatProblem(backup.readMeta(settings.get().backupDir, file));
+    if (formatProblem) throw httpError(formatProblem, 409);
     const info = await runtime.inspect(instance.containerId).catch(() => null);
     if (info?.State?.Status === 'running') {
       throw httpError('Stop the instance before restoring a backup -- its /data cannot be safely replaced while it is running.', 409);

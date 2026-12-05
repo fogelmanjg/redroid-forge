@@ -943,6 +943,52 @@ function checkModuleContracts({
   };
 }
 
+// #66: the Android side of hwenc/hwdec is copied into an instance at creation (or recreate) and stays there;
+// the daemon and the artifacts folder change on their own. An instance whose Android side came from other
+// artifacts than this host has today keeps the old one until it is recreated.
+function checkHwencAndroidSide({
+  list = () => store.readAll(),
+  catalog = require('../../images.json'),
+  digestOf = (v) => require('./codec2Service').artifactsDigest(v),
+} = {}) {
+  const withHw = list().filter((i) => (i.requiredModuleIds || []).some((id) => id === 'hwenc' || id === 'hwdec'));
+  if (withHw.length === 0) return { status: 'ok', detail: 'No instance uses hwenc or hwdec.' };
+  const stale = [];
+  const unknown = [];
+  for (const inst of withHw) {
+    const img = catalog.find((x) => x.id === inst.imageId);
+    const now = img ? digestOf(img.androidVersion) : null;
+    if (!inst.hwencAndroid || !inst.hwencAndroid.digest) unknown.push(inst.name);
+    else if (now && inst.hwencAndroid.digest !== now) stale.push(inst.name);
+  }
+  const notRecorded = unknown.length
+    ? ` Not recorded for ${unknown.join(', ')} (created before redroid-forge 1.2.0): it is recorded at the next recreate.`
+    : '';
+  if (stale.length === 0) {
+    return { status: 'ok', detail: `The instances with hwenc/hwdec have the Android side of today's artifacts.${notRecorded}` };
+  }
+  return {
+    status: 'warn',
+    detail: `${stale.join(', ')} ${stale.length === 1 ? 'has' : 'have'} an Android side of hwenc/hwdec from other `
+      + 'artifacts than this host has now: the files were copied in when the instance was created, and a restart '
+      + `does not replace them. It may not match the video daemon.${notRecorded}`,
+    fix: 'Recreate it from the instance\'s Configure panel (saving there recreates the container and keeps its /data): it gets today\'s files.',
+  };
+}
+
+// #66: an older redroid-forge running on data a newer one already used (a downgrade).
+function checkDataVersion({ dv = require('./dataVersion') } = {}) {
+  const newer = dv.newerThanCurrent();
+  if (!newer) return { status: 'ok', detail: `This data has not been used by a newer redroid-forge than this one (${dv.CURRENT}).` };
+  return {
+    status: 'warn',
+    detail: `This data was already used by redroid-forge ${newer}, newer than this ${dv.CURRENT}. What came after `
+      + `${dv.CURRENT} is not known here: settings and fields added later are not shown or applied, and can be `
+      + 'lost if this version rewrites the record that holds them.',
+    fix: `Go back to redroid-forge ${newer} or later. Changing settings or recreating instances on this version can lose what the newer one stored.`,
+  };
+}
+
 async function runAll() {
   const [
     dockerSocket, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
@@ -982,6 +1028,8 @@ async function runAll() {
     { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },
     { id: 'host-memory', label: 'Instance memory against the host', ...checkHostMemory() },
     { id: 'module-contracts', label: 'Module contracts waiting for acceptance', ...checkModuleContracts() },
+    { id: 'data-version', label: 'Data used by a newer redroid-forge', ...checkDataVersion() },
+    { id: 'hwenc-android-side', label: 'Android side of hwenc/hwdec', ...checkHwencAndroidSide() },
     ...imagePresence,
     ...grallocFix,
     ...checkAndroidIdRegistration(),
@@ -1018,4 +1066,4 @@ async function runForUser(instances, { all = runAll } = {}) {
 }
 
 module.exports = {
-  checkLoopbackTrust, checkFrameAncestors, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };
+  checkLoopbackTrust, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };

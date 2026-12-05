@@ -36,10 +36,26 @@ function metaFileFor(backupPath) {
 // Snapshot of exactly what the known-combinations resolver would also look at (see
 // instanceSupport.buildInput) -- minus hostGpuVendor, which is a property of whatever host
 // happens to restore this later, not of the backup itself.
+// #66: the format of a backup (the .tar.gz of /data plus this sidecar). A future change of format
+// raises it; a forge that only knows an older format refuses to restore it, naming the version that
+// made it, instead of restoring something it cannot read correctly. No field = format 1.
+const BACKUP_FORMAT = 1;
+const FORGE_VERSION = require('../../package.json').version;
+
+// -> null, or why this forge cannot restore a backup with that sidecar.
+function formatProblem(meta) {
+  const format = meta && Number.isInteger(meta.formatVersion) ? meta.formatVersion : 1;
+  if (format <= BACKUP_FORMAT) return null;
+  return `This backup uses format ${format}, made by redroid-forge ${meta.forgeVersion || 'a newer version'}; `
+    + `this one (${FORGE_VERSION}) only restores format ${BACKUP_FORMAT} or older. Restore it with that version or later.`;
+}
+
 async function captureMeta(instance, createdBy = null) {
   const baseDigest = await runtime.getImageDigest(instance.dockerImage).catch(() => null);
   const owners = [].concat(instance.ownerId ?? []).filter((o) => o != null); // "none"-mode instances record [null]
   return {
+    formatVersion: BACKUP_FORMAT,
+    forgeVersion: FORGE_VERSION,
     instanceName: instance.name,
     // 1.0.0-beta.8: whose data this is (permissions.canAccessBackup).
     instanceId: instance.id || null,
@@ -187,6 +203,8 @@ async function restoreBackup(instance, backupDir, file, { resetIdentity = false 
   const backupPath = resolveBackupPath(backupDir, file);
   let meta = null;
   try { meta = JSON.parse(fs.readFileSync(metaFileFor(backupPath), 'utf-8')); } catch { /* no/invalid sidecar */ }
+  const problem = formatProblem(meta);
+  if (problem) throw httpError(problem, 409);
   const warnings = compatibilityWarnings(meta, instance);
 
   // Hostile archive paths were checked (22/11/2026, 1.0.0-beta.7 security review): alpine's busybox
@@ -233,5 +251,6 @@ function tightenBackups(backupDir) {
 
 module.exports = {
   tightenBackups,
+  formatProblem, BACKUP_FORMAT,
   createBackup, listBackups, restoreBackup, deleteBackup, readMeta, pruneBackups, BIG_JOB_TIMEOUT_MS, backupFileName, compatibilityWarnings,
 };

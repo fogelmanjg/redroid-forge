@@ -28,6 +28,22 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Added
+- Pieces updated separately say which version of the other they need, instead of failing silently
+  (#66):
+  - A module manifest can declare the oldest redroid-forge it works with
+    (`compatibleCon.minForgeVersion`). An older forge loads it but refuses to use the module, saying
+    which version it needs.
+  - redroid-forge remembers the newest version that used its data (`backend/data/forge-version.json`).
+    When an older one runs on it, Doctor warns that what came later is not known there and can be
+    lost. Updating from the UI to a release older than that needs an explicit confirmation.
+  - A backup records the version of its format and the redroid-forge that made it. A forge that only
+    knows an older format refuses to restore it and names the version that made it.
+  - Each instance with hwenc or hwdec records which artifacts its Android side was copied from. A
+    restart does not replace those files, so when the host's artifacts change, Doctor names the
+    instances that still have the old ones and says to recreate them. Instances from before this
+    version get the record at their next recreate.
+
 ### Security
 - The gapps and aurora-store modules no longer write a WebView command line (`--no-sandbox
   --single-process`) on every start (#65). It was added in October 2026 for a sign-in screen whose

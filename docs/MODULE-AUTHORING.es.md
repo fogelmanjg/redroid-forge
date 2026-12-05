@@ -105,6 +105,12 @@ Un módulo propio o de usuario libre debería dejar esto en `false`.
   módulos que este necesita en la misma instancia. Crear o arrancar una instancia
   que tiene este módulo sin ellos se rechaza, así esa combinación nunca existe (y
   la base de combinaciones conocidas nunca necesita un veredicto para ella).
+- `compatibleCon.minForgeVersion` (string, ej. `"1.2.0"`) — la versión más vieja
+  de redroid-forge con la que funciona este manifiesto. Ponelo cuando el módulo
+  usa un campo o un comportamiento que la forja agregó en esa versión. Una forja
+  más vieja igual carga el manifiesto, pero se niega a usar el módulo y dice qué
+  versión necesita. Las forjas anteriores a la 1.2.0 no conocen el campo y lo
+  ignoran.
 - `etapa` + `entry` — ver §3/§4. Un módulo sin ninguno de los dos es un módulo
   de "puro contrato": muestra la pantalla de consentimiento y nada más, el
   runner nunca lo toca.

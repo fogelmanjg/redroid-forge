@@ -131,7 +131,20 @@ function allowedActions(st) {
   return { update: Boolean(st && st.tag && TAG_RE.test(st.tag)), rebuild: true, recreate: true };
 }
 
-async function start(ctx, { action, tag }) {
+// #66: an update to a release older than the newest version that already used this data -> the reason,
+// or null. That version does not know what the newer ones stored (see dataVersion.js).
+function olderThanData(tag, { dv = require('./dataVersion') } = {}) {
+  const target = String(tag || '').replace(/^v/, '');
+  const newest = (dv.read() || {}).newest || dv.CURRENT;
+  // eslint-disable-next-line global-require
+  if (require('./knownDb').compareVersions(target, newest) >= 0) return null;
+  return `${tag} is older than redroid-forge ${newest}, which already used this data. It does not know what `
+    + `came after it: settings and fields added later are not shown or applied, and can be lost if that `
+    + 'version rewrites the record that holds them. '
+    + 'To go back anyway, confirm it (allowOlder).';
+}
+
+async function start(ctx, { action, tag, allowOlder = false }) {
   if (!ACTIONS.includes(action)) throw httpError(400, `action must be one of ${ACTIONS.join(', ')}`);
   if (action === 'update' && !TAG_RE.test(String(tag || ''))) throw httpError(400, 'update needs a release tag such as v1.2.3');
   if (await isRunning(ctx)) throw httpError(409, 'An update, rebuild or recreate is already running');
@@ -140,6 +153,8 @@ async function start(ctx, { action, tag }) {
     if (!allowedActions(st).update) {
       throw httpError(409, `The checkout is not on a release tag (${st.branch ? `branch ${st.branch}` : st.head}): update it by hand, or use rebuild`);
     }
+    const older = olderThanData(tag);
+    if (older && allowOlder !== true) throw httpError(409, older);
   }
   fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   const logName = `${new Date().toISOString().replace(/[:.]/g, '-')}-${action}.log`;
@@ -179,4 +194,5 @@ async function overview() {
   };
 }
 
-module.exports = { context, status, start, overview, allowedActions, helperSpec, demux, lastResult, TAG_RE, ACTIONS };
+module.exports = {
+  olderThanData, context, status, start, overview, allowedActions, helperSpec, demux, lastResult, TAG_RE, ACTIONS };
