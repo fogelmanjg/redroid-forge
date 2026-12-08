@@ -4278,7 +4278,16 @@ async function loadIdentities() {
       delBtn.textContent = t('identities.delete');
       delBtn.disabled = AuthUi.currentUser() && AuthUi.currentUser().id === idn.id;
       delBtn.addEventListener('click', async () => {
-        if (!confirm(t('identities.deleteConfirm', { username: idn.username }))) return;
+        // #69: removing an identity also takes it out of its instances -- say which ones first.
+        let affected = [];
+        try { affected = await api(`/auth/identities/${encodeURIComponent(idn.id)}/instances`); } catch { /* confirm without the list */ }
+        let msg = t('identities.deleteConfirm', { username: idn.username });
+        if (affected.length) {
+          msg += `\n\n${t('identities.deleteAffects')}\n${affected.map((a) => `- ${a.name}`
+            + (a.leftWithoutOwner ? ` ${t('identities.deleteToYou')}` : '')
+            + (a.wasCreator ? ` ${t('identities.deleteQuotaToYou')}` : '')).join('\n')}`;
+        }
+        if (!confirm(msg)) return;
         try {
           await api(`/auth/identities/${encodeURIComponent(idn.id)}`, { method: 'DELETE' });
           loadIdentities();

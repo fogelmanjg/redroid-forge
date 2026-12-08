@@ -64,6 +64,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
     instances that still have the old ones and says to recreate them. Instances from before this
     version get the record at their next recreate.
 
+### Fixed
+- Removing an identity also removes it from the instances it owned or created (#69). Before, its id
+  stayed in their owners and as their creator. It could not log in, so it gave no access, but the owners
+  list showed an id that matched nobody, and the quota of what it created counted against nobody.
+  Now its id is taken out of every instance. An instance left with no owner, and the quota of the ones it
+  created, go to the admin who removes it. The confirmation before removing lists the instances
+  affected. For ids already left behind by older versions, Doctor warns ("Instance owners that no longer
+  exist") and offers to remove them. API: `DELETE /api/auth/identities/<id>` now answers 200 with the
+  instances that changed; new `GET /api/auth/identities/<id>/instances` (what it would change) and
+  `POST /api/auth/identities/orphans/forget`.
+
 ### Security
 - The gapps and aurora-store modules no longer write a WebView command line (`--no-sandbox
   --single-process`) on every start (#65). It was added in October 2026 for a sign-in screen whose

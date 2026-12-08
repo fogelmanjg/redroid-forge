@@ -818,6 +818,26 @@ function checkLockedInstances({ list = () => store.readAll() } = {}) {
   };
 }
 
+// #69: ids that instances still name as owner or creator but that match no identity -- accounts
+// removed before redroid-forge removed them from their instances too. They grant nothing (they
+// cannot log in), but they confuse the owners editor and the quotas.
+function checkInstanceOwners({ list = () => store.readAll(), isKnown = require('./instanceOwnership').identityExists, authMode = require('./auth').AUTH_MODE } = {}) {
+  if (authMode === 'none') return { status: 'ok', detail: 'Login is off (REDROID_FORGE_AUTH=none), so instances have no owners to check.' };
+  const found = require('./instanceOwnership').orphans(list(), isKnown);
+  if (found.length === 0) return { status: 'ok', detail: 'Every owner and creator of an instance is a known identity.' };
+  const names = [...new Set(found.flatMap((o) => o.instances))];
+  return {
+    status: 'warn',
+    detail: `${found.length} removed identit${found.length === 1 ? 'y is' : 'ies are'} still named as owner or creator of: ${names.join(', ')}. `
+      + 'They cannot log in, so they grant nothing, but the owners list shows ids that match nobody and quotas count against nobody.',
+    fix: 'Remove them from those instances. An instance left with no owner goes to you.',
+    actions: [{
+      kind: 'call', method: 'POST', path: '/auth/identities/orphans/forget',
+      label: 'doctor.action.forgetOrphanOwners', params: { n: found.length }, confirm: 'doctor.action.forgetOrphanOwnersConfirm',
+    }],
+  };
+}
+
 // #58: the legacy "loopback is admin" trust, kept on for installs that predate API tokens. A warning
 // (never a failure) until the admin moves local tools to tokens and turns it off.
 function checkLoopbackTrust({ authMode = require('./auth').AUTH_MODE, trust = require('./loopbackTrust') } = {}) {
@@ -1045,6 +1065,7 @@ async function runAll() {
     { id: 'active-video-sessions', label: 'Active video sessions (scrcpy)', ...activeAdb },
     { id: 'adb-port-range', label: 'ADB port range availability', ...adbPortRange },
     { id: 'locked-instances', label: 'Locked instances', ...checkLockedInstances() },
+    { id: 'instance-owners', label: 'Instance owners that no longer exist', ...checkInstanceOwners() },
     { id: 'loopback-trust', label: 'Local requests without login (legacy)', ...checkLoopbackTrust() },
     { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },
     { id: 'host-memory', label: 'Instance memory against the host', ...checkHostMemory() },
@@ -1088,4 +1109,5 @@ async function runForUser(instances, { all = runAll } = {}) {
 }
 
 module.exports = {
+  checkInstanceOwners,
   checkLoopbackTrust, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };

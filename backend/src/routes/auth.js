@@ -8,6 +8,7 @@ const accountLinks = require('../lib/accountLinks');
 const authPages = require('../lib/authPages');
 const permissions = require('../lib/permissions');
 const settings = require('../lib/settings');
+const instanceOwnership = require('../lib/instanceOwnership');
 
 const router = express.Router();
 
@@ -401,7 +402,27 @@ router.delete('/identities/:id', requireIdentityAdmin, (req, res) => {
   // #58: a deleted identity's API tokens go with it -- an OIDC identity that logs in again later
   // gets the same external id, and its old tokens must not come back to life with it.
   require('../lib/apiTokens').revokeAllOf(req.params.id);
-  res.status(204).end();
+  // #69: and so does its place in the instances it owned or created -- an OIDC identity that logs
+  // in again must not find its old instances waiting for it either. Instances left with no owner
+  // go to the admin removing it. -> which instances changed, for the admin to see.
+  const instances = instanceOwnership.forget([req.params.id], req.user.id || null);
+  res.json({ instances });
+});
+
+// #69: what removing an identity would do to instances, for the confirmation before DELETE.
+// Read-only. -> [{ id, name, wasOwner, leftWithoutOwner, wasCreator }]
+router.get('/identities/:id/instances', requireIdentityAdmin, (req, res) => {
+  const changes = instanceOwnership.plan(require('../lib/store').readAll(), [req.params.id], req.user.id || null);
+  res.json(changes.map(({ ownerId, createdId, ...rest }) => rest));
+});
+
+// #69: ids removed before the fix above still sit in some instances (owner or creator) and match no
+// identity. The Doctor's "instance-owners" check finds them and offers this. Only ids that match
+// NO identity are touched, re-checked here rather than trusted from the request.
+router.post('/identities/orphans/forget', requireIdentityAdmin, (req, res) => {
+  const orphanIds = instanceOwnership.orphans(require('../lib/store').readAll(), instanceOwnership.identityExists).map((o) => o.id);
+  const instances = orphanIds.length ? instanceOwnership.forget(orphanIds, req.user.id || null) : [];
+  res.json({ ids: orphanIds.length, instances });
 });
 
 // Admin view of a local account's linked login methods -- same data as GET /me/links, just for
