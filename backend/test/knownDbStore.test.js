@@ -105,11 +105,20 @@ test('real snapshot: a GPU in no family gets nothing official in host mode, and 
 });
 
 test('real snapshot: the production combinations, and their subsets, are "oficial" on renoir in host mode', () => {
-  const cifi = comboOf('redroid15-gapps-hwenc-armtranslation-aurorastore');
-  const exact = knownDb.resolve(snapshot, { ...inputOf(cifi), gpuMode: 'host', hostGpuPci: RENOIR });
+  // antimater: every module this host supports (serial 15)
+  const full = comboOf('redroid15-gapps-hwenc-hwdec-armtranslation-aurorastore-wifiinterno');
+  const exact = knownDb.resolve(snapshot, { ...inputOf(full), gpuMode: 'host', hostGpuPci: RENOIR });
   assert.strictEqual(exact.nivel, 'oficial');
   assert.strictEqual(exact.cobertura.exacta, true);
   assert.strictEqual(exact.cobertura.familia, 'renoir');
+  // cifi (no hwdec, no wifi-interno): its own entry was pruned as covered by the full one
+  assert.strictEqual(comboOf('redroid15-gapps-hwenc-armtranslation-aurorastore'), undefined);
+  const cifi = { gapps: full.gapps, modulos: { ...full.modulos } };
+  delete cifi.modulos.hwdec;
+  delete cifi.modulos['wifi-interno'];
+  const cifiR = knownDb.resolve(snapshot, { ...inputOf(cifi), gpuMode: 'host', hostGpuPci: RENOIR });
+  assert.strictEqual(cifiR.nivel, 'oficial');
+  assert.deepStrictEqual(cifiR.cobertura.faltan.sort(), ['hwdec', 'wifi-interno']);
   // pvz2 without arm-translation: a subset of retrato-foto's combination
   const pvz = comboOf('redroid15-gapps-hwenc-armtranslation-wifiinterno');
   const mods = { ...pvz.modulos };
@@ -121,9 +130,6 @@ test('real snapshot: the production combinations, and their subsets, are "oficia
   const hw = knownDb.resolve(snapshot, { baseDigest: snapshot.bases[0].digest, modulos: { hwenc: cifi.modulos.hwenc }, gpuMode: 'host', hostGpuPci: RENOIR });
   assert.strictEqual(hw.nivel, 'oficial');
   assert.strictEqual(hw.cobertura.faltan.filter((m) => m === 'gapps').length, 1); // package + module, named once
-  // antimater (aurora-store + wifi-interno together): every piece validated, no combination has both
-  const all = { ...cifi.modulos, ...pvz.modulos };
-  assert.strictEqual(knownDb.resolve(snapshot, { ...inputOf(cifi), modulos: all, gpuMode: 'host', hostGpuPci: RENOIR }).nivel, 'piezas-validadas');
 });
 
 test('real snapshot: GApps 2 is "oficial" on polaris10 in both modes; in guest mode the GPU family does not matter; an unknown package has no support', () => {

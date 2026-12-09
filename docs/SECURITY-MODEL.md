@@ -57,6 +57,21 @@ Consequences you should know about:
   until an authenticated user of the web UI opens it for a limited time.
 - Apps *inside* Android are sandboxed by Android as usual. A malicious app is not, by itself, a way
   out to the host; an attacker with ADB is.
+- **Android writes some of the host's kernel settings when an instance boots.** Its init scripts
+  write `/proc/sys`, and in a privileged container that is the host's own (everything outside
+  `net.*` is global). Without a guard, starting an instance turns unprivileged eBPF back on
+  (`kernel.unprivileged_bpf_disabled`), lets any user profile the kernel
+  (`kernel.perf_event_paranoid`), empties `kernel.modprobe`, makes any kernel oops take the whole
+  host down (`kernel.panic_on_oops`), and changes `vm.overcommit_memory`, `kernel.pid_max` and
+  others. Since 1.2.0, redroid-forge puts them back every minute: for every key Android is known to
+  write, the value from the host's own sysctl configuration (`/etc/sysctl.d`, `/usr/lib/sysctl.d`...,
+  in systemd's order), or else the kernel's or the distribution's default; keys with neither are left
+  alone. Doctor ("Host kernel settings that Android overwrites") lists what was put back.
+  `REDROID_FORGE_HOST_SYSCTL_GUARD=0` turns it off; then Doctor shows the differences, and
+  `sysctl --system` on the host after instances start puts back what your configuration sets. This is
+  a mitigation: for up to a minute after a boot the host runs with Android's values. Instances that
+  are not privileged, which removes the cause, are planned for 1.3.0
+  ([GHSA-wg4h-ph4v-g63v](https://github.com/fogelmanjg/redroid-forge/security/advisories/GHSA-wg4h-ph4v-g63v)).
 
 ## What it changes on the host
 
@@ -73,6 +88,8 @@ While running, redroid-forge may:
   shared hardware video daemon, with access to the GPU render nodes only (not privileged) and no
   network. It is separate so that open video sessions survive updates of the app, which is also
   why it keeps running after `docker compose down` (see "Removing it completely");
+- **write host kernel settings in `/proc/sys`**, only to put back the host's own values where Android
+  changed them (see above); never to values of its own choosing;
 - **change permissions** (`chmod`) of the files it generates for instances (meminfo, CPU info,
   sockets of its own video daemons).
 

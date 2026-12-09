@@ -28,6 +28,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-09
+
+An Events page with the crashes and unexpected app closures of every instance, a view of the apps using
+an instance's memory (with dedicated instances for one game), version checks between the forge, its
+modules and its data, and a security fix: Android no longer leaves the host's kernel settings changed
+([GHSA-wg4h-ph4v-g63v](https://github.com/fogelmanjg/redroid-forge/security/advisories/GHSA-wg4h-ph4v-g63v)).
+No manual step is needed to upgrade from `1.1.0`. After upgrading, Doctor offers two one-click cleanups
+where they apply: cached apps for instances that still keep Android's 1024, and ids of removed identities
+left in instances by older versions.
+The known-combinations database inside the release is serial 15, which validates every module an AMD
+renoir host supports together, hwdec included.
+
 ### Added
 - An **Events** page with the crashes and unexpected app closures of every instance (#49): crashes,
   native crashes, apps that stopped responding (ANR), apps Android closed for lack of memory or that
@@ -88,6 +100,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   shows what it put back ("Host kernel settings that Android overwrites").
   `REDROID_FORGE_HOST_SYSCTL_GUARD=0` turns this off. This is a mitigation: instances that do not
   need to be privileged, which removes the cause, are planned for 1.3.0.
+  ([GHSA-wg4h-ph4v-g63v](https://github.com/fogelmanjg/redroid-forge/security/advisories/GHSA-wg4h-ph4v-g63v))
 - The gapps and aurora-store modules no longer write a WebView command line (`--no-sandbox
   --single-process`) on every start (#65). It was added in October 2026 for a sign-in screen whose
   sandboxed renderer crashed inside the container. With the official Android 15 image and its

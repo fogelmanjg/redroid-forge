@@ -57,6 +57,22 @@ Consecuencias que conviene saber:
   queda cerrado hasta que un usuario autenticado de la interfaz web lo abre por un tiempo limitado.
 - Las apps *dentro* de Android quedan aisladas por Android como siempre. Una app maliciosa no es,
   por sí sola, una salida hacia el host; un atacante con ADB sí.
+- **Android escribe parámetros del kernel del host al arrancar una instancia.** Sus scripts de
+  inicio escriben `/proc/sys`, y en un contenedor privilegiado ese es el del host (todo lo que no es
+  `net.*` es global). Sin protección, arrancar una instancia vuelve a habilitar eBPF sin privilegios
+  (`kernel.unprivileged_bpf_disabled`), deja que cualquier usuario perfile el kernel
+  (`kernel.perf_event_paranoid`), vacía `kernel.modprobe`, hace que cualquier oops del kernel tire
+  abajo todo el host (`kernel.panic_on_oops`) y cambia `vm.overcommit_memory`, `kernel.pid_max` y
+  otros. Desde la 1.2.0, redroid-forge los repone cada minuto: para cada parámetro que Android
+  escribe, el valor de la configuración sysctl del propio host (`/etc/sysctl.d`,
+  `/usr/lib/sysctl.d`..., en el orden de systemd), o si no hay, el valor por defecto del kernel o de
+  la distribución; los que no tienen ninguno de los dos no se tocan. El Doctor ("Host kernel settings
+  that Android overwrites") muestra qué se repuso. `REDROID_FORGE_HOST_SYSCTL_GUARD=0` lo apaga;
+  entonces el Doctor muestra las diferencias, y `sysctl --system` en el host después de arrancar las
+  instancias repone lo que tu configuración fija. Es una mitigación: hasta un minuto después de cada
+  arranque el host queda con los valores de Android. Las instancias sin privilegios, que eliminan la
+  causa, están previstas para la 1.3.0
+  ([GHSA-wg4h-ph4v-g63v](https://github.com/fogelmanjg/redroid-forge/security/advisories/GHSA-wg4h-ph4v-g63v)).
 
 ## Qué cambia en el host
 
@@ -74,6 +90,8 @@ Mientras corre, redroid-forge puede:
   privilegios) y sin red. Está separado para que las sesiones de video abiertas sobrevivan a las
   actualizaciones de la app, y por eso mismo sigue corriendo después de `docker compose down` (ver
   "Desinstalarlo por completo");
+- **escribir parámetros del kernel del host en `/proc/sys`**, solo para reponer los valores propios
+  del host donde Android los cambió (ver arriba); nunca valores elegidos por él;
 - **cambiar permisos** (`chmod`) de los archivos que genera para las instancias (meminfo,
   información de CPU, sockets de sus propios daemons de video).
 

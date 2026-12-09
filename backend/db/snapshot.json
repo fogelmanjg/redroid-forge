@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "serial": 14,
-  "generatedAt": "2026-12-03T00:00:00Z",
+  "serial": 15,
+  "generatedAt": "2026-12-09T22:02:11Z",
   "minForgeVersion": "1.1.0",
   "bases": [
     {
@@ -695,107 +695,6 @@
       ]
     },
     {
-      "id": "redroid15-gapps-hwenc-armtranslation-aurorastore",
-      "base": "redroid-15-2025-06-27",
-      "gapps": "gapps-sdk35-r09-x86_64",
-      "magisk": null,
-      "modulos": {
-        "hwenc": 10,
-        "gapps": 3,
-        "arm-translation": 3,
-        "aurora-store": 2
-      },
-      "soporte": "oficial",
-      "validaciones": [
-        {
-          "hardware": {
-            "vendor": "amd",
-            "gpu": "AMD Radeon Graphics (Cezanne, integrated -- Ryzen 7 5700G)",
-            "driver": "radeonsi",
-            "familia": "renoir"
-          },
-          "fecha": "2026-11-17",
-          "forgeVersion": "0.10.0",
-          "resultado": "ok",
-          "chequeos": [
-            {
-              "id": "produccion.estabilidad",
-              "resultado": "ok",
-              "detalle": "two real instances (cifi, cifi-nuevo) running this exact combination in redroid-forge-prod, both pinned to the same 2 physical cores; 4+ days of uptime with no crash or restart before the full jg-dashboard migration started"
-            },
-            {
-              "id": "produccion.fluidez-bajo-carga",
-              "resultado": "ok",
-              "detalle": "live scrcpy (real video) plus the built-in preview watched simultaneously on the typical heaviest in-game scene, both instances concurrently: no visible stutter, despite the pair of cores measuring 96-97% busy (mpstat) at the time"
-            },
-            {
-              "id": "hwenc.ahorro-cpu",
-              "resultado": "ok",
-              "detalle": "switching from software to hardware encode (this combination's hwenc module) measured as freeing ~40% of one core per instance -- the actual bottleneck for this specific game is its own CPU-bound logic (Unity's engine), not the encode"
-            }
-          ],
-          "notas": "Not a dedicated test campaign like the hwenc/gapps entries above -- real production use of the exact combination behind the jg-dashboard -> redroid-forge-prod migration (see project memory, 17/11/2026). The user module `cifi` (the per-instance watchdog) is deliberately left out of `modulos`: user modules are excluded from the known-combinations signature by design (see MODULE-AUTHORING.md's esModuloDeUsuario), not because it was absent on the real instances -- both cifi and cifi-nuevo actually run it.",
-          "gpuMode": "host"
-        },
-        {
-          "hardware": {
-            "vendor": "amd",
-            "gpu": "AMD Radeon Graphics (Cezanne, integrated -- Ryzen 7 5700G)",
-            "driver": "radeonsi",
-            "familia": "renoir"
-          },
-          "fecha": "2026-11-21",
-          "forgeVersion": "1.0.0-beta.3",
-          "resultado": "ok",
-          "chequeos": [
-            {
-              "id": "hwenc.daemon-sin-fuga",
-              "resultado": "ok",
-              "detalle": "redroid-forge-prod updated to the hwenc daemon of redroid-hwenc v0.3.0: the shared VA-API daemon stays flat (~55-60 MB) under real encode instead of growing ~27 KB per frame (it used to reach 3-4.5 GB in 12-17 h on this host)"
-            },
-            {
-              "id": "hwenc.un-encoder-por-stream",
-              "resultado": "ok",
-              "detalle": "two viewers of the same instance at once (scrcpy plus the built-in expanded viewer): the daemon log on prod shows one encoder slot per stream (distinct stream_id values from the instance's Codec2 process, after the instance was recreated to pick up the new component) -- no black/frozen video from crossed P-frame references"
-            },
-            {
-              "id": "produccion.reattach",
-              "resultado": "ok",
-              "detalle": "updating the app (1.0.0-beta.2 -> beta.3) with both instances left running: the hwenc daemon and the cifi watchdogs came back on their own at app start, no instance restarted"
-            }
-          ],
-          "notas": "Second validation of the same combination: what changed underneath (hwenc daemon v0.3.0 and its Android component with stream_id) on the same production host and the same two real instances. Module manifest versions are unchanged.",
-          "gpuMode": "host"
-        },
-        {
-          "hardware": {
-            "vendor": "amd",
-            "gpu": "AMD Radeon Graphics (Cezanne, integrated -- Ryzen 7 5700G)",
-            "driver": "radeonsi",
-            "familia": "renoir"
-          },
-          "fecha": "2026-11-27",
-          "forgeVersion": "1.0.0-rc.6",
-          "resultado": "ok",
-          "chequeos": [
-            {
-              "id": "gralloc-fix.aplicado",
-              "resultado": "ok",
-              "detalle": "cifi, cifi-nuevo and herotale on redroid-forge-prod restarted on 27/11 to take redroid-gralloc-fix 4: Doctor reports both the 10-bit and the YV12 parts applied, Android booted, internet works, and the cifi watchdog keeps the game open"
-            },
-            {
-              "id": "gralloc-fix.yv12-video-real",
-              "resultado": "ok",
-              "detalle": "the YV12 part was validated with real video ads on the same host, GPU and image in the wifi-interno combination (retrato-foto, more than 35 h with no Android restart). This combination differs only in aurora-store, which has nothing to do with graphics buffers"
-            }
-          ],
-          "notas": "Version 4 of redroid-gralloc-fix adds the YV12 video layout fix on top of version 3. The earlier validations in this file were made with version 3, and the rest of the combination is unchanged.",
-          "gpuMode": "host"
-        }
-      ],
-      "problemasConocidos": []
-    },
-    {
       "id": "redroid15-gapps-hwenc-armtranslation-wifiinterno",
       "base": "redroid-15-2025-06-27",
       "gapps": "gapps-sdk35-r09-x86_64",
@@ -883,6 +782,78 @@
         {
           "id": "wifi-interno.primer-arranque",
           "detalle": "the fake WiFi does not connect on the instance's very first boot after creation (the interface swap happens but the connection stays DISCONNECTED, no default network, DNS fails). Restarting the instance once fixes it for good. Same behaviour as the jg-dashboard fake WiFi this module was ported from."
+        }
+      ]
+    },
+    {
+      "id": "redroid15-gapps-hwenc-hwdec-armtranslation-aurorastore-wifiinterno",
+      "base": "redroid-15-2025-06-27",
+      "gapps": "gapps-sdk35-r09-x86_64",
+      "magisk": null,
+      "modulos": {
+        "gapps": 3,
+        "hwenc": 10,
+        "hwdec": 1,
+        "arm-translation": 3,
+        "aurora-store": 2,
+        "wifi-interno": 2
+      },
+      "soporte": "oficial",
+      "validaciones": [
+        {
+          "hardware": {
+            "vendor": "amd",
+            "gpu": "AMD Radeon Graphics (Cezanne, integrated -- Ryzen 7 5700G)",
+            "driver": "radeonsi",
+            "familia": "renoir"
+          },
+          "fecha": "2026-12-09",
+          "forgeVersion": "1.1.0",
+          "resultado": "ok",
+          "gpuMode": "host",
+          "chequeos": [
+            {
+              "id": "produccion.arranque",
+              "resultado": "ok",
+              "detalle": "antimater on redroid-forge-prod (an existing instance with its own /data) recreated with every module this host supports: boot_completed in about 20 s, both on the first start and after the recreate that added hwdec"
+            },
+            {
+              "id": "wifi-interno.conectado",
+              "resultado": "ok",
+              "detalle": "connected to 'jg-wifi' and validated by Android on both boots, with no extra restart; default network active, 8.8.8.8 answers, DNS resolves"
+            },
+            {
+              "id": "gapps.play-store",
+              "resultado": "ok",
+              "detalle": "Play Store opens signed in and loads its content; GMS present"
+            },
+            {
+              "id": "aurora-store.instalada",
+              "resultado": "ok",
+              "detalle": "Aurora Store installed and opens, next to the Play Store"
+            },
+            {
+              "id": "app-webview.juego-real",
+              "resultado": "ok",
+              "detalle": "the instance's own game, Antimatter Dimensions (kajfosz.antimatterdimensions 3.21.2, x86_64, a WebView game), starts and stays up, with its WebView renderer sandboxed"
+            },
+            {
+              "id": "arm-translation.juego-real",
+              "resultado": "ok",
+              "detalle": "an ARM-only Unity game (Hero Wars, com.nexters.herowars, primaryCpuAbi arm64-v8a, the same APK splits as retrato-foto) installed on this instance: it loads its lib/arm64 libraries through the native bridge, is reported fully drawn after 31 s and stays on screen with no crash"
+            },
+            {
+              "id": "hwdec.decode-real",
+              "resultado": "ok",
+              "detalle": "media_codecs.xml lists c2.hardware.decoder.h264, .hevc and .vp9 served by the Codec2 VA-API HAL; the Play Store decoded VP9 video through c2.hardware.decoder.vp9 (two sessions, the first about 8 s, closed normally), with no VA-API errors in the log"
+            },
+            {
+              "id": "hwenc-hwdec.simultaneos",
+              "resultado": "ok",
+              "detalle": "the hardware VP9 decoder and the hwenc H.264 encoder (a live scrcpy stream of the same instance) were open at the same time with no hang or error. The hang documented for hwenc + hwdec together was seen on Polaris; it does not happen on this family"
+            }
+          ],
+          "notas": "The user had already used this instance with this module set for a long time before this check; this run confirms nothing broke since. The gapps and aurora-store modules keep their versions (3 and 2) in redroid-forge 1.2.0, which only stops them writing the WebView --no-sandbox line (#65)."
         }
       ]
     },
