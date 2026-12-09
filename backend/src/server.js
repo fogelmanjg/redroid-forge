@@ -131,6 +131,10 @@ require('./lib/knownDbUpdate').startScheduler();
 // Port-knocking daemon (docs/ROADMAP.md Phase 9) -- idle until an instance actually opts an
 // interface into knockRequiredHosts; see lib/fwknop.js for why this is safe to always run.
 require('./lib/fwknop').start();
+
+// Android overwrites host kernel settings (/proc/sys) when a privileged instance boots: put the
+// host's own values back every minute (lib/hostSysctl.js; REDROID_FORGE_HOST_SYSCTL_GUARD=0 = off).
+require('./lib/hostSysctl').start();
 // A firewall rule for the "Test local scrcpy" port left behind by a process that died mid-test.
 require('./lib/scrcpyLauncherTest').getShared().removeLeftoverRule().catch(() => {});
 // Instances that kept running across this app's restart get their VA-API daemon and watchdogs

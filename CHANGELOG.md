@@ -76,6 +76,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   `POST /api/auth/identities/orphans/forget`.
 
 ### Security
+- Android no longer leaves the host's kernel settings changed. When an instance boots, Android's init
+  writes `/proc/sys`. In a privileged container those settings belong to the whole host: starting an
+  instance emptied `kernel.modprobe` (the host stopped loading modules on demand), turned unprivileged
+  eBPF back on (`kernel.unprivileged_bpf_disabled` 2 -> 0), let any user profile the kernel
+  (`kernel.perf_event_paranoid` -> -1), made any kernel oops panic the host (`kernel.panic_on_oops`),
+  and changed `vm.overcommit_memory`, `vm.mmap_min_addr`, `kernel.pid_max`, `kernel.sysrq` and others.
+  redroid-forge now puts the host's own values back every minute, for every key the official images
+  write. The host's own values come from its sysctl configuration (`/etc/sysctl.d`, `/usr/lib/sysctl.d`
+  and so on), or else the kernel or distribution default; keys with neither are left alone. Doctor
+  shows what it put back ("Host kernel settings that Android overwrites").
+  `REDROID_FORGE_HOST_SYSCTL_GUARD=0` turns this off. This is a mitigation: instances that do not
+  need to be privileged, which removes the cause, are planned for 1.3.0.
 - The gapps and aurora-store modules no longer write a WebView command line (`--no-sandbox
   --single-process`) on every start (#65). It was added in October 2026 for a sign-in screen whose
   sandboxed renderer crashed inside the container. With the official Android 15 image and its

@@ -1065,6 +1065,7 @@ async function runAll() {
     { id: 'active-video-sessions', label: 'Active video sessions (scrcpy)', ...activeAdb },
     { id: 'adb-port-range', label: 'ADB port range availability', ...adbPortRange },
     { id: 'locked-instances', label: 'Locked instances', ...checkLockedInstances() },
+    { id: 'host-sysctl', label: 'Host kernel settings that Android overwrites', ...require('./hostSysctl').check() },
     { id: 'instance-owners', label: 'Instance owners that no longer exist', ...checkInstanceOwners() },
     { id: 'loopback-trust', label: 'Local requests without login (legacy)', ...checkLoopbackTrust() },
     { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },
