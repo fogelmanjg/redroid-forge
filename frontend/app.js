@@ -487,6 +487,18 @@ function buildAndroidRestartedChip(inst) {
   return chip;
 }
 
+// #70 cartel: the root-equivalent warning. The backend only sends inst.securityNotice to an admin
+// (privilegedNoticeFor in routes/instances.js), so operator/viewer never get this chip -- the
+// "oscuridad" the policy asks for. Rendered straight from the notice, no role check needed here.
+function buildPrivilegedChip(inst) {
+  if (!inst.securityNotice || inst.securityNotice.code !== 'privileged-root-equivalent') return null;
+  const chip = document.createElement('span');
+  chip.className = 'resource-chip resource-chip-danger';
+  chip.textContent = t('instances.privileged.chip');
+  chip.title = inst.securityNotice.message || t('instances.privileged.hint');
+  return chip;
+}
+
 function buildResourcesChips(inst) {
   const frag = document.createDocumentFragment();
   const mk = (text) => {
@@ -2495,7 +2507,7 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
       const info = document.createElement('div');
       info.className = 'instance-info';
       info.append(
-        infoLine('instances.info.system', imageChip, buildDeviceProfileChip(inst), buildSupportCell(inst), inst.hasGapps ? androidIdSpan : null),
+        infoLine('instances.info.system', imageChip, buildDeviceProfileChip(inst), buildPrivilegedChip(inst), buildSupportCell(inst), inst.hasGapps ? androidIdSpan : null),
         infoLine('instances.info.display', buildDisplayChip(inst), buildCodecChips(inst)),
         infoLine('instances.info.resources', buildResourcesChips(inst), buildRestartSuggestedChip(inst), buildAndroidRestartedChip(inst)),
         infoLine('instances.info.network', buildNetworkChip(inst), buildWifiInternoChip(inst)),
@@ -4674,6 +4686,10 @@ $('#image-select').addEventListener('change', refreshHwencOption);
 $('#new-instance-form').gpuMode.addEventListener('change', refreshHwencOption);
 $('#chk-venus3d').addEventListener('change', () => { updateVenus3dStatus(); refreshNvencVenus3dWarn(); });
 $('#select-encode').addEventListener('change', refreshNvencVenus3dWarn);
+// #70: warn (to the admin picking it) when the choice is the root-equivalent path.
+$('#new-instance-form').unprivileged.addEventListener('change', (e) => {
+  $('#new-instance-sandbox-warn').hidden = e.target.value !== 'privileged';
+});
 
 // Checked ids survive a re-render of #user-modules-list (see loadUserModules below) -- cleared
 // only when a creation actually succeeds (createInstance's success path), not on every dialog
@@ -4751,6 +4767,15 @@ $('#btn-new-instance').addEventListener('click', async () => {
   $('#chk-venus3d').checked = false;
   venus3dNudged = false;
   $('#chk-wifi-interno').checked = false;
+  // #70 sandbox field: admin-only (oscuridad for operator/viewer -- they never see the privileged
+  // concept). Reset to the no-op 'default' and hide its warning each open.
+  const sandboxFs = $('#new-instance-sandbox');
+  const sandboxSel = $('#new-instance-form').unprivileged;
+  if (sandboxFs && sandboxSel) {
+    sandboxFs.hidden = !AuthUi.isAdmin();
+    sandboxSel.value = 'default';
+    $('#new-instance-sandbox-warn').hidden = true;
+  }
   resetGappsStatus();
   dialog.showModal();
   refreshHwencOption();
@@ -4814,6 +4839,10 @@ $('#new-instance-form').addEventListener('submit', async (e) => {
   if (form.cpusetCpus.value) display.cpusetCpus = form.cpusetCpus.value;
   // Empty option = the image's own default, same as never sending it (see instanceParams.parseGpuMode).
   if (form.gpuMode.value) display.gpuMode = form.gpuMode.value;
+  // #70 sandbox mode (admin-only field). The three literal words map 1:1 to the backend tri-state;
+  // 'default' means "defer to the forge-wide setting" and is the no-op the field defaults to, so a
+  // non-admin (whose fieldset is hidden) always sends 'default'. parseMode rejects anything else.
+  if (form.unprivileged) display.unprivileged = form.unprivileged.value;
   // Empty = auto-allocated (portAllocator.nextPort()), same as never sending it.
   if (form.adbPort.value) display.adbPort = Number(form.adbPort.value);
   await createInstance(name, imageId, form, modules, display);

@@ -256,6 +256,9 @@ header nav { flex: 1; }
 }
 .resource-chip:hover { border-color: var(--accent); }
 .resource-chip-warn { border-color: var(--warn); color: var(--warn); }
+/* #70 privileged (root-equivalent) cartel -- admin-only, stronger than a warn chip. */
+.resource-chip-danger { border-color: var(--fail); color: var(--fail); font-weight: 700; }
+.resource-chip-danger::before { content: "\26A0\FE0F"; margin-right: 0.25rem; }
 .modules-cell-chips { display: flex; flex-wrap: wrap; gap: 0.2rem; max-width: 16rem; }
 /* Watchdog modules' on/off chip + its panel (1.0.0-beta.3). */
 .watchdog-chip { cursor: pointer; }
