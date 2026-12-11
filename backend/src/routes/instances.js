@@ -1333,6 +1333,33 @@ router.post('/:id/display', async (req, res) => {
     const info = instance.containerId ? await runtime.inspect(instance.containerId).catch(() => null) : null;
     const wasRunning = info?.State?.Status === 'running';
 
+    // #70: an unprivileged instance must NOT be rebuilt by the plain privileged recreate below --
+    // that would silently drop its sandbox (Privileged container, no CapDrop). Persist the new
+    // config and hand off: if it was running, recreateUnprivilegedRuntime tears the old sandbox
+    // down and builds a fresh one (loops + slice limits) from these values; if it was stopped, the
+    // container is NOT touched at all -- every unprivileged (re)start recreates from scratch anyway
+    // (fresh loop reservation), so the next /start will build the sandbox with exactly these values.
+    if (unprivilegedLifecycle.isUnprivileged(instance)) {
+      const staged = store.upsert({
+        ...instance,
+        display,
+        adbPort,
+        bindHosts,
+        gpuMode: img.gpuMode,
+        requiredModuleIds,
+        needsHwsimWifi: !!img.needsHwsimWifi || requiredModuleIds.includes('wifi-interno'),
+        hasGapps: !!img.hasGapps || requiredModuleIds.includes('gapps'),
+        hwencAndroid: hwencAndroidRecord(requiredModuleIds, img.androidVersion),
+        deviceProfileApplied: null,
+        watchdogPaused: moduleScheduler.defaultPauseForNewModules(instance.watchdogPaused, requiredModuleIds),
+      });
+      const result = (wasRunning && !staged.locked)
+        ? await recreateUnprivilegedRuntime(staged)
+        : staged;
+      res.json(await withRuntimeStatus(result, req.user));
+      return;
+    }
+
     // `containerId` can already be null here -- a PREVIOUS call to this route may have
     // removed the old container and then failed before create() finished (found for real:
     // two modules sharing the same bind, see moduleRunner.prepareCreate's dedup). Nothing to
