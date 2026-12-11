@@ -11,6 +11,7 @@ const nvencAccel = require('./nvencAccel');
 const venus3dAccel = require('./venus3dAccel');
 const fwknop = require('./fwknop');
 const forgeHelper = require('./forgeHelper');
+const unprivilegedLifecycle = require('./unprivilegedLifecycle');
 const portAllocator = require('./portAllocator');
 const images = require('../../images.json');
 
@@ -482,7 +483,10 @@ async function checkFwknop() {
 // forgeHelper.js). fail only if an unprivileged instance actually exists, warn otherwise (an
 // all-privileged install does not use it yet).
 async function checkForgeHelper({ ping = forgeHelper.ping, list = () => store.readAll() } = {}) {
-  const anyUnprivileged = list().some((i) => i.unprivileged);
+  // Needed if any instance runs as a sandbox NOW, or will resolve to one on its next boot (a
+  // 'default' instance under a global that is set to unprivileged) -- either way the helper is what
+  // applies its slice ceiling and loads its AppArmor profiles.
+  const anyUnprivileged = list().some((i) => unprivilegedLifecycle.isActiveUnprivileged(i) || unprivilegedLifecycle.isUnprivileged(i));
   let version;
   try { ({ version } = await ping()); } catch {
     return {

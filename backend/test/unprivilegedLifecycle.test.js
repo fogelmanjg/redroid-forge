@@ -21,11 +21,55 @@ test('cleanupPayload removes the instance payload dir and is a no-op when absent
   assert.doesNotThrow(() => ul.cleanupPayload(null)); // no id
 });
 
-test('isUnprivileged reflects the instance flag', () => {
-  assert.equal(ul.isUnprivileged({ unprivileged: true }), true);
-  assert.equal(ul.isUnprivileged({ unprivileged: false }), false);
-  assert.equal(ul.isUnprivileged({}), false);
-  assert.equal(ul.isUnprivileged(null), false);
+test('isUnprivileged: pinned modes answer themselves, ignoring the global', () => {
+  const prev = process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED;
+  try {
+    process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = 'true'; // global = unprivileged
+    assert.equal(ul.isUnprivileged({ unprivilegedMode: 'privileged' }), false); // pin wins
+    process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = 'false'; // global = privileged
+    assert.equal(ul.isUnprivileged({ unprivilegedMode: 'unprivileged' }), true); // pin wins
+  } finally { process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = prev; }
+});
+
+test("isUnprivileged: 'default' (and legacy/empty) defers to the global, read fresh each call", () => {
+  const prev = process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED;
+  try {
+    process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = 'false';
+    assert.equal(ul.isUnprivileged({ unprivilegedMode: 'default' }), false);
+    assert.equal(ul.isUnprivileged({}), false);
+    assert.equal(ul.isUnprivileged(null), false);
+    process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = 'true';
+    assert.equal(ul.isUnprivileged({ unprivilegedMode: 'default' }), true); // same instance, global flipped
+    assert.equal(ul.isUnprivileged({}), true);
+  } finally { process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = prev; }
+});
+
+test('isUnprivileged: a legacy record (bare unprivileged:true) is honoured as a pin', () => {
+  const prev = process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED;
+  try {
+    process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = 'false'; // global = privileged
+    assert.equal(ul.isUnprivileged({ unprivileged: true }), true); // still unprivileged
+    assert.equal(ul.modeOf({ unprivileged: true }), 'unprivileged');
+  } finally { process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = prev; }
+});
+
+test('parseMode: the three words pass, undefined/null -> default, everything else throws 400', () => {
+  assert.equal(ul.parseMode('privileged'), 'privileged');
+  assert.equal(ul.parseMode('unprivileged'), 'unprivileged');
+  assert.equal(ul.parseMode('default'), 'default');
+  assert.equal(ul.parseMode(undefined), 'default');
+  assert.equal(ul.parseMode(null), 'default');
+  for (const bad of [true, false, 'on', 'off', 'yes', 1, 'Privileged', '']) {
+    assert.throws(() => ul.parseMode(bad), (e) => e.httpStatus === 400, `should reject ${JSON.stringify(bad)}`);
+  }
+});
+
+test('isActiveUnprivileged: reads the cached container flag, legacy falls back to the bare boolean', () => {
+  assert.equal(ul.isActiveUnprivileged({ unprivilegedActive: true }), true);
+  assert.equal(ul.isActiveUnprivileged({ unprivilegedActive: false }), false);
+  assert.equal(ul.isActiveUnprivileged({ unprivileged: true }), true); // legacy record, no cached flag
+  assert.equal(ul.isActiveUnprivileged({}), false);
+  assert.equal(ul.isActiveUnprivileged(null), false);
 });
 
 test('newSandboxId is hex with no dashes (so the slice path stays one clean level)', () => {

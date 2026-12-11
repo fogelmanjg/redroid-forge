@@ -30,7 +30,62 @@ const payloadAssembly = require('./payloadAssembly');
 const PAYLOAD_ROOT = process.env.REDROID_FORGE_PAYLOAD_ROOT
   || path.join(__dirname, '..', '..', 'data', 'payloads');
 
-function isUnprivileged(instance) { return !!(instance && instance.unprivileged); }
+// #70 rollout -- an instance's sandbox choice is a THREE-value, self-documenting string, never a
+// bare boolean: 'privileged' and 'unprivileged' PIN the instance (immune to the global moving),
+// 'default' DEFERS to the forge-wide default resolved fresh at each (re)start. The three literal
+// words (not on/off/true/false) are deliberate: a typo or a stray boolean does not silently resolve
+// to "privileged" -- parseMode below rejects it loudly. See docs/design/70-unprivileged-instances.md.
+const UNPRIVILEGED_MODES = ['privileged', 'unprivileged', 'default'];
+const DEFAULT_MODE = 'default';
+
+// The forge-wide default, applied to every 'default' instance. Off (privileged) unless the env says
+// otherwise, so a host that never sets it keeps today's behaviour exactly. dev and prod set it
+// independently (docker-compose.override.yml vs docker-compose.yml). Read fresh on every call so a
+// 'default' instance follows the current value on its next boot, never a value frozen at create.
+function globalDefaultUnprivileged() {
+  return /^(1|true|yes|on)$/i.test(String(process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED || ''));
+}
+
+// Validate and normalize the tri-state coming from the API. undefined/null -> 'default' (the caller
+// said nothing). A bare boolean or any other value throws: the whole point of the three words is
+// that a mistake surfaces instead of defaulting to the less-isolated path. Returns the mode string.
+function parseMode(raw) {
+  if (raw === undefined || raw === null) return DEFAULT_MODE;
+  if (!UNPRIVILEGED_MODES.includes(raw)) {
+    const e = new Error(`"unprivileged" must be one of ${UNPRIVILEGED_MODES.map((m) => `"${m}"`).join(', ')} (got ${JSON.stringify(raw)}) -- a bare true/false is rejected on purpose, say which mode you mean`);
+    e.httpStatus = 400; // routes/instances.js sendError reads this
+    throw e;
+  }
+  return raw;
+}
+
+// The stored mode of an instance. Legacy records (created before this field existed) carried a bare
+// `unprivileged: true`; honour it as a pinned 'unprivileged' so nothing created earlier changes
+// meaning. Everything else with no mode is 'default'.
+function modeOf(instance) {
+  if (instance && UNPRIVILEGED_MODES.includes(instance.unprivilegedMode)) return instance.unprivilegedMode;
+  if (instance && instance.unprivileged === true) return 'unprivileged';
+  return DEFAULT_MODE;
+}
+
+// The RESOLVED target: should this instance be unprivileged right now? Pinned modes answer
+// themselves; 'default' defers to the global. This is what the (re)start path branches on, so a
+// 'default' instance migrates the day the global flips, on its next boot.
+function isUnprivileged(instance) {
+  const mode = modeOf(instance);
+  if (mode === 'unprivileged') return true;
+  if (mode === 'privileged') return false;
+  return globalDefaultUnprivileged();
+}
+
+// What the instance's CURRENT container actually IS (baked at create), vs. what it should be
+// (isUnprivileged). They differ exactly when a mode/global change has not been applied yet -- the
+// (re)start path uses the gap to decide whether a cross-over re-create is needed. Legacy records
+// with `unprivileged:true` and no cached flag are treated as an unprivileged container.
+function isActiveUnprivileged(instance) {
+  if (instance && typeof instance.unprivilegedActive === 'boolean') return instance.unprivilegedActive;
+  return !!(instance && instance.unprivileged === true);
+}
 
 // Hex, no dashes: instanceCgroup.slicePath nests the systemd slice on every '-', so a dashless id
 // keeps the slice path a single clean level (redroid-forge-<id>.slice).
@@ -102,7 +157,13 @@ async function withBootWindow({ sandboxId, label, limits }, fn, deps = {}) {
 
 module.exports = {
   PAYLOAD_ROOT,
+  UNPRIVILEGED_MODES,
+  DEFAULT_MODE,
+  globalDefaultUnprivileged,
+  parseMode,
+  modeOf,
   isUnprivileged,
+  isActiveUnprivileged,
   newSandboxId,
   payloadDirFor,
   cleanupPayload,

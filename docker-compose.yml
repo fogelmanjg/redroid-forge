@@ -90,6 +90,12 @@ services:
       # requirement as meminfo above -- the forge assembles here AND Docker binds it as the overlay
       # source, which it resolves on the HOST. Bound at the same path on both sides below.
       - REDROID_FORGE_PAYLOAD_ROOT=${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}
+      # #70 rollout: the forge-wide default sandbox for instances left at mode 'default'. Off
+      # (privileged) here so prod keeps today's behavior exactly until the whole fleet is validated;
+      # flip it to true to migrate every 'default' instance into the unprivileged sandbox on its
+      # next boot. Instances pinned 'privileged'/'unprivileged' ignore this. dev sets it on its own
+      # in docker-compose.override.yml (dev != prod).
+      - REDROID_FORGE_DEFAULT_UNPRIVILEGED=${REDROID_FORGE_DEFAULT_UNPRIVILEGED:-false}
       # Access control (docs/ROADMAP.md Phase 7) -- "none" (default) is today's behavior
       # unchanged, no login, everyone sees/does everything. "local" turns on the built-in
       # account store (backend/src/lib/userStore.js, data persisted under

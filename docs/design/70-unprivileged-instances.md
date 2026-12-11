@@ -242,13 +242,49 @@ but the design target is the helper.
 - free host loop count is not dangerously low (ties into §Loops L1);
 - (informational) which instances are unprivileged vs still privileged during rollout.
 
-## Rollout
+## Rollout **[DECIDED 2026-12-11]**
 
-A per-instance flag (`instance.unprivileged`, default off at first) so instances migrate one at a
-time and we can compare. Creating/recreating an instance with the flag on uses the new path;
-without it, the current privileged path is unchanged. Once proven across the fleet (AMD + Intel,
-all modules), flip the default. NVIDIA (venus3d/nvenc) stays privileged-only for now
+Two layers, one deferring to the other.
+
+**Layer 1 — what sandbox an instance runs (a property of the instance).** A per-instance
+**tri-state string**, `instance.unprivilegedMode`, deliberately not a boolean:
+
+- `'privileged'` / `'unprivileged'` — **pin** the instance; immune to the global moving.
+- `'default'` — **defer** to the forge-wide default, resolved *fresh on every (re)start* (never a
+  value frozen at create).
+
+The three literal words (not `on`/`off`/`true`/`false`) are a safety choice: `parseMode()` rejects a
+bare boolean or any other value with a 400, so a typo or a stray boolean never silently resolves to
+the less-isolated path. The forge-wide default is the env `REDROID_FORGE_DEFAULT_UNPRIVILEGED`
+(off = privileged unless set), read fresh each call and set **independently in dev and prod**
+(`docker-compose.override.yml` vs `docker-compose.yml`). It starts **off** so prod is byte-for-byte
+unchanged; validate instance-by-instance with `unprivilegedMode: 'unprivileged'`, then flip the
+global once (AMD + Intel + all modules) and every `'default'` instance migrates on its next boot.
+Rollback is symmetric: drop the global and they retreat.
+
+Because an instance's privileged-ness is baked into its container at create, a resolved-target
+change must be applied by a **re-create**, in both directions, on the next (re)start:
+
+- target `unprivileged` → `recreateUnprivilegedRuntime` (already re-creates every start; mints a
+  `sandboxId` first if the instance never had one).
+- target `privileged` while the live container is a sandbox → `recreatePrivilegedRuntime` (tears the
+  sandbox down, builds a plain privileged container; `/data` untouched, the old slice goes unused).
+
+`instance.unprivilegedActive` caches *what the live container actually is*, so the (re)start path
+can tell a pending cross-over from a steady state. Legacy records (bare `unprivileged: true`) are
+honoured as a pinned `'unprivileged'`. Every instance — privileged ones included — gets a stable
+`sandboxId` at birth, so a `'default'` instance can cross into the sandbox later with no first-boot
+special case. NVIDIA (venus3d/nvenc) stays privileged-only for now
 **[DECISION — open question already flagged to the user]**.
+
+**Layer 2 — who is warned (a property of the viewer's role).** The policy is a **soft** one: the
+sandbox decision is role-agnostic (anyone who can create/start runs what the instance resolves to;
+no hard gate, no 403). The only role-dependent behaviour is the **cartel**: an instance that is not
+fully in the sandbox carries an admin-only `securityNotice` (`privilegedNoticeFor()` in the instance
+serializer) saying it runs root-equivalent. Operator and viewer get **no** such signal — the soft
+policy the user chose is that a non-admin handed a privileged instance can run it but is never
+*alarmed* that it is privileged (no hint that they stand on the powerful path); only the admin, who
+sees the whole picture, is warned, so even the admin does not spin one up casually.
 
 SECURITY-MODEL.md (+ .es.md) gets a section describing the unprivileged model; the 1.2.0 host
 sysctl guard becomes unnecessary for isolated instances and is noted as such.
@@ -260,8 +296,10 @@ sysctl guard becomes unnecessary for isolated instances and is noted as such.
 2. **Slice limits:** set post-start inside the boot queue (simpler, verified) vs pre-create a
    transient slice. *Default: post-start unless you prefer otherwise.*
 3. **NVIDIA:** privileged-only for now? *(open question already flagged.)*
-4. **Rollout flag** name/default and whether 1.3.0 ships with the default still off. *Default:
-   `instance.unprivileged`, off, flipped once proven on AMD + Intel + all modules.*
+4. ~~**Rollout flag** name/default~~ → **DECIDED 2026-12-11** (see Rollout): tri-state
+   `instance.unprivilegedMode` (`privileged`/`unprivileged`/`default`) + env
+   `REDROID_FORGE_DEFAULT_UNPRIVILEGED` (ships **off**, dev != prod), re-resolved each (re)start with
+   a cross-over re-create both ways; soft role policy with an admin-only privileged cartel.
 
 ## Validation still owed (through the forge, not by hand)
 
