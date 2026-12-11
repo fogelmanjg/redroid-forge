@@ -1034,6 +1034,66 @@ function buildRestartEditRow(inst) {
   gpuModeNote.textContent = t('new.gpuModeNote');
   panel.appendChild(gpuModeNote);
 
+  // #70 sandbox mode -- admin-only, and applied through its OWN button (PUT /:id/sandbox-mode),
+  // NOT the panel's main Apply: that Apply recreates via POST /:id/display, which is not yet
+  // sandbox-aware, so the mode change rides the cross-over-capable /restart instead. Persisting the
+  // mode takes effect on the next (re)start; if the live container already differs, offer to restart
+  // now (that restart goes through restartInstanceRuntime, which does the right recreate).
+  if (AuthUi.isAdmin()) {
+    const sbxWrap = document.createElement('label');
+    sbxWrap.className = 'display-edit-field';
+    const sbxSpan = document.createElement('span');
+    sbxSpan.textContent = t('new.sandboxMode');
+    const sbxSelect = document.createElement('select');
+    const currentMode = inst.unprivilegedMode || 'default';
+    for (const [v, k] of [['default', 'new.sandboxDefault'], ['unprivileged', 'new.sandboxUnprivileged'], ['privileged', 'new.sandboxPrivileged']]) {
+      const opt = document.createElement('option');
+      opt.value = v; opt.textContent = t(k);
+      if (v === currentMode) opt.selected = true;
+      sbxSelect.appendChild(opt);
+    }
+    sbxWrap.append(sbxSpan, sbxSelect);
+    panel.appendChild(sbxWrap);
+    const sbxNote = document.createElement('p');
+    sbxNote.className = 'muted';
+    sbxNote.textContent = t('new.sandboxNote');
+    panel.appendChild(sbxNote);
+    const sbxStatus = document.createElement('p');
+    sbxStatus.className = 'muted';
+    sbxStatus.hidden = true;
+    const sbxBtn = document.createElement('button');
+    sbxBtn.type = 'button';
+    sbxBtn.textContent = t('config.sandbox.apply');
+    sbxBtn.disabled = true;
+    sbxSelect.addEventListener('change', () => {
+      sbxBtn.disabled = sbxSelect.value === currentMode;
+      sbxStatus.hidden = true;
+    });
+    sbxBtn.addEventListener('click', async () => {
+      sbxBtn.disabled = true;
+      try {
+        const r = await api(`/instances/${inst.id}/sandbox-mode`, { method: 'PUT', body: JSON.stringify({ unprivileged: sbxSelect.value }) });
+        if (r.restartNeededToApply) {
+          if (confirm(t('config.sandbox.restartConfirm'))) {
+            await api(`/instances/${inst.id}/restart`, { method: 'POST' });
+            openRestartId = null;
+            await loadInstances({ silent: true });
+            return;
+          }
+          sbxStatus.hidden = false;
+          sbxStatus.textContent = t('config.sandbox.appliesNextStart');
+        } else {
+          await loadInstances({ silent: true });
+          return;
+        }
+      } catch (e) {
+        alert(e.message);
+        sbxBtn.disabled = false;
+      }
+    });
+    panel.append(sbxBtn, sbxStatus);
+  }
+
   const ids = inst.requiredModuleIds || [];
   const checks = {};
 

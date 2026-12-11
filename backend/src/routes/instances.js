@@ -1092,6 +1092,32 @@ router.put('/:id/name', async (req, res) => {
   }
 });
 
+// #70: change an instance's sandbox mode after creation. ADMIN-ONLY on purpose -- the soft policy
+// is that a non-admin may RUN a privileged instance handed to them, but only an admin decides the
+// privileged-ness; letting an operator re-pin their own instance to 'privileged' would be exactly
+// the self-escalation the model avoids. The change only persists the tri-state; the actual
+// container flip happens on the next (re)start through the cross-over (recreate{Un,}privileged
+// Runtime), so a running instance whose resolved target now differs from its live container is
+// reported with restartNeededToApply.
+router.put('/:id/sandbox-mode', async (req, res) => {
+  const instance = store.get(req.params.id);
+  if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
+  try {
+    permissions.assertCan(req.user, 'configure', instance);
+    if (!req.user || req.user.role !== 'admin') {
+      throw httpError("Only an admin can change an instance's sandbox mode.", 403);
+    }
+    if (req.body.unprivileged === undefined) throw httpError('"unprivileged" (the sandbox mode) is required.', 400);
+    const unprivilegedMode = unprivilegedLifecycle.parseMode(req.body.unprivileged); // throws 400 on a bad value
+    const updated = store.upsert({ ...instance, unprivilegedMode });
+    const restartNeededToApply = unprivilegedLifecycle.isUnprivileged(updated) !== unprivilegedLifecycle.isActiveUnprivileged(updated);
+    const payload = await withRuntimeStatus(updated, req.user);
+    res.json({ ...payload, restartNeededToApply });
+  } catch (e) {
+    sendError(res, e);
+  }
+});
+
 router.get('/:id/android-id', async (req, res) => {
   const instance = store.get(req.params.id);
   if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
