@@ -14,16 +14,21 @@
 
 const crypto = require('crypto');
 const path = require('path');
-const os = require('os');
+const fs = require('fs');
 const bootQueue = require('./bootQueue');
 const loopReservation = require('./loopReservation');
 const forgeHelper = require('./forgeHelper');
 const payloadAssembly = require('./payloadAssembly');
 
-// Where per-instance /system payloads are assembled. Must be durable (re-read on every recreate)
-// and writable by the forge user -- overridable so the live host can point it at a roomy path.
+// Where per-instance /system payloads are assembled. This path is used BOTH as an fs write target
+// (the forge assembles here) AND, via instanceSandbox.assetBinds, as a Docker bind SOURCE for the
+// overlay -- and Docker resolves bind sources on the HOST, not in the forge's own container. So it
+// must be a host==container path (the same trick meminfoFix.js relies on): docker-compose.yml sets
+// REDROID_FORGE_PAYLOAD_ROOT to a host absolute path and bind-mounts it at that identical path.
+// The fallback (forge run directly on the host, where the two coincide) is under backend/data,
+// beside meminfo-fix/backups, not the home dir.
 const PAYLOAD_ROOT = process.env.REDROID_FORGE_PAYLOAD_ROOT
-  || path.join(os.homedir(), '.redroid-forge', 'payloads');
+  || path.join(__dirname, '..', '..', 'data', 'payloads');
 
 function isUnprivileged(instance) { return !!(instance && instance.unprivileged); }
 
@@ -32,6 +37,14 @@ function isUnprivileged(instance) { return !!(instance && instance.unprivileged)
 function newSandboxId() { return crypto.randomBytes(6).toString('hex'); }
 
 function payloadDirFor(sandboxId) { return path.join(PAYLOAD_ROOT, sandboxId); }
+
+// Remove an instance's assembled /system payload (hundreds of MB for gapps) when it is deleted.
+// Best-effort: a leftover dir only wastes disk, never breaks anything. No-op for an instance with
+// no payload (the dir never existed).
+function cleanupPayload(sandboxId) {
+  if (!sandboxId) return;
+  try { fs.rmSync(payloadDirFor(sandboxId), { recursive: true, force: true }); } catch { /* best effort */ }
+}
 
 // The host render node the sandbox exposes as an explicit device (an unprivileged container gets
 // no blanket /dev/dri). Single-GPU host for now; a node-aware choice (Intel n02) is a later step.
@@ -92,6 +105,7 @@ module.exports = {
   isUnprivileged,
   newSandboxId,
   payloadDirFor,
+  cleanupPayload,
   renderNodeFor,
   splitModules,
   ensurePayload,

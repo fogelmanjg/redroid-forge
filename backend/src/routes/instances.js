@@ -1674,6 +1674,9 @@ router.delete('/:id', async (req, res) => {
     await runtime.remove(instance.containerId, { force: true });
     if (instance.volumeName) await runtime.removeVolume(instance.volumeName);
     meminfoFix.cleanup(instance.volumeName);
+    // #70: drop the instance's assembled /system overlay payload (arm-translation/gapps, hundreds
+    // of MB). No-op for a privileged or payload-less instance.
+    if (instance.sandboxId) unprivilegedLifecycle.cleanupPayload(instance.sandboxId);
     crashLogs.cleanup(instance.id);
     require('../lib/appEvents').cleanup(instance.id);
     videoSessions.cleanup(instance.id);

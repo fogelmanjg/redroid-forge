@@ -1,7 +1,25 @@
 // #70 unprivilegedLifecycle: identity, module split, payload assembly and the boot window.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+// PAYLOAD_ROOT is read at module load; point it at a writable temp dir before requiring, so the
+// cleanupPayload test does not need (root-owned) backend/data/payloads.
+process.env.REDROID_FORGE_PAYLOAD_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-payload-test-'));
 const ul = require('../src/lib/unprivilegedLifecycle');
+
+test('cleanupPayload removes the instance payload dir and is a no-op when absent', () => {
+  const id = `test-cleanup-${process.pid}`;
+  const dir = ul.payloadDirFor(id);
+  fs.mkdirSync(path.join(dir, 'system', 'lib64'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'system', 'lib64', 'x.so'), 'x');
+  assert.equal(fs.existsSync(dir), true);
+  ul.cleanupPayload(id);
+  assert.equal(fs.existsSync(dir), false);
+  assert.doesNotThrow(() => ul.cleanupPayload(id)); // already gone
+  assert.doesNotThrow(() => ul.cleanupPayload(null)); // no id
+});
 
 test('isUnprivileged reflects the instance flag', () => {
   assert.equal(ul.isUnprivileged({ unprivileged: true }), true);

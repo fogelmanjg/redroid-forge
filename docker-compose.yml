@@ -86,6 +86,10 @@ services:
       # the Docker socket, so this also has to be a real HOST path, bound at the SAME path on
       # both sides, not a container-internal one.
       - REDROID_FORGE_MEMINFO_FIX_DIR=${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}
+      # #70: per-instance /system overlay payloads (arm-translation, gapps). Same host==container
+      # requirement as meminfo above -- the forge assembles here AND Docker binds it as the overlay
+      # source, which it resolves on the HOST. Bound at the same path on both sides below.
+      - REDROID_FORGE_PAYLOAD_ROOT=${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}
       # Access control (docs/ROADMAP.md Phase 7) -- "none" (default) is today's behavior
       # unchanged, no login, everyone sees/does everything. "local" turns on the built-in
       # account store (backend/src/lib/userStore.js, data persisted under
@@ -182,6 +186,8 @@ services:
       - ${REDROID_FORGE_VIRTWIFI_KO_PATH:-/dev/null}:${REDROID_FORGE_VIRTWIFI_KO_PATH:-/dev/null}:ro
       - ${REDROID_FORGE_BACKUPS_DIR:-${PWD}/backend/data/backups}:${REDROID_FORGE_BACKUPS_DIR:-${PWD}/backend/data/backups}
       - ${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}:${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}
+      # #70 payload overlays -- same host==container bind as meminfo right above.
+      - ${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}:${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}
     restart: unless-stopped
     # 1.0.0-beta.8: Docker's own log of this container is capped (it had no limit) -- and it is
     # deleted on every update anyway, when the container is recreated. The history that survives
