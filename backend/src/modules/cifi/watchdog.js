@@ -52,6 +52,28 @@ async function isRunning(containerId, exec) {
   return activities.includes(`ActivityRecord{`) && activities.includes(`${PKG}/${ACTIVITY}`);
 }
 
+// A package update looks EXACTLY like a crash to isRunning(): to swap the APK, PackageManager
+// kills the app's process and tears down its activity, so pidof misses and the activity is gone.
+// Reacting to that with am start + blind taps races the install mid-flight and can wedge the app
+// and the whole instance (prod incident 2026-12-10, instance "cifi": a Play update of the game
+// hung the instance; its twin "cifi-nuevo", updated out of band, was fine). While an install is
+// staging, PackageManager holds the new APK in a temp dir `/data/app/vmdl<session>.tmp` (Android
+// 15; confirmed on the live instance -- a settled install leaves only `~~<base64>==` final dirs,
+// no vmdl/.tmp). If one is present, an update is in flight: this is NOT a crash, so skip the tick
+// and let the next one pick up once the install has finished and the app is back on its own.
+async function isUpdating(containerId, exec) {
+  let listing;
+  try {
+    listing = await exec(containerId, ['ls', '/data/app']);
+  } catch {
+    return false; // can't read /data/app -> don't let a read error block legitimate recovery
+  }
+  return listing.split('\n').some((line) => {
+    const name = line.trim();
+    return name.includes('vmdl') && name.endsWith('.tmp');
+  });
+}
+
 async function screenSize(containerId, exec) {
   const out = await exec(containerId, ['wm', 'size']);
   const m = out.match(/(\d+)x(\d+)/);
@@ -76,10 +98,16 @@ async function tap(containerId, { width, height }, { px, py }, exec) {
 async function runTickWith(instanceId, containerId, { exec, sleep }) {
   if (await isRunning(containerId, exec)) return; // the common case: nothing to do
 
+  // Not running can mean "crashed" OR "mid package update" (see isUpdating). Never relaunch into
+  // an install in flight -- that is the exact race that hung prod on 2026-12-10.
+  if (await isUpdating(containerId, exec)) return;
+
   // Same safety margin as the original: avoid reacting to a process that is
   // mid-restart for some other reason and about to reappear on its own.
   await sleep(15_000);
   if (await isRunning(containerId, exec)) return;
+  // The update may also have STARTED during that 15s margin -- re-check before touching anything.
+  if (await isUpdating(containerId, exec)) return;
 
   const size = await screenSize(containerId, exec);
 

@@ -15,6 +15,9 @@ const noSleep = async () => {}; // collapses every real-world wait to instant
 // process re-forked by Android for a background service after the game itself was killed).
 const STACK_WITH_GAME = '    * Hist  #0: ActivityRecord{146637241 u0 com.OctocubeGamesCompany.CIFI/com.unity3d.player.UnityPlayerActivity t32}\n';
 const STACK_WITHOUT_GAME = '    * Hist  #0: ActivityRecord{c8e6b24 u0 com.android.launcher3/.uioverrides.QuickstepLauncher t31}\n';
+// `ls /data/app` with the app settled (only final dirs) vs with a Play update staging an APK.
+const APP_DIR_SETTLED = '~~9JC4T0krjH10y3B8pwtiBw==\n~~G839EU47EZHbD9h89YJzcw==\n';
+const APP_DIR_UPDATING = `${APP_DIR_SETTLED}vmdl1734901234.tmp\n`;
 
 function fakeExec(behavior) {
   const calls = [];
@@ -44,6 +47,7 @@ test('runTickWith: process alive but the game activity is gone -> treated as clo
   const { exec, calls } = fakeExec((args) => {
     if (args[0] === 'pidof') return '1234\n'; // the re-forked background process, always there
     if (args[0] === 'dumpsys') return started ? STACK_WITH_GAME : STACK_WITHOUT_GAME;
+    if (args[0] === 'ls') return APP_DIR_SETTLED; // no update in flight
     if (args[0] === 'wm') return 'Physical size: 600x1000\n';
     if (args[0] === 'am') { started = true; return ''; }
     if (args[0] === 'input') return '';
@@ -78,6 +82,7 @@ test('runTickWith: not running, recovers on the first am start attempt, taps the
       return pidofCalls <= 2 ? new Error('exit 1') : '1234\n';
     }
     if (args[0] === 'dumpsys') return STACK_WITH_GAME;
+    if (args[0] === 'ls') return APP_DIR_SETTLED; // no update in flight
     if (args[0] === 'wm') return 'Physical size: 600x1000\n';
     if (args[0] === 'am') return '';
     if (args[0] === 'input') return '';
@@ -101,6 +106,7 @@ test('runTickWith: not running, recovers on the first am start attempt, taps the
 test('runTickWith: it retries am start up to 6 times before giving up', async () => {
   const { exec, calls } = fakeExec((args) => {
     if (args[0] === 'pidof') return new Error('exit 1'); // never comes back, no matter what
+    if (args[0] === 'ls') return APP_DIR_SETTLED; // no update in flight
     if (args[0] === 'wm') return 'Physical size: 600x1000\n';
     if (args[0] === 'am') return '';
     throw new Error(`unexpected exec call: ${args.join(' ')}`);
@@ -117,6 +123,7 @@ test('runTickWith: it retries am start up to 6 times before giving up', async ()
 test('runTickWith: a malformed "wm size" output fails loudly instead of tapping blind', async () => {
   const { exec } = fakeExec((args) => {
     if (args[0] === 'pidof') return new Error('exit 1');
+    if (args[0] === 'ls') return APP_DIR_SETTLED; // no update in flight
     if (args[0] === 'wm') return 'garbage, no WxH here\n';
     throw new Error(`unexpected exec call: ${args.join(' ')}`);
   });
@@ -125,4 +132,32 @@ test('runTickWith: a malformed "wm size" output fails loudly instead of tapping 
     () => runTickWith('inst-1', 'container-1', { exec, sleep: noSleep }),
     /could not parse "wm size"/,
   );
+});
+
+test('runTickWith: a package update is staging -> never relaunches into the install (the prod race)', async () => {
+  const { exec, calls } = fakeExec((args) => {
+    if (args[0] === 'pidof') return new Error('exit 1'); // app killed to swap the APK -- looks like a crash
+    if (args[0] === 'ls') return APP_DIR_UPDATING; // but a vmdl*.tmp staging dir is present
+    throw new Error(`unexpected exec call: ${args.join(' ')}`);
+  });
+
+  await runTickWith('inst-1', 'container-1', { exec, sleep: noSleep });
+
+  // The whole recovery sequence is skipped: no am start, no taps, not even a wm size probe.
+  assert.equal(calls.filter((a) => ['am', 'input', 'wm'].includes(a[0])).length, 0);
+  assert.ok(calls.some((a) => a[0] === 'ls'), 'it did check for an in-flight install');
+});
+
+test('runTickWith: update starts DURING the 15s safety margin -> still caught, no relaunch', async () => {
+  let lsCalls = 0;
+  const { exec, calls } = fakeExec((args) => {
+    if (args[0] === 'pidof') return new Error('exit 1');
+    if (args[0] === 'ls') { lsCalls += 1; return lsCalls === 1 ? APP_DIR_SETTLED : APP_DIR_UPDATING; }
+    throw new Error(`unexpected exec call: ${args.join(' ')}`);
+  });
+
+  await runTickWith('inst-1', 'container-1', { exec, sleep: noSleep });
+
+  assert.equal(lsCalls, 2, 'checks for an update both before and after the margin');
+  assert.equal(calls.filter((a) => ['am', 'input', 'wm'].includes(a[0])).length, 0);
 });
