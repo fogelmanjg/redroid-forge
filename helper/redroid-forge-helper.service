@@ -1,0 +1,39 @@
+# redroid-forge privileged helper (#71). Runs on the HOST as root, so the forge's own container can
+# stop being root-equivalent (see SECURITY.md and issue #71). It listens on a unix socket and does
+# only a closed, self-validating set of root operations an unprivileged instance (#70) needs:
+# writing its cgroup slice ceiling and loading its AppArmor profiles.
+#
+# Install (adjust the two paths to where this repo is deployed on the host):
+#   sudo cp helper/redroid-forge-helper.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now redroid-forge-helper
+# The forge container reaches it through a bind of /run/redroid-forge (see docker-compose.yml).
+
+[Unit]
+Description=redroid-forge privileged helper (cgroup slice limits + AppArmor for unprivileged instances)
+Documentation=https://github.com/fogelmanjg/redroid-forge/blob/main/helper/README.md
+After=local-fs.target
+
+[Service]
+Type=simple
+# Adjust these paths to the deployment. REDROID_FORGE_HELPER_APPARMOR_DIR must hold the two instance
+# profiles (shipped at backend/assets/instance-sandbox/); REDROID_FORGE_HELPER_SOCK must match the
+# host side of the bind mount in docker-compose.yml.
+Environment=REDROID_FORGE_HELPER_SOCK=/run/redroid-forge/helper.sock
+Environment=REDROID_FORGE_HELPER_APPARMOR_DIR=/opt/redroid-forge/backend/assets/instance-sandbox
+ExecStart=/usr/bin/node /opt/redroid-forge/helper/redroid-forge-helper.js
+Restart=on-failure
+RestartSec=2
+# It is root (it writes /sys/fs/cgroup and calls apparmor_parser), but needs very little else.
+# apparmor_parser must be on PATH.
+User=root
+RuntimeDirectory=redroid-forge
+RuntimeDirectoryMode=0750
+# Hardening: it never needs the network, new privileges, or to write outside /run and /sys/fs/cgroup.
+NoNewPrivileges=true
+PrivateNetwork=true
+ProtectHome=true
+ProtectControlGroups=false
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

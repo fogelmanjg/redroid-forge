@@ -10,6 +10,7 @@ const hwAccel = require('./hwAccel');
 const nvencAccel = require('./nvencAccel');
 const venus3dAccel = require('./venus3dAccel');
 const fwknop = require('./fwknop');
+const forgeHelper = require('./forgeHelper');
 const portAllocator = require('./portAllocator');
 const images = require('../../images.json');
 
@@ -474,6 +475,25 @@ async function checkFwknop() {
   }
 
   return base;
+}
+
+// #71 privileged helper: the piece that, on the host, applies an unprivileged instance's cgroup
+// slice ceiling and loads its AppArmor profiles (the forge's own container cannot -- see
+// forgeHelper.js). fail only if an unprivileged instance actually exists, warn otherwise (an
+// all-privileged install does not use it yet).
+async function checkForgeHelper({ ping = forgeHelper.ping, list = () => store.readAll() } = {}) {
+  const anyUnprivileged = list().some((i) => i.unprivileged);
+  let version;
+  try { ({ version } = await ping()); } catch {
+    return {
+      status: anyUnprivileged ? 'fail' : 'warn',
+      detail: anyUnprivileged
+        ? 'The redroid-forge privileged helper is not reachable, but at least one unprivileged instance exists -- its cgroup slice ceiling cannot be (re)applied and its AppArmor profiles cannot be (re)loaded, so a (re)start may boot without an enforced memory/CPU cap.'
+        : 'The redroid-forge privileged helper is not reachable. No unprivileged instance exists yet, so nothing is affected; creating one will boot without its enforced slice cap until the helper runs.',
+      fix: 'Install and start the helper on the host (helper/redroid-forge-helper.service -- see helper/README.md) and bind-mount its socket directory (/run/redroid-forge) into the forge container.',
+    };
+  }
+  return { status: 'ok', detail: `Helper reachable (protocol v${version}). Unprivileged instances' slice limits + AppArmor profiles go through it.` };
 }
 
 // Active video sessions (rewritten 21/11/2026, 1.0.0-beta.4). It used to count established TCP
@@ -1033,7 +1053,7 @@ function checkDataVersion({ dv = require('./dataVersion') } = {}) {
 async function runAll() {
   const [
     dockerSocket, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
-    activeAdb, adbPortRange, knownDb,
+    activeAdb, adbPortRange, knownDb, forgeHelperCheck,
   ] = await Promise.all([
     checkDockerSocket(),
     checkHwsim(),
@@ -1046,6 +1066,7 @@ async function runAll() {
     checkActiveVideoSessions(),
     checkAdbPortRange(),
     checkKnownDb(),
+    checkForgeHelper(),
   ]);
 
   const checks = [
@@ -1062,6 +1083,7 @@ async function runAll() {
     { id: 'hw-accel-venus3d', label: 'HW acceleration (venus3d, NVIDIA 3D)', ...venus3dCheck },
     { id: 'known-db', label: 'Known-combinations database', ...knownDb },
     { id: 'fwknop', label: 'Port-knocking (fwknop)', ...fwknopCheck },
+    { id: 'forge-helper', label: 'Privileged helper (unprivileged instances)', ...forgeHelperCheck },
     { id: 'active-video-sessions', label: 'Active video sessions (scrcpy)', ...activeAdb },
     { id: 'adb-port-range', label: 'ADB port range availability', ...adbPortRange },
     { id: 'locked-instances', label: 'Locked instances', ...checkLockedInstances() },

@@ -30,6 +30,7 @@ const settings = require('../lib/settings');
 const permissions = require('../lib/permissions');
 const quotas = require('../lib/quotas');
 const unprivilegedLifecycle = require('../lib/unprivilegedLifecycle');
+const forgeHelper = require('../lib/forgeHelper');
 const catalog = require('../../images.json');
 
 const router = express.Router();
@@ -710,6 +711,15 @@ async function bootUnprivileged({
   const payloadDir = await unprivilegedLifecycle.ensurePayload(sandboxId, requiredModuleIds, payloadCtx);
   const renderNode = unprivilegedLifecycle.renderNodeFor();
   await moduleRunner.ensureHostInfraReady(requiredModuleIds);
+  // The container is created referencing the two instance AppArmor profiles by name, so they must
+  // already be in the host kernel. Loading them is a root operation the forge itself cannot do;
+  // the #71 helper does it (idempotent). Graceful: if the helper is not reachable the profiles may
+  // already be loaded by hand -- warn and go on, the create below fails clearly if they are not.
+  try {
+    await forgeHelper.loadApparmor();
+  } catch (e) {
+    console.warn(`[instances] could not load AppArmor profiles via the #71 helper (${e.code || e.message}) -- assuming they are already loaded`);
+  }
 
   const containerId = await unprivilegedLifecycle.withBootWindow(
     { sandboxId, label: `boot ${name}`, limits: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus } },

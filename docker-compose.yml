@@ -161,6 +161,13 @@ services:
       # this, `cat /proc/self/cgroup` inside here shows "0::/", a private namespace with no
       # sibling containers visible at all, and every refresh tick silently no-ops).
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      # #71 privileged helper's socket dir: the forge reaches it here to apply an unprivileged
+      # instance's (#70) cgroup slice ceiling and load its AppArmor profiles -- the two root
+      # operations the forge's own container cannot do (/sys/fs/cgroup above is read-only). The
+      # helper runs on the host (helper/redroid-forge-helper.service). If it is not installed the
+      # dir is just empty and the forge degrades gracefully (Doctor's "Privileged helper" check
+      # warns); privileged instances are unaffected.
+      - /run/redroid-forge:/run/redroid-forge
       - ./backend/data:/app/backend/data
       # Optional bind (same source and destination path, integrate.js resolves
       # paths relative to REDROID_HWENC_ARTIFACTS_DIR above) -- if the

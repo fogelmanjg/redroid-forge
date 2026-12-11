@@ -8,15 +8,16 @@
 // Docker/systemd at START, so this is called right after runtime.start(), inside the boot-queue
 // window, before Android advances.
 //
-// Writing under /sys/fs/cgroup is a root operation; the default writer uses the project's sudo
-// pattern as a dev stopgap, but the design target is the #71 helper (the forge itself gets no
-// blanket root). The writer is injectable so the path/value logic is unit-tested without root.
+// Writing under /sys/fs/cgroup is a root operation the forge's own (containerized) process cannot
+// do. This module is therefore PURE: `slicePath` and `limitValues` compute the path and the
+// cgroup-v2 values, and `applyLimits` writes them only through an injected writer. The #71 helper
+// (helper/redroid-forge-helper.js), which runs as root on the host, is the one that imports these
+// and writes with a real fs writer; the forge reaches it via lib/forgeHelper.js. Keeping the logic
+// here (not in the helper) means the path and values can never drift between the two sides, and are
+// unit-tested without root.
 
-const { execFile } = require('child_process');
-const { promisify } = require('util');
 const videoMemory = require('./videoMemory');
 
-const execFileAsync = promisify(execFile);
 const CGROUP_ROOT = '/sys/fs/cgroup';
 
 function log(msg) { console.log(`[instanceCgroup] ${msg}`); }
@@ -43,15 +44,13 @@ function limitValues({ memoryMb, swapMb = 0, cpusetCpus } = {}) {
   return out;
 }
 
-// Default writer: `echo <value> > <slicePath>/<file>` as root (dev stopgap -- see file header).
-function defaultWriter(absPath, value) {
-  return execFileAsync('sudo', ['-n', '-u', 'claude', 'sudo', '-n', 'sh', '-c', `printf %s ${JSON.stringify(value)} > ${JSON.stringify(absPath)}`]);
-}
-
-// Apply the limits to the instance's slice. `opts.write(absPath, value)` overrides the writer
-// (tests / the #71 helper). Idempotent: writing the same values again is a no-op for the kernel.
+// Apply the limits to the instance's slice through the injected `opts.write(absPath, value)` (the
+// #71 helper passes a real fs writer; tests pass a spy). There is no default writer on purpose --
+// the forge process must not write the host cgroup directly. Idempotent: writing the same values
+// again is a no-op for the kernel.
 async function applyLimits(instanceId, limits, opts = {}) {
-  const write = opts.write || defaultWriter;
+  const write = opts.write;
+  if (typeof write !== 'function') throw new Error('instanceCgroup.applyLimits requires opts.write (the #71 helper provides it)');
   const base = opts.slicePath || slicePath(instanceId);
   const values = limitValues(limits);
   const files = Object.keys(values);

@@ -17,7 +17,7 @@ const path = require('path');
 const os = require('os');
 const bootQueue = require('./bootQueue');
 const loopReservation = require('./loopReservation');
-const instanceCgroup = require('./instanceCgroup');
+const forgeHelper = require('./forgeHelper');
 const payloadAssembly = require('./payloadAssembly');
 
 // Where per-instance /system payloads are assembled. Must be durable (re-read on every recreate)
@@ -69,19 +69,19 @@ async function ensurePayload(sandboxId, requiredModuleIds, ctx = {}, deps = {}) 
 async function withBootWindow({ sandboxId, label, limits }, fn, deps = {}) {
   const queue = deps.bootQueue || bootQueue;
   const loops = deps.loopReservation || loopReservation;
-  const cgroup = deps.instanceCgroup || instanceCgroup;
+  const applyLimits = deps.applyLimits || forgeHelper.applyLimits;
   return queue.runExclusive(async () => {
     const { rules } = await loops.reserve();
     const result = await fn(rules);
-    // Best-effort: the enforced ceiling lives on the parent slice, which today only the #71 helper
-    // can write (a forge running in a container sees /sys/fs/cgroup read-only; a forge on the host
-    // uses the sudo stopgap). If it cannot be set yet, the instance still boots -- the slice limit
-    // is a capacity/isolation guarantee, not a boot requirement -- but we log loudly, because an
-    // unprivileged instance WITHOUT its slice cap is not yet the full security story.
+    // The enforced ceiling lives on the parent slice, which the forge's own (containerized) process
+    // cannot write -- /sys/fs/cgroup is read-only inside it. The #71 helper, on the host, writes it.
+    // If the helper is not reachable the instance still boots (the slice limit is a capacity/
+    // isolation guarantee, not a boot requirement), but we log loudly: an unprivileged instance
+    // WITHOUT its slice cap is not yet the full security story.
     try {
-      await cgroup.applyLimits(sandboxId, limits);
+      await applyLimits(sandboxId, limits);
     } catch (e) {
-      console.warn(`[unprivilegedLifecycle] slice limits NOT applied for ${sandboxId} (${e.code || e.message}) -- needs the #71 helper; instance boots without an enforced ceiling`);
+      console.warn(`[unprivilegedLifecycle] slice limits NOT applied for ${sandboxId} (${e.code || e.message}) -- is the #71 helper running? instance boots without an enforced ceiling`);
     }
     return result;
   }, { label });

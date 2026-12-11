@@ -64,7 +64,7 @@ test('withBootWindow: reserves loops, runs fn with the rules, then writes slice 
   const deps = {
     bootQueue: { runExclusive: async (fn) => fn() },
     loopReservation: { reserve: async () => { order.push('reserve'); return { minors: [8, 9], rules: ['b 7:8 rmw', 'b 7:9 rmw'] }; } },
-    instanceCgroup: { applyLimits: async (id, limits) => { order.push(`limits:${id}:${limits.memoryMb}`); } },
+    applyLimits: async (id, limits) => { order.push(`limits:${id}:${limits.memoryMb}`); },
   };
   let seenRules;
   const result = await ul.withBootWindow(
