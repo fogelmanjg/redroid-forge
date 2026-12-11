@@ -30,31 +30,58 @@ function memorySwapBytes(memoryMb, swapMb) {
 
 async function create({
   name, image, cmd, binds, adbPort, memoryMb, swapMb, cpusetCpus, bindHosts = ['127.0.0.1'],
+  // #70: when set, build an UNPRIVILEGED container instead. `instanceId` names the parent cgroup
+  // slice that holds the real limits (instanceCgroup.js sets them after start, NOT here -- a scope
+  // limit could be raised from inside); `loopRules`/`renderNode`/`payloadDir` come from the caller
+  // while it holds the boot-queue token (loopReservation.js, payloadAssembly.js).
+  unprivileged = false, instanceId, loopRules = [], renderNode, payloadDir = null,
 }) {
-  const container = await docker.createContainer({
-    name,
-    Image: image,
-    Cmd: cmd,
-    HostConfig: {
-      Privileged: true,
-      Binds: binds,
-      // Localhost-only by default (docs/ROADMAP.md Phase 6) -- redroid itself has no access
-      // control, so whatever can reach this port owns the instance. One entry per host
-      // interface the caller opted into (instanceParams.parseBindHosts): Docker supports
-      // binding the same container port to several host interfaces at once.
-      PortBindings: { '5555/tcp': bindHosts.map((HostIp) => ({ HostIp, HostPort: String(adbPort) })) },
-      RestartPolicy: { Name: 'unless-stopped' },
-      // MemorySwap == Memory (not left to Docker's own default, and not -1/unlimited): a cap
-      // with unlimited swap behind it is not really a hard cap -- Android can keep growing
-      // past it by swapping instead of ever triggering the cgroup OOM kill, which defeats the
-      // point (see updateResources' comment for the Update API's own version of this).
-      // #54: plus the video-session headroom (lib/videoMemory.js); Android still sees memoryMb.
-      // #39: plus the swap the user chose for the instance, if any (a bounded amount, never -1).
-      ...(memoryMb ? { Memory: limitBytes(memoryMb), MemorySwap: memorySwapBytes(memoryMb, swapMb) } : {}),
-      ...(cpusetCpus ? { CpusetCpus: cpusetCpus } : {}),
-    },
-    ExposedPorts: { '5555/tcp': {} },
-  });
+  // Localhost-only by default (docs/ROADMAP.md Phase 6) -- redroid itself has no access control,
+  // so whatever can reach this port owns the instance. One entry per host interface the caller
+  // opted into; Docker supports binding the same container port to several host interfaces.
+  const PortBindings = { '5555/tcp': bindHosts.map((HostIp) => ({ HostIp, HostPort: String(adbPort) })) };
+
+  let createConfig;
+  if (unprivileged) {
+    // eslint-disable-next-line global-require
+    const sandbox = require('./instanceSandbox');
+    createConfig = {
+      name,
+      Image: image,
+      Entrypoint: sandbox.entrypoint(),
+      Cmd: sandbox.wrapCmd(cmd),
+      HostConfig: {
+        ...sandbox.hostConfig({ instanceId, loopRules, renderNode }),
+        Binds: [...binds, ...sandbox.assetBinds({ payloadDir })],
+        PortBindings,
+        // NO Memory/MemorySwap/CpusetCpus here: those go on the parent slice (above this
+        // instance's cgroup namespace), which the instance cannot reach -- see instanceCgroup.js.
+      },
+      ExposedPorts: { '5555/tcp': {} },
+    };
+  } else {
+    createConfig = {
+      name,
+      Image: image,
+      Cmd: cmd,
+      HostConfig: {
+        Privileged: true,
+        Binds: binds,
+        PortBindings,
+        RestartPolicy: { Name: 'unless-stopped' },
+        // MemorySwap == Memory (not left to Docker's own default, and not -1/unlimited): a cap
+        // with unlimited swap behind it is not really a hard cap -- Android can keep growing
+        // past it by swapping instead of ever triggering the cgroup OOM kill, which defeats the
+        // point (see updateResources' comment for the Update API's own version of this).
+        // #54: plus the video-session headroom (lib/videoMemory.js); Android still sees memoryMb.
+        // #39: plus the swap the user chose for the instance, if any (a bounded amount, never -1).
+        ...(memoryMb ? { Memory: limitBytes(memoryMb), MemorySwap: memorySwapBytes(memoryMb, swapMb) } : {}),
+        ...(cpusetCpus ? { CpusetCpus: cpusetCpus } : {}),
+      },
+      ExposedPorts: { '5555/tcp': {} },
+    };
+  }
+  const container = await docker.createContainer(createConfig);
   return container.id;
 }
 

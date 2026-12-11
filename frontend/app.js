@@ -487,6 +487,18 @@ function buildAndroidRestartedChip(inst) {
   return chip;
 }
 
+// #70 cartel: the root-equivalent warning. The backend only sends inst.securityNotice to an admin
+// (privilegedNoticeFor in routes/instances.js), so operator/viewer never get this chip -- the
+// "oscuridad" the policy asks for. Rendered straight from the notice, no role check needed here.
+function buildPrivilegedChip(inst) {
+  if (!inst.securityNotice || inst.securityNotice.code !== 'privileged-root-equivalent') return null;
+  const chip = document.createElement('span');
+  chip.className = 'resource-chip resource-chip-danger';
+  chip.textContent = t('instances.privileged.chip');
+  chip.title = inst.securityNotice.message || t('instances.privileged.hint');
+  return chip;
+}
+
 function buildResourcesChips(inst) {
   const frag = document.createDocumentFragment();
   const mk = (text) => {
@@ -1021,6 +1033,66 @@ function buildRestartEditRow(inst) {
   gpuModeNote.className = 'muted';
   gpuModeNote.textContent = t('new.gpuModeNote');
   panel.appendChild(gpuModeNote);
+
+  // #70 sandbox mode -- admin-only, and applied through its OWN button (PUT /:id/sandbox-mode),
+  // NOT the panel's main Apply: that Apply recreates via POST /:id/display, which is not yet
+  // sandbox-aware, so the mode change rides the cross-over-capable /restart instead. Persisting the
+  // mode takes effect on the next (re)start; if the live container already differs, offer to restart
+  // now (that restart goes through restartInstanceRuntime, which does the right recreate).
+  if (AuthUi.isAdmin()) {
+    const sbxWrap = document.createElement('label');
+    sbxWrap.className = 'display-edit-field';
+    const sbxSpan = document.createElement('span');
+    sbxSpan.textContent = t('new.sandboxMode');
+    const sbxSelect = document.createElement('select');
+    const currentMode = inst.unprivilegedMode || 'default';
+    for (const [v, k] of [['default', 'new.sandboxDefault'], ['unprivileged', 'new.sandboxUnprivileged'], ['privileged', 'new.sandboxPrivileged']]) {
+      const opt = document.createElement('option');
+      opt.value = v; opt.textContent = t(k);
+      if (v === currentMode) opt.selected = true;
+      sbxSelect.appendChild(opt);
+    }
+    sbxWrap.append(sbxSpan, sbxSelect);
+    panel.appendChild(sbxWrap);
+    const sbxNote = document.createElement('p');
+    sbxNote.className = 'muted';
+    sbxNote.textContent = t('new.sandboxNote');
+    panel.appendChild(sbxNote);
+    const sbxStatus = document.createElement('p');
+    sbxStatus.className = 'muted';
+    sbxStatus.hidden = true;
+    const sbxBtn = document.createElement('button');
+    sbxBtn.type = 'button';
+    sbxBtn.textContent = t('config.sandbox.apply');
+    sbxBtn.disabled = true;
+    sbxSelect.addEventListener('change', () => {
+      sbxBtn.disabled = sbxSelect.value === currentMode;
+      sbxStatus.hidden = true;
+    });
+    sbxBtn.addEventListener('click', async () => {
+      sbxBtn.disabled = true;
+      try {
+        const r = await api(`/instances/${inst.id}/sandbox-mode`, { method: 'PUT', body: JSON.stringify({ unprivileged: sbxSelect.value }) });
+        if (r.restartNeededToApply) {
+          if (confirm(t('config.sandbox.restartConfirm'))) {
+            await api(`/instances/${inst.id}/restart`, { method: 'POST' });
+            openRestartId = null;
+            await loadInstances({ silent: true });
+            return;
+          }
+          sbxStatus.hidden = false;
+          sbxStatus.textContent = t('config.sandbox.appliesNextStart');
+        } else {
+          await loadInstances({ silent: true });
+          return;
+        }
+      } catch (e) {
+        alert(e.message);
+        sbxBtn.disabled = false;
+      }
+    });
+    panel.append(sbxBtn, sbxStatus);
+  }
 
   const ids = inst.requiredModuleIds || [];
   const checks = {};
@@ -2495,7 +2567,7 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
       const info = document.createElement('div');
       info.className = 'instance-info';
       info.append(
-        infoLine('instances.info.system', imageChip, buildDeviceProfileChip(inst), buildSupportCell(inst), inst.hasGapps ? androidIdSpan : null),
+        infoLine('instances.info.system', imageChip, buildDeviceProfileChip(inst), buildPrivilegedChip(inst), buildSupportCell(inst), inst.hasGapps ? androidIdSpan : null),
         infoLine('instances.info.display', buildDisplayChip(inst), buildCodecChips(inst)),
         infoLine('instances.info.resources', buildResourcesChips(inst), buildRestartSuggestedChip(inst), buildAndroidRestartedChip(inst)),
         infoLine('instances.info.network', buildNetworkChip(inst), buildWifiInternoChip(inst)),
@@ -3446,6 +3518,9 @@ async function loadSettings() {
     $('#settings-pool-max-vcpus').value = settings.operatorPoolMaxVcpus || '';
     $('#settings-pool-max-memory-mb').value = settings.operatorPoolMaxMemoryMb || '';
     $('#settings-encode-backend').value = settings.encodeBackend || '';
+    // #70 forge-wide default sandbox: true/false/null -> unprivileged/privileged/automatic(env).
+    $('#settings-default-unprivileged').value = settings.defaultUnprivileged === true ? 'unprivileged'
+      : settings.defaultUnprivileged === false ? 'privileged' : '';
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
     $('#settings-adb-host').value = settings.adbHost || '';
     $('#settings-adb-port-end').value = settings.adbPortEnd || '';
@@ -3519,6 +3594,9 @@ $('#settings-form').addEventListener('submit', async (ev) => {
         operatorPoolMaxVcpus: vcpusVal ? Number(vcpusVal) : null,
         operatorPoolMaxMemoryMb: memVal ? Number(memVal) : null,
         encodeBackend: $('#settings-encode-backend').value || null,
+        // #70: '' (automatic/env) -> null, else the chosen word -> boolean.
+        defaultUnprivileged: $('#settings-default-unprivileged').value === 'unprivileged' ? true
+          : $('#settings-default-unprivileged').value === 'privileged' ? false : null,
         adbPortStart: adbStartVal ? Number(adbStartVal) : null,
         adbHost: $('#settings-adb-host').value.trim() || null,
         adbPortEnd: adbEndVal ? Number(adbEndVal) : null,
@@ -3528,6 +3606,8 @@ $('#settings-form').addEventListener('submit', async (ev) => {
     $('#settings-backup-keep').value = settings.backupKeepPerInstance || 0;
     $('#settings-video-memory').value = settings.videoSessionMemoryMb ?? 384;
     $('#settings-encode-backend').value = settings.encodeBackend || '';
+    $('#settings-default-unprivileged').value = settings.defaultUnprivileged === true ? 'unprivileged'
+      : settings.defaultUnprivileged === false ? 'privileged' : '';
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
     $('#settings-adb-host').value = settings.adbHost || '';
     $('#settings-adb-port-end').value = settings.adbPortEnd || '';
@@ -4674,6 +4754,10 @@ $('#image-select').addEventListener('change', refreshHwencOption);
 $('#new-instance-form').gpuMode.addEventListener('change', refreshHwencOption);
 $('#chk-venus3d').addEventListener('change', () => { updateVenus3dStatus(); refreshNvencVenus3dWarn(); });
 $('#select-encode').addEventListener('change', refreshNvencVenus3dWarn);
+// #70: warn (to the admin picking it) when the choice is the root-equivalent path.
+$('#new-instance-form').unprivileged.addEventListener('change', (e) => {
+  $('#new-instance-sandbox-warn').hidden = e.target.value !== 'privileged';
+});
 
 // Checked ids survive a re-render of #user-modules-list (see loadUserModules below) -- cleared
 // only when a creation actually succeeds (createInstance's success path), not on every dialog
@@ -4751,6 +4835,15 @@ $('#btn-new-instance').addEventListener('click', async () => {
   $('#chk-venus3d').checked = false;
   venus3dNudged = false;
   $('#chk-wifi-interno').checked = false;
+  // #70 sandbox field: admin-only (oscuridad for operator/viewer -- they never see the privileged
+  // concept). Reset to the no-op 'default' and hide its warning each open.
+  const sandboxFs = $('#new-instance-sandbox');
+  const sandboxSel = $('#new-instance-form').unprivileged;
+  if (sandboxFs && sandboxSel) {
+    sandboxFs.hidden = !AuthUi.isAdmin();
+    sandboxSel.value = 'default';
+    $('#new-instance-sandbox-warn').hidden = true;
+  }
   resetGappsStatus();
   dialog.showModal();
   refreshHwencOption();
@@ -4814,6 +4907,10 @@ $('#new-instance-form').addEventListener('submit', async (e) => {
   if (form.cpusetCpus.value) display.cpusetCpus = form.cpusetCpus.value;
   // Empty option = the image's own default, same as never sending it (see instanceParams.parseGpuMode).
   if (form.gpuMode.value) display.gpuMode = form.gpuMode.value;
+  // #70 sandbox mode (admin-only field). The three literal words map 1:1 to the backend tri-state;
+  // 'default' means "defer to the forge-wide setting" and is the no-op the field defaults to, so a
+  // non-admin (whose fieldset is hidden) always sends 'default'. parseMode rejects anything else.
+  if (form.unprivileged) display.unprivileged = form.unprivileged.value;
   // Empty = auto-allocated (portAllocator.nextPort()), same as never sending it.
   if (form.adbPort.value) display.adbPort = Number(form.adbPort.value);
   await createInstance(name, imageId, form, modules, display);

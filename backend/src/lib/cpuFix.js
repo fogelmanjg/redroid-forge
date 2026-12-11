@@ -104,13 +104,17 @@ async function defaultCopyIn(srcContent, dest, containerId) {
 
 // Before every start/restart. Never fails the start: an instance without the fix still runs, as
 // before, only with the host's CPU count.
-async function ensure(instance, { copyIn, readHostOnline } = {}) {
+// `skipRc` (#70 unprivileged): copy only the CPU-list file, not the Android .rc. The strict
+// AppArmor profile forbids Android's init from binding over /sys/devices/**, so for an unprivileged
+// instance the bind is done by setup.sh (under the setup profile) instead -- it reads the same
+// /vendor/etc/redroid-forge-cpus this still copies in. See assets/instance-sandbox/setup.sh.
+async function ensure(instance, { copyIn, readHostOnline, skipRc } = {}) {
   if (!instance || !instance.containerId) return;
   const put = copyIn || ((content, dest) => defaultCopyIn(content, dest, instance.containerId));
   try {
     const list = cpuListFor(instance, { readHostOnline });
     await put(`${list}\n`, LIST_TARGET);
-    await put(fs.readFileSync(RC_SOURCE, 'utf8'), RC_TARGET);
+    if (!skipRc) await put(fs.readFileSync(RC_SOURCE, 'utf8'), RC_TARGET);
   } catch (e) {
     warn(`could not install the CPU list in "${instance.name}": ${e.message}`);
   }

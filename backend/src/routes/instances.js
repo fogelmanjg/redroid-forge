@@ -29,6 +29,8 @@ const fwknop = require('../lib/fwknop');
 const settings = require('../lib/settings');
 const permissions = require('../lib/permissions');
 const quotas = require('../lib/quotas');
+const unprivilegedLifecycle = require('../lib/unprivilegedLifecycle');
+const forgeHelper = require('../lib/forgeHelper');
 const catalog = require('../../images.json');
 
 const router = express.Router();
@@ -275,16 +277,38 @@ async function releaseKnockGuards(instance) {
   for (const host of hosts) await fwknop.removeGuardRules(containerIp, host, instance.adbPort);
 }
 
-async function withRuntimeStatus(instance) {
+// #70 rollout -- the admin-only "this runs root-equivalent" cartel. Deliberately NOT shown to
+// operator/viewer: the soft policy the user chose is that a non-admin who was handed a privileged
+// instance can run it, but is never ALARMED that it is privileged (no signal that they are standing
+// on the powerful path). Only the forge admin, who sees the whole picture, gets the warning -- so
+// even the admin does not spin one up casually. Shown unless the instance is fully in the sandbox
+// (resolved AND live), so a privileged instance, or one mid-flip, warns.
+function privilegedNoticeFor(instance, user) {
+  if (!user || user.role !== 'admin') return null;
+  const fullySandboxed = unprivilegedLifecycle.isUnprivileged(instance)
+    && unprivilegedLifecycle.isActiveUnprivileged(instance);
+  if (fullySandboxed) return null;
+  return {
+    level: 'danger',
+    code: 'privileged-root-equivalent',
+    message: 'This instance runs in the privileged container (root-equivalent on the host): a container escape would own the host. Prefer the unprivileged sandbox unless a specific need requires privileged.',
+  };
+}
+
+// `user` (optional): when it is an admin, a privileged instance carries a securityNotice; for every
+// other role, and when omitted (internal callers/tests), no notice is attached.
+async function withRuntimeStatus(instance, user) {
+  const securityNotice = privilegedNoticeFor(instance, user);
+  const extra = securityNotice ? { securityNotice } : {};
   try {
     const info = await runtime.inspect(instance.containerId);
     // 1.0.0-rc.5: a live CPU change that took cores away suggests a restart until the container's
     // next start (non-blocking, shown as a note on the instance).
     const restartSuggested = Boolean(instance.restartSuggestedAt && info.State.Status === 'running'
       && new Date(info.State.StartedAt) < new Date(instance.restartSuggestedAt));
-    return { ...instance, status: info.State.Status, restartSuggested };
+    return { ...instance, status: info.State.Status, restartSuggested, ...extra };
   } catch {
-    return { ...instance, status: 'missing' };
+    return { ...instance, status: 'missing', ...extra };
   }
 }
 
@@ -293,7 +317,7 @@ router.get('/', async (req, res) => {
   // user's instance in this list at all (docs/ROADMAP.md Phase 7's own framing: "a user who can
   // only see their own instances"), not just blocked from acting on it.
   const all = permissions.visibleInstances(req.user, store.readAll());
-  const withStatus = await Promise.all(all.map(withRuntimeStatus));
+  const withStatus = await Promise.all(all.map((i) => withRuntimeStatus(i, req.user)));
   // Watchdog state per instance (21/11/2026) -- in-memory and cheap, so the UI's module chips can
   // show "cifi ● on / ○ off" and the last pass without one extra request per row.
   for (const inst of withStatus) {
@@ -343,6 +367,18 @@ router.post('/', async (req, res) => {
     instanceParams.assertSwapHasLimit(resources.memoryMb, resources.swapMb);
     const gpuModeChoice = instanceParams.parseGpuMode(req.body);
     const bindHosts = instanceParams.parseBindHosts(req.body);
+    // #70: per-instance sandbox choice, a self-documenting tri-state (parseMode throws 400 on a
+    // bare boolean or any other value). 'privileged'/'unprivileged' PIN it; 'default' defers to the
+    // forge-wide default (env, dev != prod). Resolved HERE to pick the create path, and re-resolved
+    // on every (re)start so a 'default' instance follows the global the day it flips. Off/privileged
+    // = today's container, byte for byte; on/unprivileged = the sandbox (CapDrop ALL + seccomp/
+    // apparmor + explicit devices; real limits on a parent cgroup slice).
+    const unprivilegedMode = unprivilegedLifecycle.parseMode(req.body.unprivileged);
+    const unprivileged = unprivilegedLifecycle.isUnprivileged({ unprivilegedMode });
+    // Every instance gets a stable sandboxId at birth, privileged ones included: it costs nothing
+    // and it is what lets a 'default' instance cross over INTO the sandbox later (global flip) with
+    // no special first-boot case -- the parent cgroup slice is keyed off it.
+    const sandboxId = unprivilegedLifecycle.newSandboxId();
     if (!name || !imageId) throw httpError('name and imageId are required', 400);
     // The same pattern the UI enforces: the name ends up in container and volume names.
     if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) {
@@ -422,6 +458,61 @@ router.post('/', async (req, res) => {
     binds.push(...createReq.binds);
     cmd.push(...createReq.cmd);
 
+    if (unprivileged) {
+      // #70 unprivileged create. The privileged path below is untouched. The big /system modules
+      // (arm-translation, gapps) go in through the overlay payload; only the small /vendor
+      // injectors still docker-cp between create() and start(). The meminfo /proc bind is NOT
+      // installed via Android init here (installRcTrigger) -- setup.sh does it under the setup
+      // AppArmor profile; the host meminfo file is still bound into /vendor by meminfoFix.prepareBinds
+      // (already in `binds`). Loop reservation + create + start + slice limits run as one exclusive
+      // boot-window section so two instances cannot race for the same lowest-free host loop minors.
+      const { containerId, injectIds } = await bootUnprivileged({
+        name, sandboxId, volumeName, img, display,
+        resources: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus },
+        cmd, binds, adbPort, bindHosts, requiredModuleIds,
+        removeVolumeOnFail: true, // brand-new volume: safe to drop if integrate fails before first boot
+      });
+
+      const instance = {
+        id: containerId,
+        name,
+        imageId,
+        dockerImage: img.dockerImage,
+        containerId,
+        unprivilegedMode,          // the user's tri-state choice (persisted authoritative)
+        unprivilegedActive: true,  // what THIS container actually is -- a sandbox
+        sandboxId,
+        adbPort,
+        binderSlot: slot,
+        volumeName,
+        needsHwsimWifi: !!img.needsHwsimWifi || requiredModuleIds.includes('wifi-interno'),
+        hasGapps: !!img.hasGapps || requiredModuleIds.includes('gapps'),
+        hwEncCapable: !!img.hwEncCapable,
+        requiredModuleIds,
+        display,
+        gpuMode: img.gpuMode,
+        memoryMb: resources.memoryMb || null,
+        swapMb: resources.swapMb || 0,
+        cpusetCpus: resources.cpusetCpus || null,
+        bindHosts,
+        ownerId: req.user && req.user.id ? [req.user.id] : [],
+        createdId: (req.user && req.user.id) || null,
+        androidId: null,
+        androidIdRegisteredAt: null,
+        createdAt: new Date().toISOString(),
+        watchdogPaused: moduleScheduler.defaultPauseForNewModules(null, requiredModuleIds),
+        hwencAndroid: hwencAndroidRecord(requiredModuleIds, img.androidVersion),
+        maxCachedApps: require('../lib/dedicatedApp').DEFAULT_CACHED_LIMIT,
+      };
+      store.upsert(instance);
+      scheduleWifiFixes(instance);
+      meminfoFix.scheduleRefresh(instance);
+      moduleRunner.scheduleRuntimeFixups(injectIds, containerId, { androidVersion: img.androidVersion });
+      moduleScheduler.start(instance.id, containerId, requiredModuleIds);
+      if (instance.hasGapps) androidIdentity.scheduleFetch(instance.id);
+      return res.status(201).json(await withRuntimeStatus(instance, req.user));
+    }
+
     const containerId = await runtime.create({
       name: `redroid-${name}`,
       image: img.dockerImage,
@@ -462,6 +553,9 @@ router.post('/', async (req, res) => {
       imageId,
       dockerImage: img.dockerImage,
       containerId,
+      unprivilegedMode,           // tri-state choice; 'default' re-resolves against the global each (re)start
+      unprivilegedActive: false,  // this container is the plain privileged one
+      sandboxId,                  // reserved for a later cross-over into the sandbox (global flip)
       adbPort,
       binderSlot: slot,
       volumeName,
@@ -508,7 +602,7 @@ router.post('/', async (req, res) => {
     moduleScheduler.start(instance.id, containerId, requiredModuleIds);
     if (instance.hasGapps) androidIdentity.scheduleFetch(instance.id);
 
-    res.status(201).json(await withRuntimeStatus(instance));
+    res.status(201).json(await withRuntimeStatus(instance, req.user));
   } catch (e) {
     sendError(res, e);
   }
@@ -517,6 +611,15 @@ router.post('/', async (req, res) => {
 // The app's own start / stop, shared by their routes and by the "stop, back up, start again" backup
 // (1.0.0-beta.8). Callers check permissions and the lock first.
 async function startInstanceRuntime(instance) {
+  // #70: the sandbox decision is RE-RESOLVED here (mode + current global), not read from a value
+  // frozen at create, so a 'default' instance follows the global the day it flips. Target
+  // unprivileged -> the sandbox path, which re-creates on every start anyway (fresh loop
+  // reservation). Target privileged but the live container is a sandbox (global rolled back, or the
+  // pin changed) -> re-create as a plain privileged container; a plain docker start would just
+  // re-run the sandbox. Only when target AND live container are both privileged do we take the
+  // untouched plain-start path below.
+  if (unprivilegedLifecycle.isUnprivileged(instance)) return recreateUnprivilegedRuntime(instance);
+  if (unprivilegedLifecycle.isActiveUnprivileged(instance)) return recreatePrivilegedRuntime(instance);
   // It revalidates the contract on every start, not only at creation: if the
   // manifest of a module this instance uses went up a version since it was
   // created, the next start stays blocked until it is accepted again.
@@ -568,7 +671,7 @@ router.post('/:id/start', async (req, res) => {
     permissions.assertCan(req.user, 'start-stop', instance);
     assertNotLocked(instance, 'start');
     assertNoBlockingJob(instance, 'start');
-    res.json(await withRuntimeStatus(await startInstanceRuntime(instance)));
+    res.json(await withRuntimeStatus(await startInstanceRuntime(instance), req.user));
   } catch (e) {
     sendError(res, e);
   }
@@ -580,7 +683,7 @@ router.post('/:id/stop', async (req, res) => {
   try {
     permissions.assertCan(req.user, 'start-stop', instance);
     await stopInstanceRuntime(instance);
-    res.json(await withRuntimeStatus(instance));
+    res.json(await withRuntimeStatus(instance, req.user));
   } catch (e) {
     sendError(res, e);
   }
@@ -591,7 +694,7 @@ router.post('/:id/restart', async (req, res) => {
   if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
   try {
     permissions.assertCan(req.user, 'start-stop', instance);
-    res.json(await withRuntimeStatus(await restartInstanceRuntime(instance)));
+    res.json(await withRuntimeStatus(await restartInstanceRuntime(instance), req.user));
   } catch (e) {
     sendError(res, e);
   }
@@ -602,6 +705,12 @@ router.post('/:id/restart', async (req, res) => {
 async function restartInstanceRuntime(instance) {
   assertNotLocked(instance, 'restart');
   assertNoBlockingJob(instance, 'restart');
+  // #70: same re-resolution as start (see startInstanceRuntime). A restart of a sandbox instance is
+  // the same full re-create as its start (fresh loop reservation; a plain docker restart would keep
+  // the frozen, possibly-stale loop range). A target-privileged instance whose live container is a
+  // sandbox re-creates privileged; otherwise the untouched plain-restart path below.
+  if (unprivilegedLifecycle.isUnprivileged(instance)) return recreateUnprivilegedRuntime(instance);
+  if (unprivilegedLifecycle.isActiveUnprivileged(instance)) return recreatePrivilegedRuntime(instance);
   await revalidateModulesIfImageKnown(instance);
   const requiredModuleIds = requiredModuleIdsFor(instance);
   await moduleRunner.ensureHostInfraReady(requiredModuleIds);
@@ -624,6 +733,270 @@ async function restartInstanceRuntime(instance) {
   const restartedImg = catalog.find((i) => i.id === reconciled.imageId);
   moduleRunner.scheduleRuntimeFixups(requiredModuleIds, reconciled.containerId, { androidVersion: restartedImg?.androidVersion });
   moduleScheduler.start(reconciled.id, reconciled.containerId, requiredModuleIds);
+  await applyKnockGuards(reconciled);
+  return reconciled;
+}
+
+// #70 -- the create/start/restart core for an UNPRIVILEGED instance: reserve a fresh host loop
+// range, create the sandbox container + inject the small /vendor modules, start it, and write the
+// slice limits, all as one exclusive boot-window section (unprivilegedLifecycle.withBootWindow).
+// Big /system modules ride the overlay payload; only `injectIds` docker-cp. Shared by POST / (fresh
+// create) and recreateUnprivilegedRuntime (every (re)start). `removeVolumeOnFail` drops the /data
+// volume if the inject step fails -- true only for a brand-new create (never a recreate, which
+// keeps the instance's data). Returns the new containerId and the injectIds (for scheduling).
+async function bootUnprivileged({
+  name, sandboxId, volumeName, img, display, resources, cmd, binds, adbPort, bindHosts,
+  requiredModuleIds, removeVolumeOnFail,
+}) {
+  const { injectIds } = unprivilegedLifecycle.splitModules(requiredModuleIds);
+  const payloadCtx = { display: { width: display.width, height: display.height }, androidVersion: img.androidVersion };
+  const payloadDir = await unprivilegedLifecycle.ensurePayload(sandboxId, requiredModuleIds, payloadCtx);
+  const renderNode = unprivilegedLifecycle.renderNodeFor();
+  await moduleRunner.ensureHostInfraReady(requiredModuleIds);
+  // The container is created referencing the two instance AppArmor profiles by name, so they must
+  // already be in the host kernel. Loading them is a root operation the forge itself cannot do;
+  // the #71 helper does it (idempotent). Graceful: if the helper is not reachable the profiles may
+  // already be loaded by hand -- warn and go on, the create below fails clearly if they are not.
+  try {
+    await forgeHelper.loadApparmor();
+  } catch (e) {
+    console.warn(`[instances] could not load AppArmor profiles via the #71 helper (${e.code || e.message}) -- assuming they are already loaded`);
+  }
+
+  const containerId = await unprivilegedLifecycle.withBootWindow(
+    { sandboxId, label: `boot ${name}`, limits: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus } },
+    async (loopRules) => {
+      const cid = await runtime.create({
+        name: `redroid-${name}`,
+        image: img.dockerImage,
+        cmd,
+        binds,
+        adbPort,
+        bindHosts,
+        unprivileged: true,
+        instanceId: sandboxId,
+        loopRules,
+        renderNode,
+        payloadDir,
+      });
+      try {
+        await moduleRunner.integrate(injectIds, cid, payloadCtx);
+        // cpuFix: copy the CPU-list file into /vendor (NO .rc -- setup.sh does the bind under the
+        // setup profile; the strict profile forbids Android's init from binding over /sys/devices).
+        // psiFix needs no file: setup.sh binds the instance's own cgroup memory.pressure directly.
+        await cpuFix.ensure({ containerId: cid, name, cpusetCpus: resources.cpusetCpus }, { skipRc: true });
+      } catch (e) {
+        await runtime.remove(cid, { force: true }).catch(() => {});
+        if (removeVolumeOnFail) await runtime.removeVolume(volumeName).catch(() => {});
+        throw e;
+      }
+      await runtime.start(cid);
+      return cid;
+    },
+  );
+  return { containerId, injectIds };
+}
+
+// #70 -- start AND restart for an unprivileged instance: a full RE-CREATE. Its DeviceCgroupRules
+// (the reserved loop minors) are frozen at create, so a plain docker start/restart would keep a
+// stale range another instance may have grabbed while this one was stopped -- so every (re)start
+// removes the old container and makes a new one with a fresh reservation, through the boot queue.
+// The cgroup slice is keyed off the stable sandboxId, so it survives; the /data volume (the actual
+// Android state) is never touched. Mirrors the unprivileged CREATE path, not the privileged start
+// (no cpuFix/psiFix/installRcTrigger -- setup.sh owns the meminfo bind; those are a later step).
+async function recreateUnprivilegedRuntime(instance) {
+  // A 'default' instance born privileged (or any legacy record) may have no usable sandboxId when
+  // the global flip first sends it into the sandbox -- mint one now and persist it before anything
+  // keys the cgroup slice off it.
+  if (!instance.sandboxId) {
+    instance.sandboxId = unprivilegedLifecycle.newSandboxId();
+    store.upsert({ ...instance });
+  }
+  await revalidateModulesIfImageKnown(instance);
+  const catalogImg = catalog.find((i) => i.id === instance.imageId);
+  if (!catalogImg) {
+    throw httpError(`Image "${instance.imageId}" of this instance was not found in the catalog -- it cannot be restarted.`, 409);
+  }
+  const img = instance.gpuMode && instance.gpuMode !== catalogImg.gpuMode
+    ? { ...catalogImg, gpuMode: instance.gpuMode }
+    : catalogImg;
+  const requiredModuleIds = requiredModuleIdsFor(instance);
+  const bindHosts = instance.bindHosts || instanceParams.DEFAULT_BIND_HOSTS;
+  const { adbPort, display } = instance;
+
+  // Tear the old container down BEFORE reserving a fresh loop range -- same order as the display
+  // recreate route. containerId may already be null (a previous recreate that failed after remove).
+  if (instance.containerId) {
+    await releaseWifiFixes(instance);
+    meminfoFix.release(instance.id);
+    await releaseKnockGuards(instance);
+    moduleScheduler.stop(instance.id);
+    await runtime.remove(instance.containerId, { force: true }).catch(() => {});
+    instance.containerId = null;
+    store.upsert({ ...instance });
+  }
+
+  // The stored binder slot may have been taken by another container while this one was stopped --
+  // move to a free one on the way back up (same as the display recreate route).
+  const holders = await binder.slotHolders(runtime.docker).catch(() => new Map());
+  if ((holders.get(instance.binderSlot) || []).length > 0) {
+    const newSlot = binder.nextFreeSlot({ inUse: [...holders.keys()] });
+    console.warn(`[instances] "${instance.name}": binder slot ${instance.binderSlot} is taken -- moving to slot ${newSlot}`);
+    instance.binderSlot = newSlot;
+    store.upsert({ ...instance });
+  }
+
+  const binds = [
+    ...binder.binderBinds(instance.binderSlot),
+    `${instance.volumeName}:/data`,
+    ...meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb),
+  ];
+  const cmd = [
+    `androidboot.redroid_width=${display.width}`,
+    `androidboot.redroid_height=${display.height}`,
+    `androidboot.redroid_dpi=${display.dpi}`,
+    `androidboot.redroid_fps=${display.fps}`,
+    `androidboot.redroid_gpu_mode=${img.gpuMode}`,
+    'androidboot.use_redroid_c2=1',
+  ];
+  const createReq = await moduleRunner.prepareCreate(requiredModuleIds);
+  binds.push(...createReq.binds);
+  cmd.push(...createReq.cmd);
+
+  const { containerId, injectIds } = await bootUnprivileged({
+    name: instance.name,
+    sandboxId: instance.sandboxId,
+    volumeName: instance.volumeName,
+    img,
+    display,
+    resources: { memoryMb: instance.memoryMb, swapMb: instance.swapMb || 0, cpusetCpus: instance.cpusetCpus },
+    cmd,
+    binds,
+    adbPort,
+    bindHosts,
+    requiredModuleIds,
+    removeVolumeOnFail: false,
+  });
+
+  const updated = store.upsert({
+    ...instance,
+    containerId,
+    unprivilegedActive: true, // this container is now a sandbox (it may not have been before)
+    requiredModuleIds,
+    gpuMode: img.gpuMode,
+    needsHwsimWifi: !!img.needsHwsimWifi || requiredModuleIds.includes('wifi-interno'),
+    hasGapps: !!img.hasGapps || requiredModuleIds.includes('gapps'),
+    hwencAndroid: hwencAndroidRecord(requiredModuleIds, img.androidVersion),
+  });
+  scheduleWifiFixes(updated);
+  meminfoFix.scheduleRefresh(updated);
+  moduleRunner.scheduleRuntimeFixups(injectIds, containerId, { androidVersion: img.androidVersion });
+  moduleScheduler.start(updated.id, containerId, requiredModuleIds);
+  if (updated.hasGapps) androidIdentity.scheduleFetch(updated.id);
+  await applyKnockGuards(updated);
+  return updated;
+}
+
+// #70 rollout cross-over (the rollback direction) -- the instance's live container is a sandbox but
+// its resolved target is now privileged (the global rolled back, or a pin changed to 'privileged').
+// A plain docker start would just re-run the sandbox, so the sandbox container is torn down and a
+// plain PRIVILEGED container is created in its place, mirroring POST /'s privileged create
+// (create -> integrate in the /vendor-writable window -> meminfo .rc -> start). The /data volume
+// (Android state) is untouched; the parent cgroup slice the sandbox used simply goes unused. The
+// forward direction (privileged -> sandbox) is recreateUnprivilegedRuntime, which already re-creates.
+async function recreatePrivilegedRuntime(instance) {
+  await revalidateModulesIfImageKnown(instance);
+  const catalogImg = catalog.find((i) => i.id === instance.imageId);
+  if (!catalogImg) {
+    throw httpError(`Image "${instance.imageId}" of this instance was not found in the catalog -- it cannot be restarted.`, 409);
+  }
+  const img = instance.gpuMode && instance.gpuMode !== catalogImg.gpuMode
+    ? { ...catalogImg, gpuMode: instance.gpuMode }
+    : catalogImg;
+  const requiredModuleIds = requiredModuleIdsFor(instance);
+  const bindHosts = instance.bindHosts || instanceParams.DEFAULT_BIND_HOSTS;
+  const { adbPort, display } = instance;
+  const resources = { memoryMb: instance.memoryMb, swapMb: instance.swapMb || 0, cpusetCpus: instance.cpusetCpus };
+
+  await moduleRunner.ensureHostInfraReady(requiredModuleIds);
+
+  // Tear the sandbox container down first (same order as the unprivileged recreate).
+  if (instance.containerId) {
+    await releaseWifiFixes(instance);
+    meminfoFix.release(instance.id);
+    await releaseKnockGuards(instance);
+    moduleScheduler.stop(instance.id);
+    await runtime.remove(instance.containerId, { force: true }).catch(() => {});
+    instance.containerId = null;
+    store.upsert({ ...instance });
+  }
+
+  // The stored binder slot may have been taken while this one was stopped -- move to a free one.
+  const holders = await binder.slotHolders(runtime.docker).catch(() => new Map());
+  if ((holders.get(instance.binderSlot) || []).length > 0) {
+    const newSlot = binder.nextFreeSlot({ inUse: [...holders.keys()] });
+    console.warn(`[instances] "${instance.name}": binder slot ${instance.binderSlot} is taken -- moving to slot ${newSlot}`);
+    instance.binderSlot = newSlot;
+    store.upsert({ ...instance });
+  }
+
+  const binds = [
+    ...binder.binderBinds(instance.binderSlot),
+    `${instance.volumeName}:/data`,
+    ...meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb),
+  ];
+  const cmd = [
+    `androidboot.redroid_width=${display.width}`,
+    `androidboot.redroid_height=${display.height}`,
+    `androidboot.redroid_dpi=${display.dpi}`,
+    `androidboot.redroid_fps=${display.fps}`,
+    `androidboot.redroid_gpu_mode=${img.gpuMode}`,
+    'androidboot.use_redroid_c2=1',
+  ];
+  const createReq = await moduleRunner.prepareCreate(requiredModuleIds);
+  binds.push(...createReq.binds);
+  cmd.push(...createReq.cmd);
+
+  const containerId = await runtime.create({
+    name: `redroid-${instance.name}`,
+    image: img.dockerImage,
+    cmd,
+    binds,
+    adbPort,
+    bindHosts,
+    ...resources,
+  });
+  try {
+    await moduleRunner.integrate(requiredModuleIds, containerId, {
+      display: { width: display.width, height: display.height },
+      androidVersion: img.androidVersion,
+    });
+    await meminfoFix.installRcTrigger(containerId, resources.memoryMb);
+  } catch (e) {
+    await runtime.remove(containerId, { force: true }).catch(() => {});
+    throw e; // never drop the /data volume on a recreate -- the instance keeps its Android state
+  }
+  await cpuFix.ensure({ ...instance, containerId });
+  await psiFix.ensure({ ...instance, containerId });
+  await grallocFix.ensure({ ...instance, containerId }, requiredModuleIds);
+  await runtime.start(containerId);
+
+  const updated = store.upsert({
+    ...instance,
+    containerId,
+    unprivilegedActive: false, // this container is now the plain privileged one
+    requiredModuleIds,
+    gpuMode: img.gpuMode,
+    needsHwsimWifi: !!img.needsHwsimWifi || requiredModuleIds.includes('wifi-interno'),
+    hasGapps: !!img.hasGapps || requiredModuleIds.includes('gapps'),
+    hwencAndroid: hwencAndroidRecord(requiredModuleIds, img.androidVersion),
+  });
+  const reconciled = await reconcileDeviceProfile(updated);
+  scheduleWifiFixes(reconciled);
+  meminfoFix.scheduleRefresh(reconciled);
+  moduleRunner.scheduleRuntimeFixups(requiredModuleIds, containerId, { androidVersion: img.androidVersion });
+  moduleScheduler.start(reconciled.id, containerId, requiredModuleIds);
+  if (reconciled.hasGapps) androidIdentity.scheduleFetch(reconciled.id);
   await applyKnockGuards(reconciled);
   return reconciled;
 }
@@ -672,7 +1045,7 @@ router.post('/:id/device-profile', async (req, res) => {
       ? await applyAndRestartDeviceProfile(instance, img, normalized)
       : store.upsert({ ...instance, deviceProfile: normalized });
 
-    res.json(await withRuntimeStatus(updated));
+    res.json(await withRuntimeStatus(updated, req.user));
   } catch (e) {
     sendError(res, e);
   }
@@ -699,7 +1072,7 @@ router.put('/:id/name', async (req, res) => {
       throw httpError('"name" must be lowercase letters, digits and hyphens (1-40 characters, not starting with a hyphen)', 400);
     }
     if (name === instance.name) {
-      res.json(await withRuntimeStatus(instance));
+      res.json(await withRuntimeStatus(instance, req.user));
       return;
     }
     if (store.readAll().some((i) => i.id !== instance.id && i.name === name)) {
@@ -713,7 +1086,33 @@ router.put('/:id/name', async (req, res) => {
       }
     }
     const updated = store.upsert({ ...instance, name });
-    res.json(await withRuntimeStatus(updated));
+    res.json(await withRuntimeStatus(updated, req.user));
+  } catch (e) {
+    sendError(res, e);
+  }
+});
+
+// #70: change an instance's sandbox mode after creation. ADMIN-ONLY on purpose -- the soft policy
+// is that a non-admin may RUN a privileged instance handed to them, but only an admin decides the
+// privileged-ness; letting an operator re-pin their own instance to 'privileged' would be exactly
+// the self-escalation the model avoids. The change only persists the tri-state; the actual
+// container flip happens on the next (re)start through the cross-over (recreate{Un,}privileged
+// Runtime), so a running instance whose resolved target now differs from its live container is
+// reported with restartNeededToApply.
+router.put('/:id/sandbox-mode', async (req, res) => {
+  const instance = store.get(req.params.id);
+  if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
+  try {
+    permissions.assertCan(req.user, 'configure', instance);
+    if (!req.user || req.user.role !== 'admin') {
+      throw httpError("Only an admin can change an instance's sandbox mode.", 403);
+    }
+    if (req.body.unprivileged === undefined) throw httpError('"unprivileged" (the sandbox mode) is required.', 400);
+    const unprivilegedMode = unprivilegedLifecycle.parseMode(req.body.unprivileged); // throws 400 on a bad value
+    const updated = store.upsert({ ...instance, unprivilegedMode });
+    const restartNeededToApply = unprivilegedLifecycle.isUnprivileged(updated) !== unprivilegedLifecycle.isActiveUnprivileged(updated);
+    const payload = await withRuntimeStatus(updated, req.user);
+    res.json({ ...payload, restartNeededToApply });
   } catch (e) {
     sendError(res, e);
   }
@@ -808,7 +1207,7 @@ router.post('/:id/resources', async (req, res) => {
       swapMb,
       cpusetCpus: resources.cpusetCpus !== undefined ? resources.cpusetCpus : instance.cpusetCpus,
     });
-    const withStatus = await withRuntimeStatus(updated);
+    const withStatus = await withRuntimeStatus(updated, req.user);
     // 1.0.0-rc.5: the CPU count Android sees follows a live cpuset change right away (cpuFix.applyLive).
     // `androidCpus: 'next-start'` on a running instance tells the UI to offer a restart instead.
     if (resources.cpusetCpus !== undefined && withStatus.status === 'running') {
@@ -838,7 +1237,7 @@ router.put('/:id/owners', async (req, res) => {
     }
     const deduped = [...new Set(ownerIds)];
     const updated = store.upsert({ ...instance, ownerId: deduped });
-    res.json(await withRuntimeStatus(updated));
+    res.json(await withRuntimeStatus(updated, req.user));
   } catch (e) {
     sendError(res, e);
   }
@@ -866,7 +1265,7 @@ router.put('/:id/created-by', async (req, res) => {
       throw httpError('Only an admin can attribute this instance\'s quota to someone other than themselves', 403);
     }
     const updated = store.upsert({ ...instance, createdId });
-    res.json(await withRuntimeStatus(updated));
+    res.json(await withRuntimeStatus(updated, req.user));
   } catch (e) {
     sendError(res, e);
   }
@@ -933,6 +1332,33 @@ router.post('/:id/display', async (req, res) => {
 
     const info = instance.containerId ? await runtime.inspect(instance.containerId).catch(() => null) : null;
     const wasRunning = info?.State?.Status === 'running';
+
+    // #70: an unprivileged instance must NOT be rebuilt by the plain privileged recreate below --
+    // that would silently drop its sandbox (Privileged container, no CapDrop). Persist the new
+    // config and hand off: if it was running, recreateUnprivilegedRuntime tears the old sandbox
+    // down and builds a fresh one (loops + slice limits) from these values; if it was stopped, the
+    // container is NOT touched at all -- every unprivileged (re)start recreates from scratch anyway
+    // (fresh loop reservation), so the next /start will build the sandbox with exactly these values.
+    if (unprivilegedLifecycle.isUnprivileged(instance)) {
+      const staged = store.upsert({
+        ...instance,
+        display,
+        adbPort,
+        bindHosts,
+        gpuMode: img.gpuMode,
+        requiredModuleIds,
+        needsHwsimWifi: !!img.needsHwsimWifi || requiredModuleIds.includes('wifi-interno'),
+        hasGapps: !!img.hasGapps || requiredModuleIds.includes('gapps'),
+        hwencAndroid: hwencAndroidRecord(requiredModuleIds, img.androidVersion),
+        deviceProfileApplied: null,
+        watchdogPaused: moduleScheduler.defaultPauseForNewModules(instance.watchdogPaused, requiredModuleIds),
+      });
+      const result = (wasRunning && !staged.locked)
+        ? await recreateUnprivilegedRuntime(staged)
+        : staged;
+      res.json(await withRuntimeStatus(result, req.user));
+      return;
+    }
 
     // `containerId` can already be null here -- a PREVIOUS call to this route may have
     // removed the old container and then failed before create() finished (found for real:
@@ -1068,7 +1494,7 @@ router.post('/:id/display', async (req, res) => {
       await applyKnockGuards(updated);
     }
 
-    res.json(await withRuntimeStatus(updated));
+    res.json(await withRuntimeStatus(updated, req.user));
   } catch (e) {
     sendError(res, e);
   }
@@ -1097,7 +1523,7 @@ router.put('/:id/knock-hosts', async (req, res) => {
       for (const host of before) if (!after.has(host)) await fwknop.removeGuardRules(containerIp, host, instance.adbPort);
     }
     const updated = store.upsert({ ...instance, knockRequiredHosts });
-    res.json(await withRuntimeStatus(updated));
+    res.json(await withRuntimeStatus(updated, req.user));
   } catch (e) {
     sendError(res, e);
   }
@@ -1455,6 +1881,9 @@ router.delete('/:id', async (req, res) => {
     await runtime.remove(instance.containerId, { force: true });
     if (instance.volumeName) await runtime.removeVolume(instance.volumeName);
     meminfoFix.cleanup(instance.volumeName);
+    // #70: drop the instance's assembled /system overlay payload (arm-translation/gapps, hundreds
+    // of MB). No-op for a privileged or payload-less instance.
+    if (instance.sandboxId) unprivilegedLifecycle.cleanupPayload(instance.sandboxId);
     crashLogs.cleanup(instance.id);
     require('../lib/appEvents').cleanup(instance.id);
     videoSessions.cleanup(instance.id);
@@ -1486,7 +1915,7 @@ router.post('/:id/lock', async (req, res) => {
     const locked = { at: new Date().toISOString(), by: req.user?.username || req.user?.name || req.user?.id || 'admin (local)', reason };
     const updated = store.upsert({ ...instance, locked });
     console.log(`[instances] "${instance.name}" locked by ${locked.by || '?'}${running ? ' (it was running: stopped)' : ''}: ${reason || 'no reason'}`);
-    res.json(await withRuntimeStatus(updated));
+    res.json(await withRuntimeStatus(updated, req.user));
   } catch (e) {
     sendError(res, e);
   }
@@ -1500,7 +1929,7 @@ router.post('/:id/unlock', async (req, res) => {
     const { locked, ...rest } = instance;
     const updated = store.upsert({ ...rest, locked: null });
     console.log(`[instances] "${instance.name}" unlocked by ${req.user?.username || req.user?.name || req.user?.id || 'admin (local)'}`);
-    res.json(await withRuntimeStatus(updated));
+    res.json(await withRuntimeStatus(updated, req.user));
   } catch (e) {
     sendError(res, e);
   }

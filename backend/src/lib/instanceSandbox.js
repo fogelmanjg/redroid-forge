@@ -1,0 +1,133 @@
+'use strict';
+
+// #70 -- builds the Docker create config for an UNPRIVILEGED instance: the opposite of
+// `Privileged: true`. Everything the instance is allowed is named explicitly, and the enforced
+// resource ceiling lives on a parent slice above the instance's cgroup namespace (set by
+// instanceCgroup.js after start), so the instance cannot raise its own limits.
+//
+// The AppArmor profiles (redroid-forge-instance-setup / redroid-forge-instance) must already be
+// loaded in the host kernel (loaded via the #71 helper); here they are referenced by name. The
+// seccomp profile is a JSON file whose CONTENT is inlined into SecurityOpt -- the Docker daemon
+// does not read a client-side path the way the `docker` CLI does.
+//
+// Assets live in backend/assets/instance-sandbox/ and are bind-mounted read-only into the
+// container under /.redroid-forge/; a static busybox is the entrypoint and runs setup.sh, which
+// fakes everything host-global on tmpfs and then execs Android's init under the strict profile.
+
+const fs = require('fs');
+const path = require('path');
+
+const ASSET_DIR = process.env.REDROID_FORGE_SANDBOX_ASSET_DIR
+  || path.join(__dirname, '..', '..', 'assets', 'instance-sandbox');
+// Where the SAME assets live on the HOST. When the forge runs in a container its code path
+// (ASSET_DIR, e.g. /app/backend/...) is NOT a valid Docker bind source -- the daemon resolves bind
+// sources on the host. The seccomp JSON is read in-container (readFileSync, ASSET_DIR); setup.sh is
+// BIND-mounted, so its source must be the host path. Same split meminfoFix.js relies on. Defaults
+// to ASSET_DIR (forge run directly on the host, where the two coincide).
+const ASSET_DIR_HOST = process.env.REDROID_FORGE_SANDBOX_ASSET_DIR_HOST || ASSET_DIR;
+const BUSYBOX_HOST = process.env.REDROID_FORGE_BUSYBOX || '/usr/bin/busybox';
+
+// Capabilities added back after dropping ALL. Two groups, kept as one sorted constant so a Doctor
+// check / test can assert nothing silently crept in:
+//   1. Docker's DEFAULT runtime set -- the baseline Android's init itself needs and which
+//      `CapDrop:[ALL]` would otherwise remove. CONFIRMED (#70, 11/12): without CHOWN, init's
+//      StartPropertyService lchown of /dev/socket/property_service_for_system fails EPERM ->
+//      InitFatalReboot; SETGID (setgroups), SETUID, FOWNER, MKNOD are needed the same way.
+//   2. The extras redroid/Android needs ON TOP of that baseline (SYS_ADMIN for its own mounts,
+//      SYS_PTRACE, NET_ADMIN, etc.). PERFMON is deliberately NOT here (see the design doc).
+// Deliberately still dropped (not in either group): PERFMON, SYS_MODULE, SYS_RAWIO, SYS_BOOT,
+// SYS_TIME, SYS_PACCT, MAC_ADMIN/OVERRIDE, BPF, CHECKPOINT_RESTORE, LINUX_IMMUTABLE, SYS_TTY_CONFIG.
+const CAPS = [
+  // group 1: Docker default baseline
+  'AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD',
+  'NET_BIND_SERVICE', 'NET_RAW', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT',
+  // group 2: redroid/Android extras
+  'AUDIT_CONTROL', 'BLOCK_SUSPEND', 'DAC_READ_SEARCH', 'IPC_LOCK', 'NET_ADMIN', 'SYSLOG',
+  'SYS_ADMIN', 'SYS_NICE', 'SYS_PTRACE', 'SYS_RESOURCE', 'WAKE_ALARM',
+];
+
+const PROFILE_SETUP = 'redroid-forge-instance-setup';
+const PROFILE_STRICT = 'redroid-forge-instance';
+const SECCOMP_FILE = 'redroid-forge-instance.seccomp.json';
+const SETUP_FILE = 'setup.sh';
+
+// In-container asset paths (must match setup.sh's own `$RF` and shebang).
+const RF = '/.redroid-forge';
+const C_BUSYBOX = `${RF}/busybox`;
+const C_SETUP = `${RF}/setup.sh`;
+const C_PAYLOAD = `${RF}/payload`;
+
+// Boot args redroid needs to pick the real GPU composer (without them ro.hardware=unknown and it
+// falls back to framebuffer -- cost ~1 h in the experiment to find).
+const REQUIRED_BOOT_ARGS = ['qemu=1', 'androidboot.hardware=redroid'];
+
+function sliceName(instanceId) {
+  // systemd slice naming: no dots inside the unit name. instanceId is hex, safe as-is.
+  return `redroid-forge-${instanceId}.slice`;
+}
+
+function securityOpt({ assetDir = ASSET_DIR } = {}) {
+  const seccomp = fs.readFileSync(path.join(assetDir, SECCOMP_FILE), 'utf8');
+  // AppArmor: the container ENTERS under the setup profile; setup.sh switches to the strict one
+  // for Android via /proc/self/attr/.../exec. seccomp: inline JSON content, not a path.
+  return [`seccomp=${seccomp}`, `apparmor=${PROFILE_SETUP}`];
+}
+
+// The sandbox-specific HostConfig fields, to merge over the base create config. `loopRules` comes
+// from loopReservation.reserve(); `renderNode` is the host render node (host GPU mode); the binder
+// binds (c 238) come from the caller as Binds + the device-cgroup rule added here.
+function hostConfig({
+  instanceId, loopRules = [], renderNode = '/dev/dri/renderD128', assetDir = ASSET_DIR,
+  extraDevices = [], extraDeviceRules = [],
+}) {
+  const devices = [
+    { PathOnHost: '/dev/loop-control', PathInContainer: '/dev/loop-control', CgroupPermissions: 'rwm' },
+    { PathOnHost: renderNode, PathInContainer: renderNode, CgroupPermissions: 'rwm' },
+    { PathOnHost: '/dev/dma_heap/system', PathInContainer: '/dev/dma_heap/system', CgroupPermissions: 'rwm' },
+    // redroid's init logs its whole boot to /dev/kmsg; a privileged container has the host's. Give
+    // it explicitly (char 1:11) so init behaves as it does privileged and the boot is visible in
+    // the host ring buffer.
+    { PathOnHost: '/dev/kmsg', PathInContainer: '/dev/kmsg', CgroupPermissions: 'rwm' },
+    ...extraDevices,
+  ];
+  return {
+    Privileged: false,
+    CapDrop: ['ALL'],
+    CapAdd: [...CAPS],
+    SecurityOpt: securityOpt({ assetDir }),
+    CgroupnsMode: 'private',
+    CgroupParent: sliceName(instanceId),
+    // The forge owns every (re)start through bootQueue.js -- Docker must not restart on its own
+    // (it would relaunch with a stale loop range and all at once on host boot).
+    RestartPolicy: { Name: 'no' },
+    Devices: devices,
+    // binder is bind-mounted (char major 238), loops are the reserved minors.
+    DeviceCgroupRules: ['c 238:* rmw', ...loopRules, ...extraDeviceRules],
+  };
+}
+
+// Entrypoint + Cmd that run setup.sh (which execs /init with these boot args). REQUIRED_BOOT_ARGS
+// are prepended if absent.
+function entrypoint() { return [C_BUSYBOX]; }
+function wrapCmd(bootArgs = []) {
+  const missing = REQUIRED_BOOT_ARGS.filter((a) => !bootArgs.includes(a));
+  return ['sh', C_SETUP, ...missing, ...bootArgs];
+}
+
+// Read-only binds for the assets. Sources are HOST paths (the daemon resolves bind sources on the
+// host, not in the forge's own container): busybox and setup.sh from the host asset dir, and
+// `payloadDir` (already a host path from payloadAssembly) for the assembled /system payload, or
+// null when the instance has no payload modules (then no overlay runs).
+function assetBinds({ assetDirHost = ASSET_DIR_HOST, payloadDir = null } = {}) {
+  const binds = [
+    `${BUSYBOX_HOST}:${C_BUSYBOX}:ro`,
+    `${path.join(assetDirHost, SETUP_FILE)}:${C_SETUP}:ro`,
+  ];
+  if (payloadDir) binds.push(`${payloadDir}:${C_PAYLOAD}:ro`);
+  return binds;
+}
+
+module.exports = {
+  CAPS, PROFILE_SETUP, PROFILE_STRICT, SECCOMP_FILE, REQUIRED_BOOT_ARGS,
+  ASSET_DIR, sliceName, securityOpt, hostConfig, entrypoint, wrapCmd, assetBinds,
+};

@@ -1,0 +1,61 @@
+'use strict';
+
+// Client for the redroid-forge privileged helper (#71) -- see helper/redroid-forge-helper.js. The
+// forge's own container is to stop being root-equivalent on the host; the root operations an
+// unprivileged instance (#70) needs are done by that separate, validating helper, reached here over
+// its unix socket (bound read-only into the forge's container at the same path).
+//
+// Every call is a single newline-delimited JSON request + one reply. If the socket is not there or
+// the helper is unreachable, these reject with a typed error (`code: 'HELPER_UNAVAILABLE'`) so the
+// caller can degrade gracefully -- an unprivileged instance still BOOTS without its slice ceiling
+// applied (the limit is a capacity/isolation guarantee, not a boot requirement), it is just logged
+// loudly. The real enforcement is on once the helper is installed and running.
+
+const net = require('net');
+
+const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge/helper.sock';
+const TIMEOUT_MS = Number(process.env.REDROID_FORGE_HELPER_TIMEOUT_MS || 5000);
+
+function unavailable(message) {
+  return Object.assign(new Error(message), { code: 'HELPER_UNAVAILABLE' });
+}
+
+// Send one request object, resolve with the helper's reply object. `opts.socketPath`/`opts.connect`
+// are injectable for tests (no real socket needed).
+function request(req, opts = {}) {
+  const socketPath = opts.socketPath || SOCKET_PATH;
+  const connect = opts.connect || ((p) => net.createConnection(p));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, arg) => { if (!settled) { settled = true; try { conn.destroy(); } catch { /* noop */ } fn(arg); } };
+    const conn = connect(socketPath);
+    let buf = '';
+    const timer = setTimeout(() => done(reject, unavailable(`helper did not answer within ${TIMEOUT_MS}ms`)), TIMEOUT_MS);
+    conn.on('connect', () => conn.write(`${JSON.stringify(req)}\n`));
+    conn.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl === -1) return;
+      clearTimeout(timer);
+      let resp;
+      try { resp = JSON.parse(buf.slice(0, nl)); } catch { return done(reject, new Error('malformed reply from helper')); }
+      if (resp && resp.ok) return done(resolve, resp);
+      return done(reject, new Error(`helper refused: ${resp && resp.error ? resp.error : 'unknown error'}`));
+    });
+    conn.on('error', (e) => { clearTimeout(timer); done(reject, unavailable(`helper socket error: ${e.code || e.message}`)); });
+    conn.on('end', () => { clearTimeout(timer); if (!settled) done(reject, new Error('helper closed the connection with no reply')); });
+  });
+}
+
+async function ping(opts = {}) { return request({ op: 'ping' }, opts); }
+
+// Write the real memory/cpuset ceiling on the instance's parent slice. `limits` =
+// { memoryMb, swapMb, cpusetCpus } (same shape as instanceCgroup). Matches the signature
+// instanceCgroup.applyLimits had, so withBootWindow can call either.
+async function applyLimits(sandboxId, limits = {}, opts = {}) {
+  return request({ op: 'apply-limits', sandboxId, ...limits }, opts);
+}
+
+async function loadApparmor(opts = {}) { return request({ op: 'load-apparmor' }, opts); }
+
+module.exports = { request, ping, applyLimits, loadApparmor, SOCKET_PATH };

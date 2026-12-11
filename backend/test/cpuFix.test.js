@@ -30,6 +30,15 @@ test('ensure copies the CPU list and the .rc, and never throws', async () => {
   assert.strictEqual(copies.length, 2);
 });
 
+test('ensure with skipRc (#70 unprivileged) copies ONLY the list, not the .rc', async () => {
+  const copies = [];
+  await cpuFix.ensure({ name: 'sbx', containerId: 'c1', cpusetCpus: '0,1' },
+    { copyIn: async (content, dest) => copies.push([dest, content]), skipRc: true });
+  assert.strictEqual(copies.length, 1);
+  assert.deepStrictEqual(copies[0], [cpuFix.LIST_TARGET, '0-1\n']);
+  assert.strictEqual(copies.some(([dest]) => dest === cpuFix.RC_TARGET), false);
+});
+
 
 // applyLive (1.0.0-rc.5): a live cpuset change rewrites the list in place so Android sees it now.
 test('applyLive: bind present -> rewrites the list in place, returns "now"', async () => {

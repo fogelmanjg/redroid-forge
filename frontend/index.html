@@ -233,6 +233,18 @@ gunzip -c image.tar.gz | docker load</pre>
             <button type="button" id="settings-hwenc-daemon-restart" data-i18n="settings.hwencDaemon.restart">Restart daemon</button>
           </div>
         </fieldset>
+        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+          <legend data-i18n="settings.defaultSandbox.legend">Default isolation for new / "forge default" instances</legend>
+          <p class="muted" data-i18n="settings.defaultSandbox.hint"></p>
+          <label><span data-i18n="settings.defaultSandbox.label">Forge-wide default</span>
+            <select id="settings-default-unprivileged">
+              <option value="" data-i18n="settings.defaultSandbox.auto">Automatic (environment)</option>
+              <option value="unprivileged" data-i18n="settings.defaultSandbox.unprivileged">Unprivileged (sandbox)</option>
+              <option value="privileged" data-i18n="settings.defaultSandbox.privileged">Privileged (root-equivalent)</option>
+            </select>
+          </label>
+          <p class="muted" data-i18n="settings.defaultSandbox.applyHint"></p>
+        </fieldset>
         <fieldset class="display-fields" style="grid-template-columns: 1fr 1fr;">
           <legend data-i18n="settings.adbPortRange.legend">ADB port range</legend>
           <p class="muted" data-i18n="settings.adbPortRange.hint" style="grid-column: 1 / -1;"></p>
@@ -331,6 +343,18 @@ gunzip -c image.tar.gz | docker load</pre>
         <label class="contract-checkbox"><input type="checkbox" name="venus3d" id="chk-venus3d" />
           <span data-i18n="new.venus3d">Real 3D acceleration (NVIDIA)</span></label>
         <p id="venus3d-status" class="muted" hidden></p>
+      </fieldset>
+      <fieldset class="display-fields" id="new-instance-sandbox" hidden>
+        <legend data-i18n="new.sandboxLegend">Isolation (admin only)</legend>
+        <label><span data-i18n="new.sandboxMode">Sandbox</span>
+          <select name="unprivileged">
+            <option value="default" data-i18n="new.sandboxDefault">Forge default</option>
+            <option value="unprivileged" data-i18n="new.sandboxUnprivileged">Unprivileged (sandbox)</option>
+            <option value="privileged" data-i18n="new.sandboxPrivileged">Privileged (root-equivalent)</option>
+          </select>
+        </label>
+        <p class="muted" data-i18n="new.sandboxNote">"Forge default" follows the forge-wide setting at each start. "Privileged" runs root-equivalent on the host -- prefer the sandbox unless something needs it.</p>
+        <p id="new-instance-sandbox-warn" class="resources-warn resources-warn-error" hidden data-i18n="new.sandboxPrivilegedWarn">! Privileged = root-equivalent on the host: a container escape would own the machine.</p>
       </fieldset>
       <label><span data-i18n="new.encodeLabel">Hardware encode</span>
         <select name="encode" id="select-encode">

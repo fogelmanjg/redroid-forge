@@ -86,6 +86,16 @@ services:
       # the Docker socket, so this also has to be a real HOST path, bound at the SAME path on
       # both sides, not a container-internal one.
       - REDROID_FORGE_MEMINFO_FIX_DIR=${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}
+      # #70: per-instance /system overlay payloads (arm-translation, gapps). Same host==container
+      # requirement as meminfo above -- the forge assembles here AND Docker binds it as the overlay
+      # source, which it resolves on the HOST. Bound at the same path on both sides below.
+      - REDROID_FORGE_PAYLOAD_ROOT=${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}
+      # #70 rollout: the forge-wide default sandbox for instances left at mode 'default'. Off
+      # (privileged) here so prod keeps today's behavior exactly until the whole fleet is validated;
+      # flip it to true to migrate every 'default' instance into the unprivileged sandbox on its
+      # next boot. Instances pinned 'privileged'/'unprivileged' ignore this. dev sets it on its own
+      # in docker-compose.override.yml (dev != prod).
+      - REDROID_FORGE_DEFAULT_UNPRIVILEGED=${REDROID_FORGE_DEFAULT_UNPRIVILEGED:-false}
       # Access control (docs/ROADMAP.md Phase 7) -- "none" (default) is today's behavior
       # unchanged, no login, everyone sees/does everything. "local" turns on the built-in
       # account store (backend/src/lib/userStore.js, data persisted under
@@ -161,6 +171,13 @@ services:
       # this, `cat /proc/self/cgroup` inside here shows "0::/", a private namespace with no
       # sibling containers visible at all, and every refresh tick silently no-ops).
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      # #71 privileged helper's socket dir: the forge reaches it here to apply an unprivileged
+      # instance's (#70) cgroup slice ceiling and load its AppArmor profiles -- the two root
+      # operations the forge's own container cannot do (/sys/fs/cgroup above is read-only). The
+      # helper runs on the host (helper/redroid-forge-helper.service). If it is not installed the
+      # dir is just empty and the forge degrades gracefully (Doctor's "Privileged helper" check
+      # warns); privileged instances are unaffected.
+      - /run/redroid-forge:/run/redroid-forge
       - ./backend/data:/app/backend/data
       # Optional bind (same source and destination path, integrate.js resolves
       # paths relative to REDROID_HWENC_ARTIFACTS_DIR above) -- if the
@@ -175,6 +192,8 @@ services:
       - ${REDROID_FORGE_VIRTWIFI_KO_PATH:-/dev/null}:${REDROID_FORGE_VIRTWIFI_KO_PATH:-/dev/null}:ro
       - ${REDROID_FORGE_BACKUPS_DIR:-${PWD}/backend/data/backups}:${REDROID_FORGE_BACKUPS_DIR:-${PWD}/backend/data/backups}
       - ${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}:${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}
+      # #70 payload overlays -- same host==container bind as meminfo right above.
+      - ${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}:${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}
     restart: unless-stopped
     # 1.0.0-beta.8: Docker's own log of this container is capped (it had no limit) -- and it is
     # deleted on every update anyway, when the container is recreated. The history that survives

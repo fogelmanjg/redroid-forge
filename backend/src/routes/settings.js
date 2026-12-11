@@ -89,8 +89,14 @@ router.put('/', async (req, res) => {
   if (!permissions.canManageSettings(req.user)) return res.status(403).json({ error: 'Admin only' });
   const {
     backupDir, networkInterfaceOverrides, appBindHosts, operatorPoolMaxVcpus, operatorPoolMaxMemoryMb, encodeBackend,
-    adbPortStart, adbPortEnd, adbHost, backupKeepPerInstance, videoSessionMemoryMb,
+    adbPortStart, adbPortEnd, adbHost, backupKeepPerInstance, videoSessionMemoryMb, defaultUnprivileged,
   } = req.body || {};
+  // #70: the forge-wide default sandbox. true = unprivileged, false = privileged, null = clear the
+  // UI override (fall back to REDROID_FORGE_DEFAULT_UNPRIVILEGED). No hot-apply: it is read fresh on
+  // each instance (re)start, so persisting is enough.
+  if (defaultUnprivileged !== undefined && defaultUnprivileged !== null && typeof defaultUnprivileged !== 'boolean') {
+    return res.status(400).json({ error: 'defaultUnprivileged must be true, false, or null (clear the override)' });
+  }
   if (videoSessionMemoryMb !== undefined && !(Number.isInteger(videoSessionMemoryMb) && videoSessionMemoryMb >= 0 && videoSessionMemoryMb <= 4096)) {
     return res.status(400).json({ error: 'videoSessionMemoryMb must be an integer from 0 (off) to 4096' });
   }
@@ -168,6 +174,7 @@ router.put('/', async (req, res) => {
   if (adbPortEnd !== undefined) patch.adbPortEnd = adbPortEnd === '' ? null : adbPortEnd;
   if (adbHost !== undefined) patch.adbHost = adbHost ? adbHost.trim() : null;
   if (backupKeepPerInstance !== undefined) patch.backupKeepPerInstance = backupKeepPerInstance;
+  if (defaultUnprivileged !== undefined) patch.defaultUnprivileged = defaultUnprivileged === null ? null : !!defaultUnprivileged;
   const beforeVideoMemory = settings.get().videoSessionMemoryMb;
   if (videoSessionMemoryMb !== undefined) patch.videoSessionMemoryMb = videoSessionMemoryMb;
   const updated = settings.update(patch);
