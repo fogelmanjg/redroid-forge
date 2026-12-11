@@ -739,6 +739,10 @@ async function bootUnprivileged({
       });
       try {
         await moduleRunner.integrate(injectIds, cid, payloadCtx);
+        // cpuFix: copy the CPU-list file into /vendor (NO .rc -- setup.sh does the bind under the
+        // setup profile; the strict profile forbids Android's init from binding over /sys/devices).
+        // psiFix needs no file: setup.sh binds the instance's own cgroup memory.pressure directly.
+        await cpuFix.ensure({ containerId: cid, name, cpusetCpus: resources.cpusetCpus }, { skipRc: true });
       } catch (e) {
         await runtime.remove(cid, { force: true }).catch(() => {});
         if (removeVolumeOnFail) await runtime.removeVolume(volumeName).catch(() => {});

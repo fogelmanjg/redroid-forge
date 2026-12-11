@@ -64,6 +64,22 @@ $X mount -t proc -o nosuid,nodev,noexec,hidepid=invisible,gid=3009 proc /proc
 # /vendor/.redroid-forge-meminfo at create -- only the final bind moves here.
 [ -f /vendor/.redroid-forge-meminfo ] && $X mount -o bind /vendor/.redroid-forge-meminfo /proc/meminfo
 
+# cpuFix (cpuFix.js) + psiFix (psiFix.js): same story as meminfo. The strict profile denies Android's
+# init the binds these need (onto /sys/devices/** and `mount -> /proc/**`), so they are done here,
+# under the setup profile, before Android starts -- NOT as the Android .rc the privileged path uses.
+#  - CPU count: Android reads /sys/devices/system/cpu/{online,possible,present}, which leak the
+#    HOST's cpu list; the forge copies this instance's real list to /vendor before start, bind it
+#    over the three. No file (unpinned instance) -> nothing to do, the host list is already correct.
+if [ -f /vendor/etc/redroid-forge-cpus ]; then
+  for f in online possible present; do
+    $X mount -o bind /vendor/etc/redroid-forge-cpus /sys/devices/system/cpu/$f
+  done
+fi
+#  - Memory PRESSURE: lmkd reads /proc/pressure/memory, which is the whole HOST's; bind the
+#    instance's OWN cgroup v2 memory.pressure over it (the cgroupns-private root is this instance's
+#    cgroup). Unconditional -- every instance needs it, and there is no per-instance file.
+[ -f /sys/fs/cgroup/memory.pressure ] && $X mount -o bind /sys/fs/cgroup/memory.pressure /proc/pressure/memory
+
 # /proc/sys outside net.*: copies on tmpfs. Android writes these; the host's are never reached.
 $X mkdir -p $RF-sys
 for d in abi crypto debug dev fs kernel user vm; do
