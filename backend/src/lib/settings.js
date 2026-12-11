@@ -86,6 +86,13 @@ const DEFAULTS = {
   trustLoopback: null,
   // #59: legacy "any site may frame the UI" -- null until decided at startup (frameAncestors.js).
   frameAnyOrigin: null,
+  // #70: the forge-wide default sandbox for instances left at mode 'default'. Same null-means-
+  // "never touched through the UI" precedence as the fields above: null falls back to
+  // REDROID_FORGE_DEFAULT_UNPRIVILEGED (off/privileged if unset), and once an admin sets it in the
+  // UI (even to false) that wins. true = default to the unprivileged sandbox, false = privileged.
+  // Read fresh on every (re)start by unprivilegedLifecycle.globalDefaultUnprivileged(), so flipping
+  // it migrates every 'default' instance on its next boot -- no app restart needed.
+  defaultUnprivileged: null,
 };
 
 function get(file = settingsFile()) {

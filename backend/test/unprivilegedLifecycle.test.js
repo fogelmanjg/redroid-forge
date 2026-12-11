@@ -7,7 +7,13 @@ const os = require('node:os');
 // PAYLOAD_ROOT is read at module load; point it at a writable temp dir before requiring, so the
 // cleanupPayload test does not need (root-owned) backend/data/payloads.
 process.env.REDROID_FORGE_PAYLOAD_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-payload-test-'));
+// globalDefaultUnprivileged() reads settings.get().defaultUnprivileged first (then the env). Point
+// settings at a dedicated temp file so these tests never see this host's real settings.json and can
+// exercise the settings-vs-env precedence deterministically.
+const SETTINGS_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rf-settings-test-')), 'settings.json');
+process.env.REDROID_FORGE_SETTINGS_FILE = SETTINGS_FILE;
 const ul = require('../src/lib/unprivilegedLifecycle');
+const settings = require('../src/lib/settings');
 
 test('cleanupPayload removes the instance payload dir and is a no-op when absent', () => {
   const id = `test-cleanup-${process.pid}`;
@@ -42,6 +48,23 @@ test("isUnprivileged: 'default' (and legacy/empty) defers to the global, read fr
     assert.equal(ul.isUnprivileged({ unprivilegedMode: 'default' }), true); // same instance, global flipped
     assert.equal(ul.isUnprivileged({}), true);
   } finally { process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = prev; }
+});
+
+test('globalDefaultUnprivileged: the UI setting wins over the env once set (even to false)', () => {
+  const prevEnv = process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED;
+  try {
+    process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = 'true'; // env says unprivileged
+    settings.update({ defaultUnprivileged: false }); // but the admin pinned privileged in the UI
+    assert.equal(ul.isUnprivileged({ unprivilegedMode: 'default' }), false, 'UI false beats env true');
+    settings.update({ defaultUnprivileged: true });
+    process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = 'false';
+    assert.equal(ul.isUnprivileged({ unprivilegedMode: 'default' }), true, 'UI true beats env false');
+    settings.update({ defaultUnprivileged: null }); // cleared -> falls back to the env again
+    assert.equal(ul.isUnprivileged({ unprivilegedMode: 'default' }), false, 'null falls back to env (false)');
+  } finally {
+    process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED = prevEnv;
+    settings.update({ defaultUnprivileged: null });
+  }
 });
 
 test('isUnprivileged: a legacy record (bare unprivileged:true) is honoured as a pin', () => {

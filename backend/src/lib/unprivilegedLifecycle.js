@@ -19,6 +19,7 @@ const bootQueue = require('./bootQueue');
 const loopReservation = require('./loopReservation');
 const forgeHelper = require('./forgeHelper');
 const payloadAssembly = require('./payloadAssembly');
+const settings = require('./settings');
 
 // Where per-instance /system payloads are assembled. This path is used BOTH as an fs write target
 // (the forge assembles here) AND, via instanceSandbox.assetBinds, as a Docker bind SOURCE for the
@@ -38,11 +39,16 @@ const PAYLOAD_ROOT = process.env.REDROID_FORGE_PAYLOAD_ROOT
 const UNPRIVILEGED_MODES = ['privileged', 'unprivileged', 'default'];
 const DEFAULT_MODE = 'default';
 
-// The forge-wide default, applied to every 'default' instance. Off (privileged) unless the env says
-// otherwise, so a host that never sets it keeps today's behaviour exactly. dev and prod set it
-// independently (docker-compose.override.yml vs docker-compose.yml). Read fresh on every call so a
-// 'default' instance follows the current value on its next boot, never a value frozen at create.
+// The forge-wide default, applied to every 'default' instance. Resolution, same precedence as the
+// other settings (authMode, encodeBackend, ...): the UI-chosen value in settings.json wins once an
+// admin has set it (even to false); until then (null) it falls back to the env
+// REDROID_FORGE_DEFAULT_UNPRIVILEGED (off/privileged if unset), so a host that never touches either
+// keeps today's behaviour exactly. Read fresh on every call so a 'default' instance follows the
+// current value on its next boot, never a value frozen at create. settings.get() swallows read
+// errors (returns {}), so this never throws.
 function globalDefaultUnprivileged() {
+  const ui = settings.get().defaultUnprivileged;
+  if (typeof ui === 'boolean') return ui;
   return /^(1|true|yes|on)$/i.test(String(process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED || ''));
 }
 

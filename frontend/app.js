@@ -3518,6 +3518,9 @@ async function loadSettings() {
     $('#settings-pool-max-vcpus').value = settings.operatorPoolMaxVcpus || '';
     $('#settings-pool-max-memory-mb').value = settings.operatorPoolMaxMemoryMb || '';
     $('#settings-encode-backend').value = settings.encodeBackend || '';
+    // #70 forge-wide default sandbox: true/false/null -> unprivileged/privileged/automatic(env).
+    $('#settings-default-unprivileged').value = settings.defaultUnprivileged === true ? 'unprivileged'
+      : settings.defaultUnprivileged === false ? 'privileged' : '';
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
     $('#settings-adb-host').value = settings.adbHost || '';
     $('#settings-adb-port-end').value = settings.adbPortEnd || '';
@@ -3591,6 +3594,9 @@ $('#settings-form').addEventListener('submit', async (ev) => {
         operatorPoolMaxVcpus: vcpusVal ? Number(vcpusVal) : null,
         operatorPoolMaxMemoryMb: memVal ? Number(memVal) : null,
         encodeBackend: $('#settings-encode-backend').value || null,
+        // #70: '' (automatic/env) -> null, else the chosen word -> boolean.
+        defaultUnprivileged: $('#settings-default-unprivileged').value === 'unprivileged' ? true
+          : $('#settings-default-unprivileged').value === 'privileged' ? false : null,
         adbPortStart: adbStartVal ? Number(adbStartVal) : null,
         adbHost: $('#settings-adb-host').value.trim() || null,
         adbPortEnd: adbEndVal ? Number(adbEndVal) : null,
@@ -3600,6 +3606,8 @@ $('#settings-form').addEventListener('submit', async (ev) => {
     $('#settings-backup-keep').value = settings.backupKeepPerInstance || 0;
     $('#settings-video-memory').value = settings.videoSessionMemoryMb ?? 384;
     $('#settings-encode-backend').value = settings.encodeBackend || '';
+    $('#settings-default-unprivileged').value = settings.defaultUnprivileged === true ? 'unprivileged'
+      : settings.defaultUnprivileged === false ? 'privileged' : '';
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
     $('#settings-adb-host').value = settings.adbHost || '';
     $('#settings-adb-port-end').value = settings.adbPortEnd || '';
