@@ -29,6 +29,7 @@ const fwknop = require('../lib/fwknop');
 const settings = require('../lib/settings');
 const permissions = require('../lib/permissions');
 const quotas = require('../lib/quotas');
+const unprivilegedLifecycle = require('../lib/unprivilegedLifecycle');
 const catalog = require('../../images.json');
 
 const router = express.Router();
@@ -343,6 +344,10 @@ router.post('/', async (req, res) => {
     instanceParams.assertSwapHasLimit(resources.memoryMb, resources.swapMb);
     const gpuModeChoice = instanceParams.parseGpuMode(req.body);
     const bindHosts = instanceParams.parseBindHosts(req.body);
+    // #70: opt-in per instance. Off = today's privileged container, byte for byte. On = the
+    // unprivileged sandbox (CapDrop ALL + seccomp/apparmor + explicit devices; real limits on a
+    // parent cgroup slice). Gated here so prod stays exactly as it was until an instance asks.
+    const unprivileged = req.body.unprivileged === true;
     if (!name || !imageId) throw httpError('name and imageId are required', 400);
     // The same pattern the UI enforces: the name ends up in container and volume names.
     if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) {
@@ -421,6 +426,88 @@ router.post('/', async (req, res) => {
     const createReq = await moduleRunner.prepareCreate(requiredModuleIds);
     binds.push(...createReq.binds);
     cmd.push(...createReq.cmd);
+
+    if (unprivileged) {
+      // #70 unprivileged create. The privileged path below is untouched. The big /system modules
+      // (arm-translation, gapps) go in through the overlay payload; only the small /vendor
+      // injectors still docker-cp between create() and start(). The meminfo /proc bind is NOT
+      // installed via Android init here (installRcTrigger) -- setup.sh does it under the setup
+      // AppArmor profile; the host meminfo file is still bound into /vendor by meminfoFix.prepareBinds
+      // (already in `binds`). Loop reservation + create + start + slice limits run as one exclusive
+      // boot-window section so two instances cannot race for the same lowest-free host loop minors.
+      const sandboxId = unprivilegedLifecycle.newSandboxId();
+      const { injectIds } = unprivilegedLifecycle.splitModules(requiredModuleIds);
+      const payloadCtx = { display: { width: display.width, height: display.height }, androidVersion: img.androidVersion };
+      const payloadDir = await unprivilegedLifecycle.ensurePayload(sandboxId, requiredModuleIds, payloadCtx);
+      const renderNode = unprivilegedLifecycle.renderNodeFor();
+      await moduleRunner.ensureHostInfraReady(requiredModuleIds);
+
+      const containerId = await unprivilegedLifecycle.withBootWindow(
+        { sandboxId, label: `create ${name}`, limits: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus } },
+        async (loopRules) => {
+          const cid = await runtime.create({
+            name: `redroid-${name}`,
+            image: img.dockerImage,
+            cmd,
+            binds,
+            adbPort,
+            bindHosts,
+            unprivileged: true,
+            instanceId: sandboxId,
+            loopRules,
+            renderNode,
+            payloadDir,
+          });
+          try {
+            await moduleRunner.integrate(injectIds, cid, payloadCtx);
+          } catch (e) {
+            await runtime.remove(cid, { force: true }).catch(() => {});
+            await runtime.removeVolume(volumeName).catch(() => {});
+            throw e;
+          }
+          await runtime.start(cid);
+          return cid;
+        },
+      );
+
+      const instance = {
+        id: containerId,
+        name,
+        imageId,
+        dockerImage: img.dockerImage,
+        containerId,
+        unprivileged: true,
+        sandboxId,
+        adbPort,
+        binderSlot: slot,
+        volumeName,
+        needsHwsimWifi: !!img.needsHwsimWifi || requiredModuleIds.includes('wifi-interno'),
+        hasGapps: !!img.hasGapps || requiredModuleIds.includes('gapps'),
+        hwEncCapable: !!img.hwEncCapable,
+        requiredModuleIds,
+        display,
+        gpuMode: img.gpuMode,
+        memoryMb: resources.memoryMb || null,
+        swapMb: resources.swapMb || 0,
+        cpusetCpus: resources.cpusetCpus || null,
+        bindHosts,
+        ownerId: req.user && req.user.id ? [req.user.id] : [],
+        createdId: (req.user && req.user.id) || null,
+        androidId: null,
+        androidIdRegisteredAt: null,
+        createdAt: new Date().toISOString(),
+        watchdogPaused: moduleScheduler.defaultPauseForNewModules(null, requiredModuleIds),
+        hwencAndroid: hwencAndroidRecord(requiredModuleIds, img.androidVersion),
+        maxCachedApps: require('../lib/dedicatedApp').DEFAULT_CACHED_LIMIT,
+      };
+      store.upsert(instance);
+      scheduleWifiFixes(instance);
+      meminfoFix.scheduleRefresh(instance);
+      moduleRunner.scheduleRuntimeFixups(injectIds, containerId, { androidVersion: img.androidVersion });
+      moduleScheduler.start(instance.id, containerId, requiredModuleIds);
+      if (instance.hasGapps) androidIdentity.scheduleFetch(instance.id);
+      return res.status(201).json(await withRuntimeStatus(instance));
+    }
 
     const containerId = await runtime.create({
       name: `redroid-${name}`,

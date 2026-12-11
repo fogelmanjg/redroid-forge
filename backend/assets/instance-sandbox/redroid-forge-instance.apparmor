@@ -1,0 +1,91 @@
+#include <tunables/global>
+
+# redroid-forge: an Android instance without `privileged` (#70, experiment).
+#
+# Android's init needs to mount (its own /proc, tmpfs, APEX images on loop devices, cgroups), so
+# mounting is allowed. What it must never reach is what is global to the host: kernel settings
+# (/proc/sys outside net.*), sysrq, kernel memory, and sysfs/tracefs/debugfs/securityfs. AppArmor
+# checks paths, so these rules also hold on the /proc Android mounts over Docker's.
+
+profile redroid-forge-instance flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  capability,
+  file,
+  umount,
+  mount,
+  pivot_root,
+  signal (send,receive) peer=redroid-forge-instance,
+  signal (receive) peer=unconfined,
+  ptrace (trace,read,tracedby,readby) peer=redroid-forge-instance,
+  unix,
+
+  # --- kernel settings: /proc/sys/{kernel,vm,fs,...} are copies on tmpfs, set up before Android
+  # starts; Android writes those. It must not undo them nor reach the real ones: no new procfs,
+  # no remount or umount under /proc. Only net.* is real (it is per container). ---
+  deny mount fstype=proc,
+  deny remount /proc/**,
+  deny remount /proc/,
+  deny umount /proc/**,
+  deny umount /proc/,
+  deny mount -> /proc/**,
+  deny @{PROC}/sysrq-trigger rwl,
+  deny @{PROC}/kcore rwl,
+  deny @{PROC}/kmem rwl,
+  deny @{PROC}/mem rwl,
+
+  # --- sysfs: read-only except the instance's own cgroup and the fake loop queue files ---
+  deny /sys/{block,bus,class,dev,firmware,hypervisor,kernel,module,power}/** wl,
+  deny /sys/fs/{[^cb]*,c[^g]*,cg[^r]*,b[^p]*,bp[^f]*}/** wl,
+  deny /sys/devices/{[^v]*,v[^i]*,vi[^r]*}/** wl,
+  deny /sys/devices/virtual/{[^b]*,b[^l]*}/** wl,
+  deny umount /sys/devices/virtual/block/,
+
+  # --- no mount may take anything from /proc or /sys elsewhere (a bind of /proc/sys shows the
+  # real one, without the copies), nor change what is mounted there; only the instance's own
+  # cgroup and bpffs may be mounted under /sys ---
+  deny mount /proc/ -> /**,
+  deny mount /proc/** -> /**,
+  deny mount /sys/ -> /**,
+  deny mount /sys/** -> /**,
+  deny remount /sys/,
+  deny remount /sys/**,
+  deny umount /sys/,
+  deny umount /sys/**,
+  deny mount -> /sys/{[^f]*,f[^s]*,fs?*}/**,
+  deny mount -> /sys/fs/{[^cb]*,c[^g]*,cg[^r]*,b[^p]*,bp[^f]*}/**,
+
+  # --- filesystems that are global to the host, at any path ---
+  deny mount fstype=sysfs,
+  deny mount fstype=debugfs,
+  deny mount fstype=tracefs,
+  deny mount fstype=securityfs,
+  deny mount fstype=efivarfs,
+  deny mount fstype=pstore,
+  deny mount fstype=binfmt_misc,
+  deny mount fstype=fusectl,
+  deny mount fstype=configfs,
+}
+
+# The forge's own start-up script, before Android: mounts the instance's /proc (with Android's
+# hidepid) and the copies of /proc/sys, then execs Android's init under the profile above.
+profile redroid-forge-instance-setup flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+  network,
+  capability,
+  file,
+  umount,
+  mount,
+  signal,
+  ptrace (read,readby),
+  unix,
+  change_profile -> redroid-forge-instance,
+  @{PROC}/@{pid}/attr/{apparmor/,}exec w,
+  deny @{PROC}/sysrq-trigger rwl,
+  deny @{PROC}/kcore rwl,
+  deny mount fstype=sysfs,
+  deny mount fstype=debugfs,
+  deny mount fstype=tracefs,
+  deny mount fstype=securityfs,
+}
