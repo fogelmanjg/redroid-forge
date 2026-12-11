@@ -436,39 +436,12 @@ router.post('/', async (req, res) => {
       // (already in `binds`). Loop reservation + create + start + slice limits run as one exclusive
       // boot-window section so two instances cannot race for the same lowest-free host loop minors.
       const sandboxId = unprivilegedLifecycle.newSandboxId();
-      const { injectIds } = unprivilegedLifecycle.splitModules(requiredModuleIds);
-      const payloadCtx = { display: { width: display.width, height: display.height }, androidVersion: img.androidVersion };
-      const payloadDir = await unprivilegedLifecycle.ensurePayload(sandboxId, requiredModuleIds, payloadCtx);
-      const renderNode = unprivilegedLifecycle.renderNodeFor();
-      await moduleRunner.ensureHostInfraReady(requiredModuleIds);
-
-      const containerId = await unprivilegedLifecycle.withBootWindow(
-        { sandboxId, label: `create ${name}`, limits: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus } },
-        async (loopRules) => {
-          const cid = await runtime.create({
-            name: `redroid-${name}`,
-            image: img.dockerImage,
-            cmd,
-            binds,
-            adbPort,
-            bindHosts,
-            unprivileged: true,
-            instanceId: sandboxId,
-            loopRules,
-            renderNode,
-            payloadDir,
-          });
-          try {
-            await moduleRunner.integrate(injectIds, cid, payloadCtx);
-          } catch (e) {
-            await runtime.remove(cid, { force: true }).catch(() => {});
-            await runtime.removeVolume(volumeName).catch(() => {});
-            throw e;
-          }
-          await runtime.start(cid);
-          return cid;
-        },
-      );
+      const { containerId, injectIds } = await bootUnprivileged({
+        name, sandboxId, volumeName, img, display,
+        resources: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus },
+        cmd, binds, adbPort, bindHosts, requiredModuleIds,
+        removeVolumeOnFail: true, // brand-new volume: safe to drop if integrate fails before first boot
+      });
 
       const instance = {
         id: containerId,
@@ -604,6 +577,9 @@ router.post('/', async (req, res) => {
 // The app's own start / stop, shared by their routes and by the "stop, back up, start again" backup
 // (1.0.0-beta.8). Callers check permissions and the lock first.
 async function startInstanceRuntime(instance) {
+  // #70: an unprivileged instance is re-created on every start (fresh loop reservation) -- it never
+  // takes the plain docker-start path below.
+  if (unprivilegedLifecycle.isUnprivileged(instance)) return recreateUnprivilegedRuntime(instance);
   // It revalidates the contract on every start, not only at creation: if the
   // manifest of a module this instance uses went up a version since it was
   // created, the next start stays blocked until it is accepted again.
@@ -689,6 +665,9 @@ router.post('/:id/restart', async (req, res) => {
 async function restartInstanceRuntime(instance) {
   assertNotLocked(instance, 'restart');
   assertNoBlockingJob(instance, 'restart');
+  // #70: a restart of an unprivileged instance is the same full re-create as its start (fresh loop
+  // reservation; a plain docker restart would keep the frozen, possibly-stale loop range).
+  if (unprivilegedLifecycle.isUnprivileged(instance)) return recreateUnprivilegedRuntime(instance);
   await revalidateModulesIfImageKnown(instance);
   const requiredModuleIds = requiredModuleIdsFor(instance);
   await moduleRunner.ensureHostInfraReady(requiredModuleIds);
@@ -713,6 +692,145 @@ async function restartInstanceRuntime(instance) {
   moduleScheduler.start(reconciled.id, reconciled.containerId, requiredModuleIds);
   await applyKnockGuards(reconciled);
   return reconciled;
+}
+
+// #70 -- the create/start/restart core for an UNPRIVILEGED instance: reserve a fresh host loop
+// range, create the sandbox container + inject the small /vendor modules, start it, and write the
+// slice limits, all as one exclusive boot-window section (unprivilegedLifecycle.withBootWindow).
+// Big /system modules ride the overlay payload; only `injectIds` docker-cp. Shared by POST / (fresh
+// create) and recreateUnprivilegedRuntime (every (re)start). `removeVolumeOnFail` drops the /data
+// volume if the inject step fails -- true only for a brand-new create (never a recreate, which
+// keeps the instance's data). Returns the new containerId and the injectIds (for scheduling).
+async function bootUnprivileged({
+  name, sandboxId, volumeName, img, display, resources, cmd, binds, adbPort, bindHosts,
+  requiredModuleIds, removeVolumeOnFail,
+}) {
+  const { injectIds } = unprivilegedLifecycle.splitModules(requiredModuleIds);
+  const payloadCtx = { display: { width: display.width, height: display.height }, androidVersion: img.androidVersion };
+  const payloadDir = await unprivilegedLifecycle.ensurePayload(sandboxId, requiredModuleIds, payloadCtx);
+  const renderNode = unprivilegedLifecycle.renderNodeFor();
+  await moduleRunner.ensureHostInfraReady(requiredModuleIds);
+
+  const containerId = await unprivilegedLifecycle.withBootWindow(
+    { sandboxId, label: `boot ${name}`, limits: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus } },
+    async (loopRules) => {
+      const cid = await runtime.create({
+        name: `redroid-${name}`,
+        image: img.dockerImage,
+        cmd,
+        binds,
+        adbPort,
+        bindHosts,
+        unprivileged: true,
+        instanceId: sandboxId,
+        loopRules,
+        renderNode,
+        payloadDir,
+      });
+      try {
+        await moduleRunner.integrate(injectIds, cid, payloadCtx);
+      } catch (e) {
+        await runtime.remove(cid, { force: true }).catch(() => {});
+        if (removeVolumeOnFail) await runtime.removeVolume(volumeName).catch(() => {});
+        throw e;
+      }
+      await runtime.start(cid);
+      return cid;
+    },
+  );
+  return { containerId, injectIds };
+}
+
+// #70 -- start AND restart for an unprivileged instance: a full RE-CREATE. Its DeviceCgroupRules
+// (the reserved loop minors) are frozen at create, so a plain docker start/restart would keep a
+// stale range another instance may have grabbed while this one was stopped -- so every (re)start
+// removes the old container and makes a new one with a fresh reservation, through the boot queue.
+// The cgroup slice is keyed off the stable sandboxId, so it survives; the /data volume (the actual
+// Android state) is never touched. Mirrors the unprivileged CREATE path, not the privileged start
+// (no cpuFix/psiFix/installRcTrigger -- setup.sh owns the meminfo bind; those are a later step).
+async function recreateUnprivilegedRuntime(instance) {
+  await revalidateModulesIfImageKnown(instance);
+  const catalogImg = catalog.find((i) => i.id === instance.imageId);
+  if (!catalogImg) {
+    throw httpError(`Image "${instance.imageId}" of this instance was not found in the catalog -- it cannot be restarted.`, 409);
+  }
+  const img = instance.gpuMode && instance.gpuMode !== catalogImg.gpuMode
+    ? { ...catalogImg, gpuMode: instance.gpuMode }
+    : catalogImg;
+  const requiredModuleIds = requiredModuleIdsFor(instance);
+  const bindHosts = instance.bindHosts || instanceParams.DEFAULT_BIND_HOSTS;
+  const { adbPort, display } = instance;
+
+  // Tear the old container down BEFORE reserving a fresh loop range -- same order as the display
+  // recreate route. containerId may already be null (a previous recreate that failed after remove).
+  if (instance.containerId) {
+    await releaseWifiFixes(instance);
+    meminfoFix.release(instance.id);
+    await releaseKnockGuards(instance);
+    moduleScheduler.stop(instance.id);
+    await runtime.remove(instance.containerId, { force: true }).catch(() => {});
+    instance.containerId = null;
+    store.upsert({ ...instance });
+  }
+
+  // The stored binder slot may have been taken by another container while this one was stopped --
+  // move to a free one on the way back up (same as the display recreate route).
+  const holders = await binder.slotHolders(runtime.docker).catch(() => new Map());
+  if ((holders.get(instance.binderSlot) || []).length > 0) {
+    const newSlot = binder.nextFreeSlot({ inUse: [...holders.keys()] });
+    console.warn(`[instances] "${instance.name}": binder slot ${instance.binderSlot} is taken -- moving to slot ${newSlot}`);
+    instance.binderSlot = newSlot;
+    store.upsert({ ...instance });
+  }
+
+  const binds = [
+    ...binder.binderBinds(instance.binderSlot),
+    `${instance.volumeName}:/data`,
+    ...meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb),
+  ];
+  const cmd = [
+    `androidboot.redroid_width=${display.width}`,
+    `androidboot.redroid_height=${display.height}`,
+    `androidboot.redroid_dpi=${display.dpi}`,
+    `androidboot.redroid_fps=${display.fps}`,
+    `androidboot.redroid_gpu_mode=${img.gpuMode}`,
+    'androidboot.use_redroid_c2=1',
+  ];
+  const createReq = await moduleRunner.prepareCreate(requiredModuleIds);
+  binds.push(...createReq.binds);
+  cmd.push(...createReq.cmd);
+
+  const { containerId, injectIds } = await bootUnprivileged({
+    name: instance.name,
+    sandboxId: instance.sandboxId,
+    volumeName: instance.volumeName,
+    img,
+    display,
+    resources: { memoryMb: instance.memoryMb, swapMb: instance.swapMb || 0, cpusetCpus: instance.cpusetCpus },
+    cmd,
+    binds,
+    adbPort,
+    bindHosts,
+    requiredModuleIds,
+    removeVolumeOnFail: false,
+  });
+
+  const updated = store.upsert({
+    ...instance,
+    containerId,
+    requiredModuleIds,
+    gpuMode: img.gpuMode,
+    needsHwsimWifi: !!img.needsHwsimWifi || requiredModuleIds.includes('wifi-interno'),
+    hasGapps: !!img.hasGapps || requiredModuleIds.includes('gapps'),
+    hwencAndroid: hwencAndroidRecord(requiredModuleIds, img.androidVersion),
+  });
+  scheduleWifiFixes(updated);
+  meminfoFix.scheduleRefresh(updated);
+  moduleRunner.scheduleRuntimeFixups(injectIds, containerId, { androidVersion: img.androidVersion });
+  moduleScheduler.start(updated.id, containerId, requiredModuleIds);
+  if (updated.hasGapps) androidIdentity.scheduleFetch(updated.id);
+  await applyKnockGuards(updated);
+  return updated;
 }
 
 // There is no prior convention of an "on-demand stage 6" (see ARCHITECTURE.md)
