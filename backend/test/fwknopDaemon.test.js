@@ -112,6 +112,36 @@ test('detectBypassing flags an earlier blanket ACCEPT, stops at our own DROP', a
   assert.equal(bypassing.length, 1);
 });
 
+test('provider "none": ensureDaemon does not spawn, openAdb skips the SPA knock but still gates', async () => {
+  let spawned = 0;
+  const { exec, calls } = fakeExec();
+  const rt = createFwknopRuntime({ exec, spawn: () => { spawned++; return { on() {}, stderr: { on() {} }, kill() {} }; } });
+  const r = await rt.ensureDaemon({ start: 5700, end: 5705 }, 'none');
+  assert.equal(r.running, false);
+  assert.equal(r.provider, 'none');
+  assert.equal(spawned, 0, 'no fwknopd under "none"');
+  await rt.openAdb('172.18.0.9', '127.0.0.1', 5700, '10.0.0.5', 60, { rijndael: 'R', hmac: 'H' });
+  assert.equal(calls.filter((c) => c.file === 'fwknop').length, 0, 'no SPA knock under "none"');
+  assert.ok(calls.find((c) => c.file === 'iptables' && c.args[0] === '-I'), 'temp rule still inserted (the real gate)');
+});
+
+test('provider "builtin": a failing SPA knock is best-effort -- the open still gates', async () => {
+  const calls = [];
+  const exec = async (file, args) => {
+    calls.push({ file, args });
+    if (file === 'fwknop') throw new Error('knock failed: daemon down');
+    if (file === 'iptables' && args[0] === '-C') throw new Error('absent');
+    if (file === 'iptables' && args[0] === '-S') return { stdout: '' };
+    return { stdout: '' };
+  };
+  const rt = createFwknopRuntime({ exec, spawn: () => ({ on() {}, stderr: { on() {} }, kill() {} }), fs: { mkdirSync() {}, writeFileSync() {}, chmodSync() {}, readFileSync() { return '{"rijndael":"R","hmac":"H"}'; } } });
+  await rt.ensureDaemon({ start: 5700, end: 5705 }, 'builtin');
+  const state = await rt.openAdb('172.18.0.9', '127.0.0.1', 5700, '10.0.0.5', 60, { rijndael: 'R', hmac: 'H' });
+  assert.equal(state.open, true, 'open succeeds despite the knock failing');
+  assert.ok(calls.find((c) => c.file === 'fwknop'), 'knock was attempted');
+  assert.ok(calls.find((c) => c.file === 'iptables' && c.args[0] === '-I'), 'temp rule inserted anyway');
+});
+
 test('detectForeign returns only fwknopd lines that are not ours', async () => {
   const calls = [];
   const exec = async (file, args) => {
