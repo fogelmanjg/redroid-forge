@@ -93,6 +93,13 @@ const DEFAULTS = {
   // Read fresh on every (re)start by unprivilegedLifecycle.globalDefaultUnprivileged(), so flipping
   // it migrates every 'default' instance on its next boot -- no app restart needed.
   defaultUnprivileged: null,
+  // #71: which knock provider the privileged helper runs for ADB port-knocking. Same null-means-
+  // "never touched through the UI" precedence: null falls back to REDROID_FORGE_KNOCK_PROVIDER /
+  // 'builtin'. 'builtin' = the helper runs its own fwknopd; 'none' = iptables gate + forge auth
+  // only (no SPA daemon); 'external' = a seam for an external knock broker (plenum-fwknop, future).
+  // On a host that already runs fwknopd for something else (SSH), Doctor recommends 'none' (or
+  // plenum-fwknop) instead of a colliding builtin -- see doctor.js checkFwknop.
+  knockProvider: null,
 };
 
 function get(file = settingsFile()) {

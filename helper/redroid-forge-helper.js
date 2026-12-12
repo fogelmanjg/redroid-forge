@@ -159,9 +159,11 @@ async function fwknopdEnsure(req, deps = {}) {
   const start = Math.max(allowed.start, Number.isInteger(req.start) ? req.start : allowed.start);
   const end = Math.min(allowed.end, Number.isInteger(req.end) ? req.end : allowed.end);
   if (start > end) throw new BadRequest(`requested range ${req.start}-${req.end} does not intersect the helper's allowed range ${allowed.start}-${allowed.end}`);
-  const r = await rt.ensureDaemon({ start, end });
-  log(`fwknopd-ensure: OPEN_PORTS ${start}-${end}, running=${r.running}`);
-  return { running: r.running, range: { start, end } };
+  const provider = req.provider == null ? 'builtin' : req.provider;
+  if (!fw.KNOCK_PROVIDERS.includes(provider)) throw new BadRequest(`"provider" must be one of ${fw.KNOCK_PROVIDERS.join(', ')}`);
+  const r = await rt.ensureDaemon({ start, end }, provider);
+  log(`fwknopd-ensure: provider=${provider}, OPEN_PORTS ${start}-${end}, running=${r.running}`);
+  return { provider, running: r.running, range: { start, end } };
 }
 
 async function fwRequireKnock(req, deps = {}) {
@@ -200,7 +202,7 @@ async function fwState(req, deps = {}) {
 // Read-only status for Doctor: is the helper's fwknopd running, and the project's chain name.
 async function fwStatus(req, deps = {}) {
   const rt = deps.runtime || fwknop();
-  return { running: rt.isRunning(), chain: fw.CHAIN_NAME };
+  return { running: rt.isRunning(), provider: rt.currentProvider(), chain: fw.CHAIN_NAME };
 }
 
 async function fwDetectForeign(req, deps = {}) {

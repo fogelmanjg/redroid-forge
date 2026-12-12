@@ -15,18 +15,29 @@
 
 const forgeHelper = require('./forgeHelper');
 const portAllocator = require('./portAllocator');
+const settings = require('./settings');
 const fw = require('./fwknopFirewall');
 
 const CHAIN_NAME = fw.CHAIN_NAME;
 
 function isUnavailable(e) { return e && e.code === 'HELPER_UNAVAILABLE'; }
 
+// Which knock provider the helper should run (setting knockProvider, same precedence as the rest:
+// UI value wins once set, else env, else 'builtin' to preserve the pre-#71 "knocking works out of
+// the box" behaviour). 'builtin' = the helper runs its own fwknopd; 'none' = iptables gate only;
+// 'external' = a future broker (plenum-fwknop). Unknown values fall back to 'builtin'.
+function knockProvider() {
+  const ui = settings.get().knockProvider;
+  const raw = ui || process.env.REDROID_FORGE_KNOCK_PROVIDER || 'builtin';
+  return fw.KNOCK_PROVIDERS.includes(raw) ? raw : 'builtin';
+}
+
 // (Re)render + (re)start fwknopd on the host with the forge's current ADB range. Fire-and-forget
 // from server.js/settings.js -- never block startup or a settings save on it; warn if the helper is
 // down (the knock daemon is then simply not running, which Doctor reports).
 async function ensure({ helper = forgeHelper } = {}) {
   try {
-    await helper.fwknopdEnsure(portAllocator.range());
+    await helper.fwknopdEnsure({ ...portAllocator.range(), provider: knockProvider() });
   } catch (e) {
     if (isUnavailable(e)) console.warn(`[fwknop] helper unreachable (${e.message}) -- fwknopd not (re)started; knock-gated ports will not answer a knock until the #71 helper runs`);
     else console.error(`[fwknop] fwknopd-ensure failed: ${e.message}`);
@@ -93,7 +104,7 @@ async function detectBypassingRules(containerIp, { helper = forgeHelper } = {}) 
 }
 
 module.exports = {
-  CHAIN_NAME,
+  CHAIN_NAME, knockProvider,
   start, stop, restart, ensure,
   ensureGuardRules, removeGuardRules, getState, requestAccess,
   isRunning, detectForeignFwknopd, detectBypassingRules,
