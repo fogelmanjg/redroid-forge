@@ -18,6 +18,8 @@
 
 const net = require('net');
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
 const policy = require('../backend/src/lib/dockerProxyPolicy');
 
 const CRLF = '\r\n';
@@ -233,6 +235,10 @@ function createDockerProxy({
     server,
     start() {
       return new Promise((resolve, reject) => {
+        // Clear a stale socket left by a previous run (same as the helper's JSON socket does),
+        // otherwise listen() fails with EADDRINUSE on the leftover file.
+        try { fs.mkdirSync(path.dirname(listenPath), { recursive: true }); } catch { /* exists */ }
+        try { if (fs.existsSync(listenPath)) fs.unlinkSync(listenPath); } catch { /* best effort */ }
         server.once('error', reject);
         server.listen(listenPath, () => { log(`docker-proxy listening on ${listenPath} -> ${realSocketPath}`); resolve(); });
       });
