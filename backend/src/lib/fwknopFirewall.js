@@ -53,17 +53,29 @@ function renderAccessConf(keys, { start, end }) {
   ].join('\n');
 }
 
-function renderFwknopdConf() {
+// `pidFile`: this fwknopd's OWN pid file, distinct from the host's default
+// (/var/run/fwknop/fwknopd.pid). Without it, a host that already runs fwknopd for something else
+// (SSH) makes this one refuse to start ("An instance of fwknopd is already running") -- the pid-file
+// check fires before anything else. A dedicated pid file lets the builtin provider coexist. Only
+// rendered when given (the builtin provider passes it; tests may omit it).
+function renderFwknopdConf({ pidFile } = {}) {
   return [
     'PCAP_INTF           lo;',
     'ENABLE_SPA_OVER_HTTP N;',
     `IPT_INPUT_ACCESS    ACCEPT, filter, INPUT, 1, ${CHAIN_NAME}, 1;`,
+    ...(pidFile ? [`PID_FILE            ${pidFile};`] : []),
     // Never flush any chain this fwknopd did not create fresh (shared-netns host, see fwknop.js).
     'FLUSH_IPT_AT_INIT   N;',
     'FLUSH_IPT_AT_EXIT   N;',
     '',
   ].join('\n');
 }
+
+// The knock providers a forge can choose from (setting knockProvider). 'builtin' = the helper runs
+// its own fwknopd; 'none' = no SPA daemon, the iptables gate + forge auth are the whole gate;
+// 'external' = a seam for an external knock broker (plenum-fwknop, future). Enforcement (the
+// iptables rules) is the helper's job regardless of provider.
+const KNOCK_PROVIDERS = ['builtin', 'none', 'external'];
 
 // ---- iptables rule-arg builders (the part after the chain, replayable against -A/-D/-C/-I) ----
 
@@ -147,7 +159,7 @@ function assertSeconds(seconds, cap = MAX_FW_TIMEOUT_SECONDS) {
 
 module.exports = {
   CHAIN_NAME, CONTAINER_ADB_PORT, DOCKER_USER_CHAIN, TEMP_TAG,
-  DEFAULT_KNOCK_SECONDS, MAX_FW_TIMEOUT_SECONDS,
+  DEFAULT_KNOCK_SECONDS, MAX_FW_TIMEOUT_SECONDS, KNOCK_PROVIDERS,
   buildOpenPortsList, renderAccessConf, renderFwknopdConf,
   matchArgs, establishedArgs, dropArgs, tempArgs, parseTempRuleLine,
   IPV4_RE, fwError, assertIpv4, assertAdbPort, assertHostIp, assertSeconds,

@@ -49,11 +49,12 @@ function ensureConfigFiles(dir, range, { fs = fsReal } = {}) {
   const keys = getOrGenerateKeys(dir, { fs });
   const fwknopdConf = pathReal.join(dir, 'fwknopd.conf');
   const accessConf = pathReal.join(dir, 'access.conf');
-  fs.writeFileSync(fwknopdConf, fw.renderFwknopdConf());
+  const pidFile = pathReal.join(dir, 'fwknopd.pid'); // our OWN pid file -> coexist with the host's fwknopd
+  fs.writeFileSync(fwknopdConf, fw.renderFwknopdConf({ pidFile }));
   fs.chmodSync(fwknopdConf, 0o600);
   fs.writeFileSync(accessConf, fw.renderAccessConf(keys, range));
   fs.chmodSync(accessConf, 0o600);
-  return { keys, fwknopdConf, accessConf };
+  return { keys, fwknopdConf, accessConf, pidFile };
 }
 
 // --- daemon lifecycle + iptables I/O (one instance per helper process) ---
@@ -65,6 +66,7 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
   // never touches another forge's rules -- even an expired one. null = no confinement (tests).
   const inRange = (port) => !adbRange || (port >= adbRange.start && port <= adbRange.end);
   let daemonProcess = null;
+  let provider = 'builtin'; // which knock provider is active (set by ensureDaemon); openAdb honours it
   const openTimers = new Map(); // "hostIp:port" -> Timeout
   const openState = new Map();  // "hostIp:port" -> { sourceIp, openUntil }
   const key = (hostIp, port) => `${hostIp}:${port}`;
@@ -112,17 +114,26 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
     openTimers.set(k, timer);
   }
 
-  // The temporary ACCEPT a successful knock installs: guard rules first, then the SPA knock (defense
-  // in depth), then the tagged, self-expiring ACCEPT ahead of everything else in the chain.
+  // The temporary ACCEPT a successful open installs: guard rules first, then (only under the builtin
+  // provider) the SPA knock as defense-in-depth, then the tagged, self-expiring ACCEPT ahead of
+  // everything else in the chain. The real gate is the forge's own auth + this temp rule, so the SPA
+  // knock is BEST-EFFORT: a daemon that is down/unreachable must not block an already-authenticated
+  // open. Under 'none'/'external' the knock is skipped entirely (no fwknopd to talk to).
   async function openAdb(containerIp, hostIp, port, sourceIp, seconds, keys) {
     await requireKnock(containerIp, hostIp, port);
-    const k = keys || getOrGenerateKeys(dir, { fs });
-    await exec('fwknop', [
-      '-A', `tcp/${port}`, '-a', sourceIp, '-D', '127.0.0.1',
-      '-f', String(Math.max(1, Math.round(seconds))),
-      '--key-base64-rijndael', k.rijndael, '--key-base64-hmac', k.hmac,
-      '--use-hmac', '--no-save-args', '--no-rc-file',
-    ]);
+    if (provider === 'builtin') {
+      const k = keys || getOrGenerateKeys(dir, { fs });
+      try {
+        await exec('fwknop', [
+          '-A', `tcp/${port}`, '-a', sourceIp, '-D', '127.0.0.1',
+          '-f', String(Math.max(1, Math.round(seconds))),
+          '--key-base64-rijndael', k.rijndael, '--key-base64-hmac', k.hmac,
+          '--use-hmac', '--no-save-args', '--no-rc-file',
+        ]);
+      } catch (e) {
+        process.stderr.write(`fwknop knock best-effort failed (${e.message}) -- opening via the iptables gate anyway\n`);
+      }
+    }
     const openUntil = Date.now() + seconds * 1000;
     const args = fw.tempArgs(containerIp, hostIp, port, sourceIp, openUntil);
     await exec('iptables', ['-I', CHAIN, '1', ...args]); // ahead of every other rule in the chain
@@ -151,17 +162,25 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
     }
   }
 
-  // (re)render config + (re)spawn fwknopd. SIGKILL the old one first (FLUSH_IPT_AT_EXIT N makes
-  // that safe -- no exit-time cleanup of our own chain), then sweep.
-  async function ensureDaemon(range) {
-    const { fwknopdConf, accessConf, keys } = ensureConfigFiles(dir, range, { fs });
+  // Select the knock provider and, for 'builtin', (re)render config + (re)spawn fwknopd. For
+  // 'none'/'external' no daemon is run (and any builtin one we started is stopped) -- the iptables
+  // gate still applies on every (re)start via sweep. SIGKILL the old daemon first (FLUSH_IPT_AT_EXIT
+  // N makes that safe -- no exit-time cleanup of our own chain), then sweep.
+  async function ensureDaemon(range, prov = 'builtin') {
+    provider = fw.KNOCK_PROVIDERS.includes(prov) ? prov : 'builtin';
     if (daemonProcess) { daemonProcess.kill('SIGKILL'); daemonProcess = null; }
+    if (provider !== 'builtin') {
+      // No SPA daemon under none/external; still sweep so expired temp rules are cleaned.
+      await sweepStaleTempRules().catch(() => {});
+      return { provider, running: false };
+    }
+    const { fwknopdConf, accessConf, keys } = ensureConfigFiles(dir, range, { fs });
     killStale(fwknopdConf);
     daemonProcess = spawn('fwknopd', ['-f', '-c', fwknopdConf, '-a', accessConf], { stdio: ['ignore', 'pipe', 'pipe'] });
     daemonProcess.on('exit', () => { daemonProcess = null; });
     daemonProcess.stderr?.on('data', (d) => process.stderr.write(`fwknopd: ${d}`));
     await sweepStaleTempRules().catch(() => {});
-    return { keys, running: !!daemonProcess };
+    return { keys, provider, running: !!daemonProcess };
   }
 
   function stop() { if (daemonProcess) { daemonProcess.kill('SIGKILL'); daemonProcess = null; } }
@@ -193,7 +212,7 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
 
   return {
     ensureDaemon, stop, isRunning, requireKnock, unrequireKnock, openAdb, getState,
-    sweepStaleTempRules, detectForeign, detectBypassing, _dir: dir,
+    sweepStaleTempRules, detectForeign, detectBypassing, currentProvider: () => provider, _dir: dir,
   };
 }
 
