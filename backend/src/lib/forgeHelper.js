@@ -80,8 +80,13 @@ async function selfUpdateStatus(req, opts = {}) { return request({ op: 'self-upd
 async function selfUpdateStart(req, opts = {}) { return request({ op: 'self-update-start', ...req }, opts); }
 async function selfUpdateRunning(opts = {}) { return request({ op: 'self-update-running' }, opts); }
 
+// #71 piece 3: (re)load an allowlisted kernel module on the host (mac80211_hwsim / virt_wifi).
+async function kmodEnsure(name, params = {}, opts = {}) { return request({ op: 'kmod-ensure', name, ...params }, opts); }
+async function kmodReload(name, params = {}, opts = {}) { return request({ op: 'kmod-reload', name, ...params }, opts); }
+
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning,
+  kmodEnsure, kmodReload,
 };

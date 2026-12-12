@@ -44,6 +44,9 @@ const { createDockerProxy } = require('./dockerProxy');
 // #71 piece 2: self-update orchestration, moved off the socket-mounting child container onto this
 // host process.
 const selfUpdateHost = require('./selfUpdateHost');
+// #71 piece 3: load the known fake-WiFi kernel modules (and, later, move hwsim radios across
+// netns) on the host, behind an allowlist.
+const hwsimHost = require('./hwsimHost');
 
 const VERSION = 1;
 const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge/helper.sock';
@@ -97,6 +100,10 @@ function fwknop() { if (!fwRuntime) fwRuntime = fwknopDaemon.createFwknopRuntime
 // update is refused). Lazily created.
 let suRuntime = null;
 function selfUpdate() { if (!suRuntime) suRuntime = selfUpdateHost.createSelfUpdateHost(); return suRuntime; }
+
+// #71 piece 3: one hwsim host runtime per helper process. Lazily created.
+let hwsimRuntime = null;
+function hwsim() { if (!hwsimRuntime) hwsimRuntime = hwsimHost.createHwsimHost(); return hwsimRuntime; }
 
 function assertInt(v, name, { min, max }) {
   if (!Number.isInteger(v) || v < min || v > max) {
@@ -247,6 +254,16 @@ async function selfUpdateRunning(req, deps = {}) {
   return rt.isRunning();
 }
 
+// #71 piece 3 -- load/reload an allowlisted kernel module (the hwsimHost re-validates the name).
+async function kmodEnsure(req, deps = {}) {
+  const rt = deps.runtime || hwsim();
+  return rt.ensureModule(req.name, { radios: req.radios });
+}
+async function kmodReload(req, deps = {}) {
+  const rt = deps.runtime || hwsim();
+  return rt.reloadModule(req.name, { radios: req.radios });
+}
+
 const OPS = {
   ping: async () => ({ version: VERSION }),
   'apply-limits': applyLimits,
@@ -263,6 +280,8 @@ const OPS = {
   'self-update-status': selfUpdateStatus,
   'self-update-start': selfUpdateStart,
   'self-update-running': selfUpdateRunning,
+  'kmod-ensure': kmodEnsure,
+  'kmod-reload': kmodReload,
 };
 
 async function handle(reqRaw) {
@@ -274,7 +293,7 @@ async function handle(reqRaw) {
     const result = await OPS[op](req);
     return { ok: true, ...result };
   } catch (e) {
-    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING') return { ok: false, error: e.message };
+    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST') return { ok: false, error: e.message };
     log(`op ${op} failed: ${e.message}${e.stderr ? ` -- ${e.stderr}` : ''}`);
     return { ok: false, error: `op failed: ${e.message}` };
   }

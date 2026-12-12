@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const cp = require('child_process');
 const runtime = require('./dockerRuntime');
+const forgeHelper = require('./forgeHelper');
 
 // See hwsimWifi.js for why this is not promisify(execFile).
 function execFileAsync(file, args) {
@@ -68,22 +69,15 @@ async function integrate(containerId) {
 }
 
 // Stage 5 (ensureHostInfraReady): idempotent, called before every create/start/restart.
+// #71 piece 3: the forge no longer insmods on the host itself -- it asks the privileged helper to
+// load the allowlisted virt_wifi module (the helper owns the .ko path, re-validates, and is
+// idempotent). REDROID_FORGE_VIRTWIFI_KO_PATH is now the HELPER's REDROID_FORGE_HELPER_VIRTWIFI_KO.
 async function ensureHostInfraReady() {
-  if (isModuleLoaded()) return;
-  if (!KO_PATH) {
-    throw new Error(
-      'wifi-interno-virtwifi requires REDROID_FORGE_VIRTWIFI_KO_PATH to point at a virt_wifi.ko '
-      + 'built for this host\'s exact running kernel (see kernel/virt_wifi/README.md) -- the module '
-      + 'is not loaded and there is no path configured to load it from',
-    );
-  }
   try {
-    await execFileAsync('insmod', [KO_PATH]);
-    log('virt_wifi.ko loaded');
+    await forgeHelper.kmodEnsure('virt_wifi');
+    log('virt_wifi ensured (via helper)');
   } catch (e) {
-    // Lost a race with another create/start also calling this concurrently.
-    if (isModuleLoaded()) return;
-    throw new Error(`insmod ${KO_PATH} failed: ${e.message || e}`);
+    throw new Error(`could not load virt_wifi via the privileged helper: ${e.message || e}`);
   }
 }
 

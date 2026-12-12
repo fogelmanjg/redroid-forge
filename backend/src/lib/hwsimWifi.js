@@ -3,6 +3,7 @@ const path = require('path');
 const cp = require('child_process');
 const runtime = require('./dockerRuntime');
 const store = require('./store');
+const forgeHelper = require('./forgeHelper');
 const { isContainerGone } = require('./androidExec');
 
 // This is deliberately NOT `promisify(execFile)` (as before, neither resolved
@@ -278,8 +279,8 @@ async function claimAndAssignHwsimPair(instanceId, containerId, pid) {
     } else {
       warn(`0 free phys for ${instanceId} and no other instance using hwsim -- reloading mac80211_hwsim`);
       try {
-        await execFileAsync('rmmod', ['mac80211_hwsim']);
-        await execFileAsync('modprobe', ['mac80211_hwsim', `radios=${HWSIM_RADIO_COUNT}`]);
+        // #71 piece 3: the helper owns the host kernel module (rmmod + modprobe), not the forge.
+        await forgeHelper.kmodReload('mac80211_hwsim', { radios: HWSIM_RADIO_COUNT });
         const { stdout } = await execFileAsync('iw', ['dev']);
         freePairs = parsePhyIfacePairs(stdout);
       } catch (e) {
@@ -387,9 +388,10 @@ async function releaseHwsimPhys(instanceId, containerId) {
 // Runs on every start (Docker recreates the netns each time).
 async function ensureHwsimWifi(instanceId, containerId) {
   try {
-    await execFileAsync('modprobe', ['mac80211_hwsim', `radios=${HWSIM_RADIO_COUNT}`]);
+    // #71 piece 3: load the host module through the privileged helper (allowlisted), not directly.
+    await forgeHelper.kmodEnsure('mac80211_hwsim', { radios: HWSIM_RADIO_COUNT });
   } catch (e) {
-    warn(`modprobe failed for ${instanceId}: ${e}`);
+    warn(`ensuring mac80211_hwsim via helper failed for ${instanceId}: ${e.message || e}`);
   }
 
   let pid;

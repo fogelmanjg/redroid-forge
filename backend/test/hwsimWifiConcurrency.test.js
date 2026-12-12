@@ -14,7 +14,15 @@ const cp = require('node:child_process');
 
 const runtime = require('../src/lib/dockerRuntime');
 const store = require('../src/lib/store');
+const forgeHelper = require('../src/lib/forgeHelper');
 const hwsimWifi = require('../src/lib/hwsimWifi');
+
+// #71 piece 3: the module (re)load is brokered by the helper now. These tests are about the netns
+// phy-claim concurrency, not the module load, so stub the helper calls to succeed.
+function mockKmod(t) {
+  t.mock.method(forgeHelper, 'kmodEnsure', async () => ({ ok: true, loaded: true }));
+  t.mock.method(forgeHelper, 'kmodReload', async () => ({ ok: true, reloaded: true }));
+}
 
 // Simulates the host's real state: a phy that "iw phy X set netns" really moves
 // stops appearing in the next read of 'iw dev'. Unlike giving each call its own
@@ -98,6 +106,7 @@ test('ensureHwsimWifi: two concurrent calls never claim the same phy pair', asyn
   const instanceIdByPid = { 1001: 'instance-a', 2002: 'instance-b' };
   mockExecFile(t, hostState, instanceIdByPid);
   mockRuntime(t, pidByContainer);
+  mockKmod(t);
 
   await Promise.all([
     hwsimWifi.ensureHwsimWifi('instance-a', 'container-a'),
@@ -133,6 +142,7 @@ test('ensureHwsimWifi: with 3 free phys for 2 instances, neither steps on the ot
   const instanceIdByPid = { 1001: 'instance-a', 2002: 'instance-b' };
   mockExecFile(t, hostState, instanceIdByPid);
   mockRuntime(t, pidByContainer);
+  mockKmod(t);
 
   // It must reject neither of the two -- for the one that gets fewer than 2 free
   // phys, ensureHwsimWifi logs a warning and returns without throwing.
