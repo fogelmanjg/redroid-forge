@@ -208,11 +208,9 @@ router.put('/', async (req, res) => {
       .catch((e) => console.warn(`[settings] could not apply the new video-session memory: ${e.message}`));
   }
   if (adbPortsChanged) {
-    try {
-      fwknop.restart();
-    } catch (e) {
-      console.warn(`[settings] could not reload fwknopd with the new ADB port range: ${e.message}`);
-    }
+    // #71: restart() now asks the helper to re-render fwknopd's OPEN_PORTS for the new range; it is
+    // async and already swallows a helper-down case internally (warns), so just guard the promise.
+    Promise.resolve(fwknop.restart()).catch((e) => console.warn(`[settings] could not reload fwknopd with the new ADB port range: ${e.message}`));
   }
   // Same "hot-apply, never fail the request over it" reasoning as encodeBackend above, but for
   // this app's OWN listeners (lib/httpListeners.js) instead of the native daemon -- a changed
