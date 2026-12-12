@@ -187,6 +187,33 @@ and so cannot simply pass the proxy (the proxy forbids the docker.sock bind). Op
    parts; weaker.
 Lean: option 1 — it is the same broker pattern as the rest and keeps the socket off every child.
 
+### Upgrade / migration (enabling the proxy on an existing deploy) [DONE 2026-12-12]
+
+Docker labels are immutable, so a container created before the label existed cannot be relabelled
+in place — it has to be recreated. To keep the upgrade non-disruptive:
+
+- **Owner id** (`redroid-forge.owner`, from `REDROID_FORGE_ID`): dev and prod on one host both name
+  instances `redroid-<name>` and both carry the owned label, so the proxy needs a per-forge id to
+  tell them apart. Each forge's proxy (`REDROID_FORGE_DOCKER_PROXY_OWNER_ID`) accepts only its own
+  id; a legacy container with no owner id is tolerated.
+- **Name-compat** (`REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES`): a transition grant so legacy
+  containers are not all 403'd at once. Safe because the proxy FORCES the label on everything it
+  creates — an unlabelled forge-named container can only come from host-level action, already
+  outside the threat model. On a multi-forge host the instance name (`redroid-<name>`) is NOT
+  forge-distinctive, so name-compat there is broad; the forge still only acts on containers in its
+  own store, so a (brief, admin-run) migration window is the exposure.
+- **Migrator** (`lib/ownershipMigration.js`, `POST /instances/migrate-ownership`, the Settings
+  "Finalise ownership labels" button, and `scripts/migrate-ownership-labels.sh`): recreates each
+  instance whose container is not yet owned-by-label for this forge (preserving /data and
+  running/stopped state), stamping the label via the normal create path. Idempotent. Name-compat is
+  what lets the recreate's "remove the old (unlabelled) container" step through the proxy.
+
+Lazy path (no action needed): an instance also gets the label whenever it is next recreated for any
+other reason. Verified live on server01 against the real Docker daemon: forward, create-validation +
+label forcing, owner-id isolation (the prod container refused), scoped name-compat, and the
+self-expiring deny all behave. One bug found and fixed there: the proxy now unlinks a stale socket
+before listening.
+
 ### Consequences / expectations
 
 - This piece does **not** drop `privileged`/`pid: host`/`network: host` from the *forge* container
