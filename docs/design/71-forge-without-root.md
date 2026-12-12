@@ -225,6 +225,64 @@ before listening.
 - Prerequisite ordering holds: the netns/kernel-module piece (3) and dropping `privileged` (4) still
   come after; this piece is what stops the forge from being able to re-grant itself root via Docker.
 
+## Piece 3 — Kernel modules + network namespaces
+
+### What runs where today (the starting point)
+
+The fake-WiFi path runs host-root operations directly from inside the forge container (it works only
+because the forge is `privileged` + `pid: host` + `network: host`):
+
+- `hwsimWifi.js`: `modprobe mac80211_hwsim radios=N` / `rmmod mac80211_hwsim` (host kernel); `iw dev`
+  (list the host's hwsim phys); `iw phy <phy> set netns <pid>` (move a radio into an instance's net
+  namespace — needs the container's host PID, i.e. `pid: host`); `nsenter -t <pid> -n iw phy <phy>
+  set netns 1` (release on stop); `ip link set wlan0_fake …`, `ip neigh flush/show`, `ping` (host
+  net). The `runtime.exec(containerId, …)` calls in the same file act INSIDE the container (through
+  the Docker proxy of piece 2) and are not host-root — only the `execFileAsync('iw'|'ip'|'nsenter'|
+  'modprobe'|'rmmod'|'ping', …)` calls are.
+- `virtWifi.js`: `insmod <virt_wifi.ko>` (host kernel).
+- `hostSysctl.js`: writes the HOST's `/proc/sys` (via `/proc/1/root`) to put back kernel settings
+  Android's init changed on boot.
+
+### Target shape (same broker pattern as piece 1)
+
+A **pure** half (`backend/src/lib/hwsimKernel.js`, new) with the no-I/O logic already in these files
+— `parsePhyIfacePairs`, the module/param + `.ko`-path allowlist, the phy-name and pid validators —
+shared by the forge (to pre-shape) and the helper (to re-validate). The helper gains a closed op
+surface, each re-validating on its side; the forge modules become thin clients over
+`forgeHelper.js`, keeping their function names so the call sites (`moduleRunner.js`,
+`routes/instances.js` schedule*/release* hooks) barely change.
+
+Helper ops and the key point — **the helper only ever touches the known fake-radio module and
+hwsim phys, never real hardware**:
+- `kmod-ensure { name }` / `kmod-reload { name }` — modprobe/rmmod, but only for an **allowlisted**
+  module (`mac80211_hwsim` with its `radios=` param) and the one virt_wifi `.ko` at an allowlisted
+  path. A name off the list is refused. This is "load the known modules", nothing else.
+- `hwsim-list` — `iw dev`, parsed to phy/iface pairs.
+- `hwsim-claim { phy, pid }` — `iw phy <phy> set netns <pid>`, after validating `<phy>` is a
+  **mac80211_hwsim** phy (checked against the kernel, e.g. its `/sys/class/ieee80211/<phy>` driver)
+  and `<pid>` is a live process. Moving a *fake* radio into some pid's netns is at worst a DoS
+  (never a real NIC, never root), which bounds a compromised forge here.
+- `hwsim-release { pid }` — nsenter into that pid's netns, move its hwsim phys back to netns 1.
+- `host-sysctl-enforce` — run hostSysctl's read-current/put-back against the host `/proc/sys`
+  directly (the helper IS on the host, so no `/proc/1/root` indirection), only for the fixed set of
+  keys hostSysctl already owns.
+- host-net glue (`ip link set wlan0_fake`, `ip neigh flush/show`, `ping <bridge-ip>`) — small
+  helper ops, each over a validated interface name / container bridge IP.
+
+Graceful degradation: helper down → fake WiFi cannot be set up; the forge logs it loudly and the
+instance still boots (same spirit as piece 1), rather than crashing the start.
+
+### Sub-steps (each shippable, forge keeps working)
+
+1. **Module loading** (`kmod-ensure`/`kmod-reload`, allowlisted) — the most contained; `virtWifi`'s
+   insmod and hwsim's modprobe/rmmod move first.
+2. **hwsim phy netns moves** (`hwsim-list`/`hwsim-claim`/`hwsim-release`) — the `pid: host`-dependent
+   part.
+3. **host-net glue + host-sysctl** — the remaining `ip`/`ping`/`/proc/sys` operations.
+
+Only after all three does the forge stop needing to run these itself; dropping `pid: host` /
+`network: host` is still step 4.
+
 ## Open questions
 
 1. fwknopd config/keys location once the helper owns it — RESOLVED (piece 1): helper state dir.
