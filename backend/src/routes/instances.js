@@ -423,6 +423,7 @@ router.post('/', async (req, res) => {
     } else {
       adbPort = portAllocator.nextPort();
     }
+    await binder.loadHostNodes(); // #71 piece 4: refresh the host legacy-binder snapshot (helper; no-op on binderfs)
     const slot = binder.nextFreeSlot({ inUse: await binder.slotsInUseOnHost(runtime.docker).catch(() => []) });
     const volumeName = `redroid-forge-${name}`;
     const binds = [...binder.binderBinds(slot), `${volumeName}:/data`, ...meminfoFix.prepareBinds(volumeName, resources.memoryMb)];
@@ -862,6 +863,7 @@ async function recreateUnprivilegedRuntime(instance) {
 
   // The stored binder slot may have been taken by another container while this one was stopped --
   // move to a free one on the way back up (same as the display recreate route).
+  await binder.loadHostNodes(); // #71 piece 4: host legacy-binder snapshot (helper; no-op on binderfs)
   const holders = await binder.slotHolders(runtime.docker).catch(() => new Map());
   if ((holders.get(instance.binderSlot) || []).length > 0) {
     const newSlot = binder.nextFreeSlot({ inUse: [...holders.keys()] });
@@ -956,6 +958,7 @@ async function recreatePrivilegedRuntime(instance) {
   }
 
   // The stored binder slot may have been taken while this one was stopped -- move to a free one.
+  await binder.loadHostNodes(); // #71 piece 4: host legacy-binder snapshot (helper; no-op on binderfs)
   const holders = await binder.slotHolders(runtime.docker).catch(() => new Map());
   if ((holders.get(instance.binderSlot) || []).length > 0) {
     const newSlot = binder.nextFreeSlot({ inUse: [...holders.keys()] });
@@ -1415,6 +1418,7 @@ router.post('/:id/display', async (req, res) => {
 
     // The stored slot is taken by another container of the host (another forge created an instance on
     // it while this one was stopped): this recreate is the chance to move to a free one.
+    await binder.loadHostNodes(); // #71 piece 4: host legacy-binder snapshot (helper; no-op on binderfs)
     const holders = await binder.slotHolders(runtime.docker).catch(() => new Map());
     if ((holders.get(instance.binderSlot) || []).length > 0) {
       const newSlot = binder.nextFreeSlot({ inUse: [...holders.keys()] });

@@ -52,6 +52,8 @@ const hwsimHost = require('./hwsimHost');
 const hostSysctl = require('../backend/src/lib/hostSysctl');
 // #71 piece 4 (mover 1): the "Test local scrcpy" INPUT firewall rule.
 const launcherFirewallHost = require('./launcherFirewallHost');
+// #71 piece 4 (mover 2): read the host's legacy binder nodes for slot assignment.
+const binderHost = require('./binderHost');
 
 const VERSION = 1;
 const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge/helper.sock';
@@ -113,6 +115,10 @@ function hwsim() { if (!hwsimRuntime) hwsimRuntime = hwsimHost.createHwsimHost()
 // #71 piece 4 (mover 1): one launcher-firewall runtime per helper process.
 let launcherFwRuntime = null;
 function launcherFw() { if (!launcherFwRuntime) launcherFwRuntime = launcherFirewallHost.createLauncherFirewall(); return launcherFwRuntime; }
+
+// #71 piece 4 (mover 2): one binder host reader per helper process.
+let binderRuntime = null;
+function binderHostRt() { if (!binderRuntime) binderRuntime = binderHost.createBinderHost(); return binderRuntime; }
 
 function assertInt(v, name, { min, max }) {
   if (!Number.isInteger(v) || v < min || v > max) {
@@ -310,6 +316,10 @@ async function launcherFwSweep(req, deps = {}) {
   const rt = deps.runtime || launcherFw();
   return rt.sweep();
 }
+async function binderCheckNodes(req, deps = {}) {
+  const rt = deps.runtime || binderHostRt();
+  return rt.check({ paths: req.paths });
+}
 
 const OPS = {
   ping: async () => ({ version: VERSION }),
@@ -338,6 +348,7 @@ const OPS = {
   'launcher-fw-open': launcherFwOpen,
   'launcher-fw-close': launcherFwClose,
   'launcher-fw-sweep': launcherFwSweep,
+  'binder-check-nodes': binderCheckNodes,
 };
 
 async function handle(reqRaw) {
@@ -349,7 +360,7 @@ async function handle(reqRaw) {
     const result = await OPS[op](req);
     return { ok: true, ...result };
   } catch (e) {
-    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST') return { ok: false, error: e.message };
+    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST' || e.code === 'BINDER_BAD_REQUEST') return { ok: false, error: e.message };
     log(`op ${op} failed: ${e.message}${e.stderr ? ` -- ${e.stderr}` : ''}`);
     return { ok: false, error: `op failed: ${e.message}` };
   }
