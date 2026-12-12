@@ -433,7 +433,10 @@ async function checkVenus3d() {
 // without first checking what chain that other fwknopd actually manages.
 async function checkFwknop() {
   const anyGated = store.readAll().some((i) => (i.knockRequiredHosts || []).length > 0);
-  const alive = fwknop.isRunning();
+  // #71: fwknopd now runs inside the privileged helper, not the forge; isRunning() asks it over the
+  // socket. Helper unreachable -> treat as not running (that is exactly what a gated interface would
+  // experience), which the forge-helper Doctor check reports separately as the root cause.
+  const alive = await fwknop.isRunning().catch(() => false);
 
   const base = alive
     ? { status: 'ok', detail: `fwknopd running, using this project's own chain (${fwknop.CHAIN_NAME}).` }
@@ -442,7 +445,7 @@ async function checkFwknop() {
       detail: anyGated
         ? 'fwknopd is not running, but at least one instance has an interface marked as requiring a knock -- that interface is completely unreachable (default-DROP, no way left to open it) until fwknopd is back.'
         : 'fwknopd is not running. No instance currently requires a knock, so nothing is affected yet, but opening access on any gated interface will fail until this is fixed.',
-      fix: 'Restart the redroid-forge container. If it keeps failing to start, check the container logs for the real fwknopd error -- common causes: config file permissions (fwknopd refuses anything looser than 0600) or a value fwknopd itself rejects (e.g. MAX_FW_TIMEOUT above its own hard ceiling).',
+      fix: 'fwknopd runs inside the redroid-forge privileged helper (#71). Check the helper is installed and running on the host (helper/redroid-forge-helper.service) and that its socket is reachable; then its logs for the real fwknopd error -- common causes: config file permissions (fwknopd refuses anything looser than 0600) or a value fwknopd itself rejects (e.g. MAX_FW_TIMEOUT above its own hard ceiling).',
     };
 
   const foreign = await fwknop.detectForeignFwknopd().catch(() => []);

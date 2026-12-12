@@ -197,6 +197,12 @@ async function fwState(req, deps = {}) {
   return { state: rt.getState(hostIp, port) };
 }
 
+// Read-only status for Doctor: is the helper's fwknopd running, and the project's chain name.
+async function fwStatus(req, deps = {}) {
+  const rt = deps.runtime || fwknop();
+  return { running: rt.isRunning(), chain: fw.CHAIN_NAME };
+}
+
 async function fwDetectForeign(req, deps = {}) {
   const rt = deps.runtime || fwknop();
   return { foreign: await rt.detectForeign() };
@@ -217,6 +223,7 @@ const OPS = {
   'fw-unrequire-knock': fwUnrequireKnock,
   'fw-open-adb': fwOpenAdb,
   'fw-state': fwState,
+  'fw-status': fwStatus,
   'fw-detect-foreign': fwDetectForeign,
   'fw-detect-bypassing': fwDetectBypassing,
 };
@@ -262,7 +269,7 @@ function startServer({ socketPath = SOCKET_PATH } = {}) {
 
 module.exports = {
   applyLimits, loadApparmor, handle, startServer, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES,
-  fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwDetectForeign, fwDetectBypassing,
+  fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   helperAdbRange, hostIpv4s,
 };
 

@@ -1535,7 +1535,7 @@ router.put('/:id/knock-hosts', async (req, res) => {
 // and the device that will run scrcpy are very often behind the same home NAT/public IP even
 // when they are not the same device). `req.ip` is the raw socket address -- a known future gap
 // if this app ever sits behind a reverse proxy (documented in ROADMAP, not fixed here).
-router.get('/:id/adb-access', (req, res) => {
+router.get('/:id/adb-access', async (req, res) => {
   const instance = store.get(req.params.id);
   if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
   try {
@@ -1544,7 +1544,7 @@ router.get('/:id/adb-access', (req, res) => {
     if (!hostIp || !(instance.knockRequiredHosts || []).includes(hostIp)) {
       throw httpError(`This instance's interface ${JSON.stringify(hostIp)} does not require a knock`, 400);
     }
-    res.json({ ...fwknop.getState(hostIp, instance.adbPort), detectedSourceIp: req.ip });
+    res.json({ ...(await fwknop.getState(hostIp, instance.adbPort)), detectedSourceIp: req.ip });
   } catch (e) {
     sendError(res, e);
   }

@@ -58,4 +58,22 @@ async function applyLimits(sandboxId, limits = {}, opts = {}) {
 
 async function loadApparmor(opts = {}) { return request({ op: 'load-apparmor' }, opts); }
 
-module.exports = { request, ping, applyLimits, loadApparmor, SOCKET_PATH };
+// --- #71 firewall (fwknop + ADB rules) -- the forge no longer runs fwknopd or touches iptables;
+// it asks the helper, which re-validates every field (see helper/redroid-forge-helper.js). ---
+
+// (Re)render fwknopd config + (re)start it on the host, OPEN_PORTS for the forge's ADB range.
+async function fwknopdEnsure(range = {}, opts = {}) { return request({ op: 'fwknopd-ensure', ...range }, opts); }
+// Persistent guard pair (DROP + ESTABLISHED) for one gated interface.
+async function fwRequireKnock(target, opts = {}) { return request({ op: 'fw-require-knock', ...target }, opts); }
+async function fwUnrequireKnock(target, opts = {}) { return request({ op: 'fw-unrequire-knock', ...target }, opts); }
+// Knock + temporary ACCEPT for `seconds`. `req` = { containerIp, hostIp, port, sourceIp, seconds }.
+async function fwOpenAdb(req, opts = {}) { return request({ op: 'fw-open-adb', ...req }, opts); }
+async function fwState(target, opts = {}) { return request({ op: 'fw-state', ...target }, opts); }
+async function fwStatus(opts = {}) { return request({ op: 'fw-status' }, opts); }
+async function fwDetectForeign(opts = {}) { return request({ op: 'fw-detect-foreign' }, opts); }
+async function fwDetectBypassing(containerIp, opts = {}) { return request({ op: 'fw-detect-bypassing', containerIp }, opts); }
+
+module.exports = {
+  request, ping, applyLimits, loadApparmor, SOCKET_PATH,
+  fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
+};
