@@ -89,6 +89,12 @@ test('parseRequest strips the version prefix and the query string', () => {
   assert.deepEqual(policy.parseRequest('post', '/containers/abc/start'), { method: 'POST', segments: ['containers', 'abc', 'start'] });
 });
 
+test('decide: the Docker event stream (GET /events) is allowed; a non-GET is not', () => {
+  assert.equal(policy.decide('GET', '/v1.43/events?filters=%7B%7D').allow, true);
+  assert.equal(policy.decide('GET', '/v1.43/events?filters=%7B%7D').ownership, null);
+  assert.equal(policy.decide('POST', '/events').allow, false);
+});
+
 test('decide: ping/version/info are allowed with no ownership check', () => {
   for (const url of ['/_ping', '/v1.43/version', '/info']) {
     const d = policy.decide('GET', url);

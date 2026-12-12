@@ -94,6 +94,8 @@ function classify(method, url) {
   if (top === '_ping') return { kind: 'ping', action: 'ping', id: null };
   if (top === 'version') return { kind: 'version', action: 'version', id: null };
   if (top === 'info') return { kind: 'info', action: 'info', id: null };
+  // The Docker event stream (externalStartWatcher follows container start/stop). Read-only.
+  if (top === 'events') return { kind: 'events', action: 'events', id: null };
 
   if (top === 'containers') {
     if (a === 'create') return { kind: 'container', action: 'create', id: null };
@@ -159,6 +161,11 @@ function decide(method, url) {
     case 'version':
     case 'info':
       return { allow: true, ownership: null, validateCreate: false, classified: c };
+
+    case 'events':
+      // Read-only event stream; GET only.
+      if (m === 'GET') return { allow: true, ownership: null, validateCreate: false, classified: c };
+      return { allow: false, reason: 'only GET /events is allowed', classified: c };
 
     case 'container':
       if (c.action === 'create') return { allow: true, ownership: null, validateCreate: true, classified: c };
