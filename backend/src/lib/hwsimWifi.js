@@ -242,9 +242,9 @@ async function anyOtherInstanceUsingHwsim(excludeContainerId) {
 // free phy/iface pair and moves it into the instance's netns, including renaming
 // the interfaces once inside that netns. It never runs overlapped with another claim.
 async function claimAndAssignHwsimPair(instanceId, containerId, pid) {
-  // A phy from a previous swap may still carry the name "wlan0_fake".
-  await execFileAsync('ip', ['link', 'set', 'wlan0_fake', 'down']).catch(() => {});
-  await execFileAsync('ip', ['link', 'set', 'wlan0_fake', 'name', 'wlan0']).catch(() => {});
+  // A phy from a previous swap may still carry the name "wlan0_fake" (host netns). #71 piece 3c: via
+  // the helper.
+  await forgeHelper.hwsimResetStaleIface().catch(() => {});
 
   let freePairs = [];
   try {
@@ -484,20 +484,14 @@ async function ensureEth0Routing(instanceId, containerId) {
     if (!ip) { await new Promise((r) => setTimeout(r, RETRY_DELAY_MS)); continue; }
 
     try {
-      await execFileAsync('ip', ['neigh', 'flush', ip]);
-      await execFileAsync('ping', ['-c', '1', '-W', '1', ip]).catch(() => {});
-    } catch (e) {
-      warn(`neigh flush failed for ${instanceId}: ${e}`);
-    }
-
-    try {
-      const { stdout } = await execFileAsync('ip', ['neigh', 'show', ip]);
-      if (/\b(REACHABLE|STALE|DELAY|PROBE)\b/.test(stdout)) {
+      // #71 piece 3c: flush + ping + show the host neighbour entry, via the helper (host-net).
+      const { neigh } = await forgeHelper.hwsimNeighProbe(ip);
+      if (/\b(REACHABLE|STALE|DELAY|PROBE)\b/.test(neigh || '')) {
         log(`neighbor resolved for ${instanceId} on attempt ${attempt}`);
         return;
       }
     } catch (e) {
-      warn(`neigh show failed for ${instanceId}: ${e}`);
+      warn(`neigh probe via helper failed for ${instanceId}: ${e.message || e}`);
     }
 
     await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));

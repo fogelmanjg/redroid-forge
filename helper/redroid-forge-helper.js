@@ -47,6 +47,9 @@ const selfUpdateHost = require('./selfUpdateHost');
 // #71 piece 3: load the known fake-WiFi kernel modules (and, later, move hwsim radios across
 // netns) on the host, behind an allowlist.
 const hwsimHost = require('./hwsimHost');
+// #71 piece 3c: put back the host kernel settings Android overwrites. The pure compute lives in the
+// forge's hostSysctl.js; the helper runs it against the real host root (no /proc/1/root needed).
+const hostSysctl = require('../backend/src/lib/hostSysctl');
 
 const VERSION = 1;
 const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge/helper.sock';
@@ -275,6 +278,20 @@ async function hwsimRelease(req, deps = {}) {
   const rt = deps.runtime || hwsim();
   return rt.releasePhys({ pid: req.pid });
 }
+async function hwsimResetStaleIface(req, deps = {}) {
+  const rt = deps.runtime || hwsim();
+  return rt.resetStaleWlanIface();
+}
+async function hwsimNeighProbe(req, deps = {}) {
+  const rt = deps.runtime || hwsim();
+  return rt.neighProbe({ ip: req.ip });
+}
+// Read current vs expected host kernel settings and (unless dryRun) put back the ones Android
+// changed. Runs against the real host root -- the helper IS on the host.
+async function hostSysctlEnforce(req, deps = {}) {
+  const hs = deps.hostSysctl || hostSysctl;
+  return hs.enforce({ root: '/', procSys: '/proc/sys', dryRun: req.dryRun === true });
+}
 
 const OPS = {
   ping: async () => ({ version: VERSION }),
@@ -297,6 +314,9 @@ const OPS = {
   'hwsim-list': hwsimList,
   'hwsim-claim': hwsimClaim,
   'hwsim-release': hwsimRelease,
+  'hwsim-reset-stale-iface': hwsimResetStaleIface,
+  'hwsim-neigh-probe': hwsimNeighProbe,
+  'host-sysctl-enforce': hostSysctlEnforce,
 };
 
 async function handle(reqRaw) {

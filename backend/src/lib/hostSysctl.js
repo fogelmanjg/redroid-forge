@@ -21,6 +21,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const forgeHelper = require('./forgeHelper');
 
 const INTERVAL_MS = 60 * 1000;
 
@@ -126,8 +127,18 @@ function enabled(env = process.env) {
   return env.REDROID_FORGE_HOST_SYSCTL_GUARD !== '0';
 }
 
-function runOnce({ log = console, ...opts } = {}) {
-  const r = enforce(opts);
+// #71 piece 3c: the read/write of the HOST's /proc/sys moves to the privileged helper (the forge
+// is losing privileged/pid:host). The forge keeps the schedule, the restored-history state and the
+// Doctor formatting; only the actual enforce runs on the host, through the helper.
+async function runOnce({ log = console, dryRun = false, helper = forgeHelper } = {}) {
+  let r;
+  try {
+    r = await helper.hostSysctlEnforce(dryRun);
+  } catch (e) {
+    state.lastRun = new Date().toISOString();
+    log.warn(`[host-sysctl] could not run the guard via the privileged helper: ${e.message || e}`);
+    return { changed: [], failed: [] };
+  }
   const at = new Date().toISOString();
   state.lastRun = at;
   state.failed = r.failed;
@@ -143,16 +154,17 @@ function runOnce({ log = console, ...opts } = {}) {
 let timer = null;
 function start({ intervalMs = INTERVAL_MS, log = console } = {}) {
   if (!enabled() || timer) return;
-  const tick = () => { try { runOnce({ log }); } catch (e) { log.warn(`[host-sysctl] ${e.message}`); } };
+  const tick = () => { runOnce({ log }).catch((e) => log.warn(`[host-sysctl] ${e.message}`)); };
   tick();
   timer = setInterval(tick, intervalMs);
   if (timer.unref) timer.unref();
 }
 
-// Doctor: what was put back, or what differs when the guard is off.
-function check({ isEnabled = enabled(), current = () => enforce({ dryRun: true }), st = state } = {}) {
+// Doctor: what was put back, or what differs when the guard is off. Async now: the "what differs"
+// dry run reads the HOST's /proc/sys, which only the helper can do.
+async function check({ isEnabled = enabled(), current = () => forgeHelper.hostSysctlEnforce(true).catch(() => ({ changed: [] })), st = state } = {}) {
   if (!isEnabled) {
-    const diff = current().changed;
+    const diff = (await current()).changed;
     if (diff.length === 0) return { status: 'ok', detail: 'Off (REDROID_FORGE_HOST_SYSCTL_GUARD=0), and the host settings Android writes match the host\'s own.' };
     return {
       status: 'warn',

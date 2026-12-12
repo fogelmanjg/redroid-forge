@@ -63,15 +63,33 @@ test('what Android changed is put back; what is right, or missing from this kern
   assert.deepStrictEqual(hs.enforce({ root: h.root, procSys: h.procSys }).changed, [], 'second pass: nothing to do');
 });
 
-test('Doctor: reports what was put back, a failure, and the differences when the guard is off', () => {
+test('Doctor: reports what was put back, a failure, and the differences when the guard is off', async () => {
   const st = { restored: [{ key: 'kernel.modprobe', from: '', to: '/sbin/modprobe', at: 'T' }], failed: [] };
-  const on = hs.check({ isEnabled: true, st });
+  const on = await hs.check({ isEnabled: true, st });
   assert.strictEqual(on.status, 'ok');
   assert.match(on.detail, /kernel\.modprobe "" -> "\/sbin\/modprobe"/);
-  const bad = hs.check({ isEnabled: true, st: { restored: [], failed: [{ key: 'kernel.unprivileged_bpf_disabled', error: 'EPERM' }] } });
+  const bad = await hs.check({ isEnabled: true, st: { restored: [], failed: [{ key: 'kernel.unprivileged_bpf_disabled', error: 'EPERM' }] } });
   assert.strictEqual(bad.status, 'warn');
-  const off = hs.check({ isEnabled: false, current: () => ({ changed: [{ key: 'kernel.panic_on_oops', from: '1', to: '0' }] }) });
+  // current() may now be async (it reads the host via the helper) -- the default awaits it; an
+  // injected sync function still works through await.
+  const off = await hs.check({ isEnabled: false, current: () => ({ changed: [{ key: 'kernel.panic_on_oops', from: '1', to: '0' }] }) });
   assert.strictEqual(off.status, 'warn');
   assert.match(off.detail, /panic_on_oops/);
-  assert.strictEqual(hs.check({ isEnabled: false, current: () => ({ changed: [] }) }).status, 'ok');
+  assert.strictEqual((await hs.check({ isEnabled: false, current: async () => ({ changed: [] }) })).status, 'ok');
+});
+
+test('runOnce delegates the enforce to the helper and records what was put back', async () => {
+  const helper = { hostSysctlEnforce: async () => ({ ok: true, changed: [{ key: 'kernel.modprobe', from: '', to: '/sbin/modprobe' }], failed: [] }) };
+  const logs = [];
+  const r = await hs.runOnce({ log: { warn: (m) => logs.push(m) }, helper });
+  assert.strictEqual(r.changed.length, 1);
+  assert.ok(hs.state.restored.some((c) => c.key === 'kernel.modprobe'));
+});
+
+test('runOnce tolerates the helper being down', async () => {
+  const helper = { hostSysctlEnforce: async () => { const e = new Error('helper down'); e.code = 'HELPER_UNAVAILABLE'; throw e; } };
+  const logs = [];
+  const r = await hs.runOnce({ log: { warn: (m) => logs.push(m) }, helper });
+  assert.deepStrictEqual(r, { changed: [], failed: [] });
+  assert.ok(logs.some((m) => /helper/.test(m)));
 });
