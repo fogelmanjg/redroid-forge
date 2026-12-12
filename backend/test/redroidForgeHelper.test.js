@@ -62,3 +62,80 @@ test('ping returns the version', async () => {
   assert.equal(resp.ok, true);
   assert.equal(resp.version, helper.VERSION);
 });
+
+// --- #71 firewall ops: re-validation surface + dispatch (runtime injected, no real iptables) ---
+
+function fakeFwRuntime() {
+  const calls = [];
+  return {
+    calls,
+    ensureDaemon: async (range) => { calls.push(['ensureDaemon', range]); return { running: true }; },
+    requireKnock: async (...a) => { calls.push(['requireKnock', ...a]); },
+    unrequireKnock: async (...a) => { calls.push(['unrequireKnock', ...a]); },
+    openAdb: async (c, h, p, s, secs) => { calls.push(['openAdb', c, h, p, s, secs]); return { open: true, sourceIp: s, openUntil: 123 }; },
+    getState: (h, p) => { calls.push(['getState', h, p]); return { open: false }; },
+    detectForeign: async () => { calls.push(['detectForeign']); return ['foreign-line']; },
+    detectBypassing: async (c) => { calls.push(['detectBypassing', c]); return ['bypass-line']; },
+  };
+}
+
+test('fw-require-knock: valid target reaches the runtime; 127.0.0.1 is a real host IP', async () => {
+  const rt = fakeFwRuntime();
+  await helper.fwRequireKnock({ containerIp: '172.18.0.9', hostIp: '127.0.0.1', port: 5560 }, { runtime: rt });
+  assert.deepEqual(rt.calls[0], ['requireKnock', '172.18.0.9', '127.0.0.1', 5560]);
+});
+
+test('fw ops reject a port outside the helper ADB range (never the forge\'s word)', async () => {
+  const rt = fakeFwRuntime();
+  await assert.rejects(helper.fwRequireKnock({ containerIp: '172.18.0.9', hostIp: '127.0.0.1', port: 22 }, { runtime: rt }),
+    (e) => e.code === 'FW_BAD_REQUEST');
+  assert.equal(rt.calls.length, 0); // nothing reached the runtime
+});
+
+test('fw ops reject a hostIp that is not a real interface address', async () => {
+  const rt = fakeFwRuntime();
+  await assert.rejects(helper.fwRequireKnock({ containerIp: '172.18.0.9', hostIp: '203.0.113.7', port: 5560 }, { runtime: rt }),
+    (e) => e.code === 'FW_BAD_REQUEST');
+  assert.equal(rt.calls.length, 0);
+});
+
+test('fw-open-adb validates sourceIp + seconds and forwards them', async () => {
+  const rt = fakeFwRuntime();
+  const r = await helper.fwOpenAdb({ containerIp: '172.18.0.9', hostIp: '127.0.0.1', port: 5560, sourceIp: '10.0.0.5', seconds: 90 }, { runtime: rt });
+  assert.deepEqual(rt.calls[0], ['openAdb', '172.18.0.9', '127.0.0.1', 5560, '10.0.0.5', 90]);
+  assert.equal(r.state.open, true);
+  await assert.rejects(helper.fwOpenAdb({ containerIp: '172.18.0.9', hostIp: '127.0.0.1', port: 5560, sourceIp: 'nope', seconds: 90 }, { runtime: rt }),
+    (e) => e.code === 'FW_BAD_REQUEST');
+});
+
+test('fwknopd-ensure clamps the requested range to the helper allowed range', async () => {
+  const rt = fakeFwRuntime();
+  const r = await helper.fwknopdEnsure({ start: 1, end: 70000 }, { runtime: rt }); // absurd range
+  const allowed = helper.helperAdbRange();
+  assert.deepEqual(r.range, allowed); // clamped to intersection
+  assert.deepEqual(rt.calls[0], ['ensureDaemon', allowed]);
+});
+
+test('fw detectors forward through the runtime', async () => {
+  const rt = fakeFwRuntime();
+  assert.deepEqual((await helper.fwDetectForeign({}, { runtime: rt })).foreign, ['foreign-line']);
+  assert.deepEqual((await helper.fwDetectBypassing({ containerIp: '172.18.0.9' }, { runtime: rt })).bypassing, ['bypass-line']);
+});
+
+test('handle maps a firewall FW_BAD_REQUEST to a clean bad-request reply (uses the real singleton, bad value rejected before any iptables)', async () => {
+  const resp = await helper.handle(JSON.stringify({ op: 'fw-require-knock', containerIp: '172.18.0.9', hostIp: '127.0.0.1', port: 22 }));
+  assert.equal(resp.ok, false);
+  assert.match(resp.error, /ADB range/);
+});
+
+test('helperAdbRange defaults to 5555-5595', () => {
+  const prev = process.env.REDROID_FORGE_HELPER_ADB_RANGE;
+  try {
+    delete process.env.REDROID_FORGE_HELPER_ADB_RANGE;
+    assert.deepEqual(helper.helperAdbRange(), { start: 5555, end: 5595 });
+    process.env.REDROID_FORGE_HELPER_ADB_RANGE = '6000-6010';
+    assert.deepEqual(helper.helperAdbRange(), { start: 6000, end: 6010 });
+  } finally {
+    if (prev === undefined) delete process.env.REDROID_FORGE_HELPER_ADB_RANGE; else process.env.REDROID_FORGE_HELPER_ADB_RANGE = prev;
+  }
+});

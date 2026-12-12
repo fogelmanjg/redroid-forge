@@ -1,0 +1,111 @@
+'use strict';
+
+// #71 piece 1 -- the helper-side I/O runtime: iptables rule I/O + knock + expiry, all with an
+// injected exec so no real iptables/fwknopd is touched.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createFwknopRuntime } = require('../../helper/fwknopDaemon');
+const fw = require('../src/lib/fwknopFirewall');
+
+// A fake exec: records every call; `-C` (rule-exists check) throws by default (rule absent), `-S`
+// returns whatever canned chain dump the test set.
+function fakeExec({ chainDump = '' } = {}) {
+  const calls = [];
+  const exec = async (file, args) => {
+    calls.push({ file, args });
+    if (file === 'iptables' && args[0] === '-C') throw new Error('No such rule'); // absent
+    if (file === 'iptables' && args[0] === '-S') return { stdout: chainDump };
+    return { stdout: '' };
+  };
+  return { exec, calls };
+}
+
+test('requireKnock appends ESTABLISHED then DROP when neither exists (idempotent order)', async () => {
+  const { exec, calls } = fakeExec();
+  const rt = createFwknopRuntime({ exec });
+  await rt.requireKnock('172.18.0.9', '100.73.0.50', 5560);
+  const appends = calls.filter((c) => c.file === 'iptables' && c.args[0] === '-A');
+  assert.equal(appends.length, 2);
+  assert.ok(appends[0].args.includes('ESTABLISHED,RELATED')); // established appended first
+  assert.equal(appends[1].args[appends[1].args.length - 1], 'DROP');
+});
+
+test('requireKnock skips an append when the rule already exists', async () => {
+  const calls = [];
+  const exec = async (file, args) => {
+    calls.push({ file, args });
+    if (args[0] === '-C') return { stdout: '' }; // every rule "already exists"
+    return { stdout: '' };
+  };
+  const rt = createFwknopRuntime({ exec });
+  await rt.requireKnock('172.18.0.9', '100.73.0.50', 5560);
+  assert.equal(calls.filter((c) => c.args[0] === '-A').length, 0);
+});
+
+test('unrequireKnock deletes both and tolerates already-gone', async () => {
+  const calls = [];
+  const exec = async (file, args) => { calls.push(args[0]); if (args[0] === '-D') throw new Error('Bad rule'); return { stdout: '' }; };
+  const rt = createFwknopRuntime({ exec });
+  await assert.doesNotReject(rt.unrequireKnock('172.18.0.9', '100.73.0.50', 5560));
+  assert.equal(calls.filter((a) => a === '-D').length, 2);
+});
+
+test('openAdb: guards + SPA knock + a tagged temp ACCEPT inserted at the top, state open', async () => {
+  const { exec, calls } = fakeExec();
+  const rt = createFwknopRuntime({ exec });
+  const state = await rt.openAdb('172.18.0.9', '100.73.0.50', 5560, '10.0.0.5', 60, { rijndael: 'RJ', hmac: 'HM' });
+  assert.equal(state.open, true);
+  assert.equal(state.sourceIp, '10.0.0.5');
+  const knock = calls.find((c) => c.file === 'fwknop');
+  assert.ok(knock && knock.args.includes('-A') && knock.args.includes('tcp/5560'));
+  const insert = calls.find((c) => c.file === 'iptables' && c.args[0] === '-I');
+  assert.ok(insert, 'temp rule inserted');
+  assert.equal(insert.args[2], '1'); // ahead of everything in the chain
+  const comment = insert.args[insert.args.indexOf('--comment') + 1];
+  assert.ok(comment.startsWith(`${fw.TEMP_TAG}:100.73.0.50:5560:`));
+  assert.deepEqual(rt.getState('100.73.0.50', 5560).open, true);
+});
+
+test('sweepStaleTempRules deletes expired rules and keeps future ones', async () => {
+  const future = Date.now() + 60_000;
+  const past = Date.now() - 60_000;
+  const dump = [
+    `-A DOCKER-USER ${fw.tempArgs('172.18.0.9', '100.73.0.50', 5560, '10.0.0.5', future).join(' ')}`,
+    `-A DOCKER-USER ${fw.tempArgs('172.18.0.9', '100.73.0.51', 5561, '10.0.0.6', past).join(' ')}`,
+    '-A DOCKER-USER -j ACCEPT', // untagged, ignored
+  ].join('\n');
+  const { exec, calls } = fakeExec({ chainDump: dump });
+  const rt = createFwknopRuntime({ exec });
+  await rt.sweepStaleTempRules();
+  const deletes = calls.filter((c) => c.args[0] === '-D');
+  assert.equal(deletes.length, 1); // only the expired one
+  assert.ok(deletes[0].args.join(' ').includes('5561'));
+  assert.equal(rt.getState('100.73.0.50', 5560).open, true); // future one re-tracked
+  assert.equal(rt.getState('100.73.0.51', 5561).open, false); // expired one gone
+});
+
+test('detectBypassing flags an earlier blanket ACCEPT, stops at our own DROP', async () => {
+  const containerIp = '172.18.0.9';
+  const dump = [
+    `-A DOCKER-USER -d ${containerIp} -p tcp --dport 5555 -j ACCEPT`, // a bypass (fresh conn accepted)
+    `-A DOCKER-USER ${fw.dropArgs(containerIp, '100.73.0.50', 5560).join(' ')}`, // our gate -- stop here
+    `-A DOCKER-USER -d ${containerIp} -p tcp --dport 5555 -j ACCEPT`, // after our gate -- must NOT count
+  ].join('\n');
+  const { exec } = fakeExec({ chainDump: dump });
+  const rt = createFwknopRuntime({ exec });
+  const bypassing = await rt.detectBypassing(containerIp);
+  assert.equal(bypassing.length, 1);
+});
+
+test('detectForeign returns only fwknopd lines that are not ours', async () => {
+  const calls = [];
+  const exec = async (file, args) => {
+    calls.push(file);
+    if (file === 'pgrep') return { stdout: '111 fwknopd -f -c /etc/fwknop/fwknopd.conf\n222 fwknopd -f -c /opt/helper/state/fwknop/fwknopd.conf\n' };
+    return { stdout: '' };
+  };
+  const rt = createFwknopRuntime({ exec, dir: '/opt/helper/state/fwknop' });
+  const foreign = await rt.detectForeign();
+  assert.equal(foreign.length, 1);
+  assert.ok(foreign[0].includes('/etc/fwknop/')); // the host's own SSH fwknopd, not ours
+});
