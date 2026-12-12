@@ -305,9 +305,11 @@ the forge does **not** write `/sys/fs/cgroup` (the `:ro` bind + helper `apply-li
 work unprivileged), and there are no other `nsenter`/`setns` uses.
 
 **Still host-dependent — must move before the flip:**
-1. **`scrcpyLauncherTest.js` — iptables on the INPUT chain** (host-net + privileged). The "Test local
-   scrcpy" feature opens a temporary ACCEPT for its test port and sweeps a leftover rule at startup.
-   → a helper op (an INPUT-chain sibling of piece 1's DOCKER-USER ops).
+1. **`scrcpyLauncherTest.js` — iptables on the INPUT chain** (host-net + privileged). DONE
+   2026-12-12: pure `launcherFirewall.js` + `helper/launcherFirewallHost.js` + ops
+   `launcher-fw-open`/`close`/`sweep`; the forge delegates through a `fw` client. The helper pins the
+   rule to its own configured launcher-test port (`REDROID_FORGE_HELPER_LAUNCHER_PORT`, default
+   15599) and validates the source CIDRs, so a compromised forge cannot open an arbitrary INPUT port.
 2. **`binder.js` — reads `/proc/1/root`** (needs `pid: host`) to check binder device existence /
    world-accessibility for slot assignment. → either a helper op (`binder-list`/`binder-check`) or a
    read-only bind of the host's binderfs into the forge. **Design choice to make** (bind-mount is

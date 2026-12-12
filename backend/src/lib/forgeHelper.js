@@ -92,11 +92,15 @@ async function hwsimResetStaleIface(opts = {}) { return request({ op: 'hwsim-res
 async function hwsimNeighProbe(ip, opts = {}) { return request({ op: 'hwsim-neigh-probe', ip }, opts); }
 // #71 piece 3c: enforce (or dry-run) the host kernel-settings guard on the host.
 async function hostSysctlEnforce(dryRun = false, opts = {}) { return request({ op: 'host-sysctl-enforce', dryRun }, opts); }
+// #71 piece 4 (mover 1): the "Test local scrcpy" INPUT firewall rule, on the host via the helper.
+async function launcherFwOpen(port, sources, opts = {}) { return request({ op: 'launcher-fw-open', port, sources }, opts); }
+async function launcherFwClose(port, sources, opts = {}) { return request({ op: 'launcher-fw-close', port, sources }, opts); }
+async function launcherFwSweep(opts = {}) { return request({ op: 'launcher-fw-sweep' }, opts); }
 
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning,
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
-  hostSysctlEnforce,
+  hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep,
 };

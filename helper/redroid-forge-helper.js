@@ -50,6 +50,8 @@ const hwsimHost = require('./hwsimHost');
 // #71 piece 3c: put back the host kernel settings Android overwrites. The pure compute lives in the
 // forge's hostSysctl.js; the helper runs it against the real host root (no /proc/1/root needed).
 const hostSysctl = require('../backend/src/lib/hostSysctl');
+// #71 piece 4 (mover 1): the "Test local scrcpy" INPUT firewall rule.
+const launcherFirewallHost = require('./launcherFirewallHost');
 
 const VERSION = 1;
 const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge/helper.sock';
@@ -107,6 +109,10 @@ function selfUpdate() { if (!suRuntime) suRuntime = selfUpdateHost.createSelfUpd
 // #71 piece 3: one hwsim host runtime per helper process. Lazily created.
 let hwsimRuntime = null;
 function hwsim() { if (!hwsimRuntime) hwsimRuntime = hwsimHost.createHwsimHost(); return hwsimRuntime; }
+
+// #71 piece 4 (mover 1): one launcher-firewall runtime per helper process.
+let launcherFwRuntime = null;
+function launcherFw() { if (!launcherFwRuntime) launcherFwRuntime = launcherFirewallHost.createLauncherFirewall(); return launcherFwRuntime; }
 
 function assertInt(v, name, { min, max }) {
   if (!Number.isInteger(v) || v < min || v > max) {
@@ -292,6 +298,18 @@ async function hostSysctlEnforce(req, deps = {}) {
   const hs = deps.hostSysctl || hostSysctl;
   return hs.enforce({ root: '/', procSys: '/proc/sys', dryRun: req.dryRun === true });
 }
+async function launcherFwOpen(req, deps = {}) {
+  const rt = deps.runtime || launcherFw();
+  return rt.open({ port: req.port, sources: req.sources });
+}
+async function launcherFwClose(req, deps = {}) {
+  const rt = deps.runtime || launcherFw();
+  return rt.close({ port: req.port, sources: req.sources });
+}
+async function launcherFwSweep(req, deps = {}) {
+  const rt = deps.runtime || launcherFw();
+  return rt.sweep();
+}
 
 const OPS = {
   ping: async () => ({ version: VERSION }),
@@ -317,6 +335,9 @@ const OPS = {
   'hwsim-reset-stale-iface': hwsimResetStaleIface,
   'hwsim-neigh-probe': hwsimNeighProbe,
   'host-sysctl-enforce': hostSysctlEnforce,
+  'launcher-fw-open': launcherFwOpen,
+  'launcher-fw-close': launcherFwClose,
+  'launcher-fw-sweep': launcherFwSweep,
 };
 
 async function handle(reqRaw) {
@@ -328,7 +349,7 @@ async function handle(reqRaw) {
     const result = await OPS[op](req);
     return { ok: true, ...result };
   } catch (e) {
-    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST') return { ok: false, error: e.message };
+    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST') return { ok: false, error: e.message };
     log(`op ${op} failed: ${e.message}${e.stderr ? ` -- ${e.stderr}` : ''}`);
     return { ok: false, error: `op failed: ${e.message}` };
   }
