@@ -84,6 +84,21 @@ test('sweepStaleTempRules deletes expired rules and keeps future ones', async ()
   assert.equal(rt.getState('100.73.0.51', 5561).open, false); // expired one gone
 });
 
+test('sweep with an adbRange never touches another forge\'s rule on the shared chain', async () => {
+  const past = Date.now() - 60_000;
+  const dump = [
+    `-A DOCKER-USER ${fw.tempArgs('172.18.0.9', '192.168.1.50', 5705, '10.0.0.5', past).join(' ')}`, // ours (dev range), expired
+    `-A DOCKER-USER ${fw.tempArgs('172.17.0.2', '192.168.1.50', 5805, '10.0.0.6', past).join(' ')}`, // prod's, expired -- must NOT be touched
+  ].join('\n');
+  const { exec, calls } = fakeExec({ chainDump: dump });
+  const rt = createFwknopRuntime({ exec, adbRange: { start: 5700, end: 5705 } });
+  await rt.sweepStaleTempRules();
+  const deletes = calls.filter((c) => c.args[0] === '-D');
+  assert.equal(deletes.length, 1); // only our expired rule
+  assert.ok(deletes[0].args.join(' ').includes('5705'));
+  assert.ok(!deletes.some((d) => d.args.join(' ').includes('5805'))); // prod's rule left alone
+});
+
 test('detectBypassing flags an earlier blanket ACCEPT, stops at our own DROP', async () => {
   const containerIp = '172.18.0.9';
   const dump = [

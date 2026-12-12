@@ -84,7 +84,7 @@ class BadRequest extends Error {}
 // #71: one fwknop runtime per helper process (holds the fwknopd handle, expiry timers, open-state).
 // Lazily created so the helper starts fine on a host that never uses the firewall ops.
 let fwRuntime = null;
-function fwknop() { if (!fwRuntime) fwRuntime = fwknopDaemon.createFwknopRuntime(); return fwRuntime; }
+function fwknop() { if (!fwRuntime) fwRuntime = fwknopDaemon.createFwknopRuntime({ adbRange: helperAdbRange() }); return fwRuntime; }
 
 function assertInt(v, name, { min, max }) {
   if (!Number.isInteger(v) || v < min || v > max) {
