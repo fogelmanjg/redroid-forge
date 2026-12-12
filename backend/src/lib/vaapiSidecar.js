@@ -157,6 +157,7 @@ function createSidecar(docker) {
         // #71 piece 2: mark it forge-owned so the Docker proxy will let the forge manage it. ROLE
         // here ('vaapi-daemon') is the same label key the proxy reads; the extras are vaapi's own.
         [dockerProxyPolicy.OWNER_LABEL]: '1',
+        ...(process.env.REDROID_FORGE_ID ? { [dockerProxyPolicy.OWNER_ID_LABEL]: process.env.REDROID_FORGE_ID } : {}),
         [LABEL_ROLE]: ROLE,
         [LABEL_FINGERPRINT]: fp,
         [LABEL_OWNER]: owner,

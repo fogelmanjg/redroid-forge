@@ -16,16 +16,53 @@
 // the other forge. ROLE_LABEL is advisory, already used by vaapiSidecar.js.
 const OWNER_LABEL = 'redroid-forge.owned';
 const ROLE_LABEL = 'redroid-forge.role';
+// Which forge owns it. dev and prod on the same host both name their instance containers
+// `redroid-<name>` and both stamp OWNER_LABEL, so the owned marker alone cannot tell one forge's
+// containers from the other's. OWNER_ID_LABEL (set from REDROID_FORGE_ID) does: each forge's proxy
+// accepts only its own id. Absent on legacy containers (pre-#71) -> tolerated, so an upgrade does
+// not 403 everything at once (see ownershipOk + the migrator).
+const OWNER_ID_LABEL = 'redroid-forge.owner';
 const ROLES = Object.freeze(['instance', 'ephemeral', 'self-update', 'vaapi-daemon']);
 
-function ownerLabels(role, extra = {}) {
+// `owner` (optional) is this forge's id; omitted (single-forge host, or not configured) -> no owner
+// label, which keeps the old label-only behaviour.
+function ownerLabels(role, { owner, ...extra } = {}) {
   if (!ROLES.includes(role)) throw new Error(`unknown redroid-forge container role: ${JSON.stringify(role)}`);
-  return { [OWNER_LABEL]: '1', [ROLE_LABEL]: role, ...extra };
+  const labels = { [OWNER_LABEL]: '1', [ROLE_LABEL]: role, ...extra };
+  if (owner) labels[OWNER_ID_LABEL] = String(owner);
+  return labels;
 }
 
-// True if a container/volume's own Labels map marks it forge-owned.
+// True if a container/volume's own Labels map marks it forge-owned (ownership marker only).
 function isOwned(labels) {
   return Boolean(labels && labels[OWNER_LABEL] === '1');
+}
+
+// True if `name` matches one of the forge's container-name prefixes. Used only as a TRANSITION
+// signal for containers created before the ownership label existed. Safe as an additional grant:
+// the proxy FORCES the owned label on everything it creates, so an unlabelled forge-named container
+// can only come from host-level action -- already outside the proxy's threat model.
+function nameOwned(name, prefixes = []) {
+  const n = String(name || '').replace(/^\//, '');
+  return prefixes.some((p) => n === p || n.startsWith(p));
+}
+
+// The ownership verdict for an id-keyed op, given the target's inspected { labels, name } and the
+// proxy's config. Owned when the label marks it owned AND (no owner id is enforced, or the id
+// matches, or the container predates owner ids) -- or, transitionally, when the name matches.
+function ownershipOk({ labels, name } = {}, { ownerId, namePrefixes = [] } = {}) {
+  const ownedByLabel = isOwned(labels)
+    && (!ownerId || !labels[OWNER_ID_LABEL] || labels[OWNER_ID_LABEL] === ownerId);
+  return ownedByLabel || nameOwned(name, namePrefixes);
+}
+
+// Does this container still need the ownership label stamped (the migrator's test)? True when it is
+// not yet owned by label for THIS forge -- name-compat does not count here, since the point of the
+// migrator is to give it the real label.
+function needsOwnershipLabel(labels, ownerId) {
+  if (!isOwned(labels)) return true;
+  if (ownerId && labels[OWNER_ID_LABEL] !== ownerId) return true;
+  return false;
 }
 
 // ---- host paths a bind source may never point at --------------------------------------------
@@ -184,7 +221,7 @@ function pathUnderPrefix(p, prefix) {
 // deliberately coarse for a privileged instance (Privileged:true is legitimate for an instance);
 // the one thing never allowed is a bind that re-grants host root (the docker socket) or escapes the
 // allowed prefixes.
-function validateCreateSpec(body, { allowedBindPrefixes = [] } = {}) {
+function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '' } = {}) {
   const errors = [];
   const spec = body && typeof body === 'object' ? body : {};
   const host = spec.HostConfig && typeof spec.HostConfig === 'object' ? spec.HostConfig : {};
@@ -207,18 +244,19 @@ function validateCreateSpec(body, { allowedBindPrefixes = [] } = {}) {
     if (mnt && mnt.Type === 'bind') checkHostSource(mnt.Source, 'Mounts');
   }
 
-  // Force the ownership label on. We keep any labels the forge set (role, vaapi extras) but never
-  // trust it to have set OWNER_LABEL itself -- the proxy is the authority on ownership.
-  const labeledBody = {
-    ...spec,
-    Labels: { ...(spec.Labels || {}), [OWNER_LABEL]: '1' },
-  };
+  // Force the ownership label (and, when the proxy is configured with an id, the owner id) on. We
+  // keep any labels the forge set (role, vaapi extras) but never trust it to have set the ownership
+  // markers itself -- the proxy is the authority on ownership.
+  const forced = { [OWNER_LABEL]: '1' };
+  if (ownerId) forced[OWNER_ID_LABEL] = String(ownerId);
+  const labeledBody = { ...spec, Labels: { ...(spec.Labels || {}), ...forced } };
 
   return { ok: errors.length === 0, errors, body: labeledBody };
 }
 
 module.exports = {
-  OWNER_LABEL, ROLE_LABEL, ROLES, ownerLabels, isOwned,
+  OWNER_LABEL, ROLE_LABEL, OWNER_ID_LABEL, ROLES, ownerLabels, isOwned,
+  nameOwned, ownershipOk, needsOwnershipLabel,
   DENIED_BIND_SOURCES,
   parseRequest, classify, decide,
   bindHostSource, pathUnderPrefix, validateCreateSpec,

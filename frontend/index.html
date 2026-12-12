@@ -258,6 +258,12 @@ gunzip -c image.tar.gz | docker load</pre>
           </label>
           <p id="settings-knock-provider-note" class="muted" data-i18n="settings.knockProvider.applyHint"></p>
         </fieldset>
+        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+          <legend data-i18n="settings.ownershipMigration.legend">Docker ownership labels (#71)</legend>
+          <p class="muted" data-i18n="settings.ownershipMigration.hint"></p>
+          <button type="button" id="settings-migrate-ownership" class="secondary" data-i18n="settings.ownershipMigration.button">Finalise ownership labels</button>
+          <p id="settings-migrate-ownership-note" class="muted"></p>
+        </fieldset>
         <fieldset class="display-fields" style="grid-template-columns: 1fr 1fr;">
           <legend data-i18n="settings.adbPortRange.legend">ADB port range</legend>
           <p class="muted" data-i18n="settings.adbPortRange.hint" style="grid-column: 1 / -1;"></p>

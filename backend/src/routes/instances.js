@@ -30,6 +30,7 @@ const settings = require('../lib/settings');
 const permissions = require('../lib/permissions');
 const quotas = require('../lib/quotas');
 const unprivilegedLifecycle = require('../lib/unprivilegedLifecycle');
+const ownershipMigration = require('../lib/ownershipMigration');
 const forgeHelper = require('../lib/forgeHelper');
 const catalog = require('../../images.json');
 
@@ -603,6 +604,29 @@ router.post('/', async (req, res) => {
     if (instance.hasGapps) androidIdentity.scheduleFetch(instance.id);
 
     res.status(201).json(await withRuntimeStatus(instance, req.user));
+  } catch (e) {
+    sendError(res, e);
+  }
+});
+
+// #71 piece 2 -- stamp the ownership label on every instance whose container predates it, by
+// recreating it (labels are immutable; see ownershipMigration.js). Admin only. Also reachable from
+// the CLI (scripts/migrate-ownership-labels.sh) via a token. Defined before the "/:id" routes so
+// "migrate-ownership" is not swallowed as an id.
+router.post('/migrate-ownership', async (req, res) => {
+  if (!permissions.canManageSettings(req.user)) return res.status(403).json({ error: 'Admin only' });
+  try {
+    const report = await ownershipMigration.migrate({
+      instances: store.readAll(),
+      inspect: (id) => runtime.inspect(id),
+      recreate: (inst) => (unprivilegedLifecycle.isUnprivileged(inst)
+        ? recreateUnprivilegedRuntime(inst)
+        : recreatePrivilegedRuntime(inst)),
+      stop: (inst) => stopInstanceRuntime(inst),
+      ownerId: process.env.REDROID_FORGE_ID || '',
+      log: (m) => console.log(`[migrate-ownership] ${m}`),
+    });
+    res.json(report);
   } catch (e) {
     sendError(res, e);
   }

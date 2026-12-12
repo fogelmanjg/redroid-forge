@@ -11,6 +11,11 @@ const dockerProxyPolicy = require('./dockerProxyPolicy');
 // REDROID_FORGE_DOCKER_SOCK to the proxy socket to turn the restriction on.
 const docker = new Docker({ socketPath: process.env.REDROID_FORGE_DOCKER_SOCK || '/var/run/docker.sock' });
 
+// #71 piece 2: which forge owns the containers it creates (dev vs prod on the same host). Optional;
+// unset -> no owner id on the labels (single-forge host, backward compatible). The proxy enforces
+// the match when both sides are configured.
+function forgeOwner() { return process.env.REDROID_FORGE_ID || undefined; }
+
 async function listLocalImageTags() {
   const images = await docker.listImages();
   const tags = new Set();
@@ -55,7 +60,7 @@ async function create({
       Image: image,
       Entrypoint: sandbox.entrypoint(),
       Cmd: sandbox.wrapCmd(cmd),
-      Labels: dockerProxyPolicy.ownerLabels('instance'),
+      Labels: dockerProxyPolicy.ownerLabels('instance', { owner: forgeOwner() }),
       HostConfig: {
         ...sandbox.hostConfig({ instanceId, loopRules, renderNode }),
         Binds: [...binds, ...sandbox.assetBinds({ payloadDir })],
@@ -70,7 +75,7 @@ async function create({
       name,
       Image: image,
       Cmd: cmd,
-      Labels: dockerProxyPolicy.ownerLabels('instance'),
+      Labels: dockerProxyPolicy.ownerLabels('instance', { owner: forgeOwner() }),
       HostConfig: {
         Privileged: true,
         Binds: binds,
@@ -321,7 +326,7 @@ async function runEphemeral(image, cmd, binds, timeoutMs = 30000) {
     Image: image,
     Cmd: cmd,
     Tty: true,
-    Labels: dockerProxyPolicy.ownerLabels('ephemeral'),
+    Labels: dockerProxyPolicy.ownerLabels('ephemeral', { owner: forgeOwner() }),
     HostConfig: { Binds: binds, AutoRemove: false },
   });
   try {

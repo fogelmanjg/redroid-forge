@@ -3625,6 +3625,30 @@ $('#settings-form').addEventListener('submit', async (ev) => {
   }
 });
 
+// #71 piece 2 -- "Finalise ownership labels": recreate instances whose container predates the
+// Docker ownership label so the filtering proxy recognises them. Admin-only (the server enforces
+// it too). Running instances are briefly rebooted; the confirm says so.
+const migrateOwnershipBtn = $('#settings-migrate-ownership');
+if (migrateOwnershipBtn) {
+  migrateOwnershipBtn.addEventListener('click', async () => {
+    if (!confirm(t('settings.ownershipMigration.confirm'))) return;
+    const note = $('#settings-migrate-ownership-note');
+    migrateOwnershipBtn.disabled = true;
+    note.textContent = t('settings.ownershipMigration.running');
+    try {
+      const r = await api('/instances/migrate-ownership', { method: 'POST' });
+      note.textContent = t('settings.ownershipMigration.done')
+        .replace('{migrated}', r.migrated.length)
+        .replace('{skipped}', r.skipped.length)
+        .replace('{errors}', r.errors.length);
+    } catch (e) {
+      note.textContent = e.message;
+    } finally {
+      migrateOwnershipBtn.disabled = false;
+    }
+  });
+}
+
 // Per-operator resource quota fields (docs/ROADMAP.md Phase 7, 25/10/2026, see src/lib/
 // quotas.js) -- shown only on operator rows (admin has no limit, viewer can never create/
 // configure an instance so a quota on one would never do anything). Fire-and-save on change,
