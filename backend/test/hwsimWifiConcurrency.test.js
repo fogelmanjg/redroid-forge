@@ -17,12 +17,6 @@ const store = require('../src/lib/store');
 const forgeHelper = require('../src/lib/forgeHelper');
 const hwsimWifi = require('../src/lib/hwsimWifi');
 
-// #71 piece 3: the module (re)load is brokered by the helper now. These tests are about the netns
-// phy-claim concurrency, not the module load, so stub the helper calls to succeed.
-function mockKmod(t) {
-  t.mock.method(forgeHelper, 'kmodEnsure', async () => ({ ok: true, loaded: true }));
-  t.mock.method(forgeHelper, 'kmodReload', async () => ({ ok: true, reloaded: true }));
-}
 
 // Simulates the host's real state: a phy that "iw phy X set netns" really moves
 // stops appearing in the next read of 'iw dev'. Unlike giving each call its own
@@ -48,36 +42,39 @@ function tick() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function mockExecFile(t, hostState, instanceIdByPid) {
+function mockExecFile(t) {
+  // #71 piece 3: the host `iw`/module ops are the helper's now (mocked in mockHelper). What stays
+  // execFile'd here is the host-net `ip link set wlan0_fake` (3c) -- absent in this fixture.
   t.mock.method(cp, 'execFile', (file, args, cb) => {
     (async () => {
       await tick();
-      if (file === 'modprobe' || file === 'rmmod') {
-        return cb(null, '', '');
-      }
-      if (file === 'ip' && args[0] === 'link') {
-        // "ip link set wlan0_fake ..." -- it does not exist in this fixture.
-        return cb(new Error('no such device'));
-      }
-      if (file === 'iw' && args[0] === 'dev') {
-        return cb(null, iwDevOutput(hostState.free), '');
-      }
-      if (file === 'iw' && args[0] === 'phy') {
-        const phy = args[1];
-        const pid = args[4];
-        const idx = hostState.free.findIndex((p) => p.phy === phy);
-        if (idx === -1) {
-          // Another instance already has it -- it is exactly the collision this
-          // test exists to detect.
-          hostState.collisions.push({ phy, wantedBy: instanceIdByPid[pid], heldBy: hostState.claimedBy[phy] });
-          return cb(new Error(`${phy} is no longer free on the host (double claim)`));
-        }
-        hostState.free.splice(idx, 1); // it moves into the container's netns -> it stops being free
-        hostState.claimedBy[phy] = instanceIdByPid[pid];
-        return cb(null, '', '');
-      }
+      if (file === 'ip' && args[0] === 'link') return cb(new Error('no such device'));
       return cb(null, '', '');
     })();
+  });
+}
+
+// #71 piece 3: the phy list + claim go through forgeHelper now. The shared-hostState collision
+// logic that was in the `iw` execFile mock moves here unchanged -- still the heart of the test.
+function mockHelper(t, hostState, instanceIdByPid) {
+  t.mock.method(forgeHelper, 'kmodEnsure', async () => { await tick(); return { ok: true, loaded: true }; });
+  t.mock.method(forgeHelper, 'kmodReload', async () => { await tick(); return { ok: true, reloaded: true }; });
+  t.mock.method(forgeHelper, 'hwsimRelease', async () => { await tick(); return { ok: true, released: [] }; });
+  t.mock.method(forgeHelper, 'hwsimList', async () => {
+    await tick();
+    return { ok: true, phys: hostState.free.map((p) => ({ ...p })) };
+  });
+  t.mock.method(forgeHelper, 'hwsimClaim', async (phy, pid) => {
+    await tick();
+    const idx = hostState.free.findIndex((p) => p.phy === phy);
+    if (idx === -1) {
+      // Another instance already has it -- exactly the collision this test exists to detect.
+      hostState.collisions.push({ phy, wantedBy: instanceIdByPid[pid], heldBy: hostState.claimedBy[phy] });
+      throw new Error(`${phy} is no longer free on the host (double claim)`);
+    }
+    hostState.free.splice(idx, 1); // moved into the container's netns -> no longer free
+    hostState.claimedBy[phy] = instanceIdByPid[pid];
+    return { ok: true, moved: phy, pid };
   });
 }
 
@@ -104,9 +101,9 @@ test('ensureHwsimWifi: two concurrent calls never claim the same phy pair', asyn
   ]);
   const pidByContainer = { 'container-a': '1001', 'container-b': '2002' };
   const instanceIdByPid = { 1001: 'instance-a', 2002: 'instance-b' };
-  mockExecFile(t, hostState, instanceIdByPid);
+  mockExecFile(t);
   mockRuntime(t, pidByContainer);
-  mockKmod(t);
+  mockHelper(t, hostState, instanceIdByPid);
 
   await Promise.all([
     hwsimWifi.ensureHwsimWifi('instance-a', 'container-a'),
@@ -140,9 +137,9 @@ test('ensureHwsimWifi: with 3 free phys for 2 instances, neither steps on the ot
   ]);
   const pidByContainer = { 'container-a': '1001', 'container-b': '2002' };
   const instanceIdByPid = { 1001: 'instance-a', 2002: 'instance-b' };
-  mockExecFile(t, hostState, instanceIdByPid);
+  mockExecFile(t);
   mockRuntime(t, pidByContainer);
-  mockKmod(t);
+  mockHelper(t, hostState, instanceIdByPid);
 
   // It must reject neither of the two -- for the one that gets fewer than 2 free
   // phys, ensureHwsimWifi logs a warning and returns without throwing.

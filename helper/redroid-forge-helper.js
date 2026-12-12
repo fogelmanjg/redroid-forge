@@ -263,6 +263,18 @@ async function kmodReload(req, deps = {}) {
   const rt = deps.runtime || hwsim();
   return rt.reloadModule(req.name, { radios: req.radios });
 }
+async function hwsimList(req, deps = {}) {
+  const rt = deps.runtime || hwsim();
+  return rt.listPhys();
+}
+async function hwsimClaim(req, deps = {}) {
+  const rt = deps.runtime || hwsim();
+  return rt.claimPhy({ phy: req.phy, pid: req.pid });
+}
+async function hwsimRelease(req, deps = {}) {
+  const rt = deps.runtime || hwsim();
+  return rt.releasePhys({ pid: req.pid });
+}
 
 const OPS = {
   ping: async () => ({ version: VERSION }),
@@ -282,6 +294,9 @@ const OPS = {
   'self-update-running': selfUpdateRunning,
   'kmod-ensure': kmodEnsure,
   'kmod-reload': kmodReload,
+  'hwsim-list': hwsimList,
+  'hwsim-claim': hwsimClaim,
+  'hwsim-release': hwsimRelease,
 };
 
 async function handle(reqRaw) {

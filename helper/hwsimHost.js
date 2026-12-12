@@ -56,7 +56,62 @@ function createHwsimHost({ execFile, fs, virtWifiKoPath } = {}) {
     return { reloaded: true, radios: r };
   }
 
-  return { ensureModule, reloadModule, moduleLoaded };
+  // --- sub-step 3b: hwsim phy <-> netns moves (the pid:host-dependent part) -----------------
+
+  // A phy is a mac80211_hwsim (fake) radio iff its /sys/class/ieee80211/<phy> resolves under the
+  // mac80211_hwsim virtual device. This is the line that keeps the helper off real NICs: it will
+  // only ever move a fake radio, so a compromised forge cannot hand itself a real wireless card.
+  function isHwsimPhy(phy) {
+    try {
+      const real = fsmod.realpathSync(`/sys/class/ieee80211/${phy}`);
+      return real.includes('mac80211_hwsim');
+    } catch { return false; }
+  }
+
+  function pidAlive(pid) {
+    try { return fsmod.existsSync(`/proc/${pid}`); } catch { return false; }
+  }
+
+  // List the host's phy/iface pairs (`iw dev`, host default netns).
+  async function listPhys() {
+    const out = await execFileAsync('iw', ['dev']);
+    return { phys: hk.parsePhyIfacePairs(out) };
+  }
+
+  // Move one hwsim phy into the netns of `pid`. Validates: the phy name shape, that it is really a
+  // mac80211_hwsim radio, and that the target pid is live.
+  async function claimPhy({ phy, pid }) {
+    hk.assertPhy(phy);
+    hk.assertPid(pid);
+    if (!isHwsimPhy(phy)) throw hk.kmodError(`${phy} is not a mac80211_hwsim phy -- refusing to move it`);
+    if (!pidAlive(pid)) throw hk.kmodError(`pid ${pid} is not a live process`);
+    await execFileAsync('iw', ['phy', phy, 'set', 'netns', String(pid)]);
+    return { moved: phy, pid: Number(pid) };
+  }
+
+  // Release every hwsim phy currently in `pid`'s netns back to the host default netns (netns 1).
+  // Best-effort per phy (a known kernel gap on some hosts; see hwsimWifi.js) -- never throws on a
+  // single phy, returns what it managed.
+  async function releasePhys({ pid }) {
+    hk.assertPid(pid);
+    if (!pidAlive(pid)) return { released: [] }; // container already gone -> nothing to do
+    let pairs = [];
+    try {
+      const out = await execFileAsync('nsenter', ['-t', String(pid), '-n', 'iw', 'dev']);
+      pairs = hk.parsePhyIfacePairs(out);
+    } catch { return { released: [] }; }
+    const released = [];
+    for (const { phy } of pairs) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await execFileAsync('nsenter', ['-t', String(pid), '-n', 'iw', 'phy', phy, 'set', 'netns', '1']);
+        released.push(phy);
+      } catch { /* known gap on some kernels -- best effort */ }
+    }
+    return { released };
+  }
+
+  return { ensureModule, reloadModule, moduleLoaded, listPhys, claimPhy, releasePhys, isHwsimPhy };
 }
 
 module.exports = { createHwsimHost };

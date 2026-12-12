@@ -84,9 +84,14 @@ async function selfUpdateRunning(opts = {}) { return request({ op: 'self-update-
 async function kmodEnsure(name, params = {}, opts = {}) { return request({ op: 'kmod-ensure', name, ...params }, opts); }
 async function kmodReload(name, params = {}, opts = {}) { return request({ op: 'kmod-reload', name, ...params }, opts); }
 
+// #71 piece 3b: hwsim phy <-> netns moves on the host.
+async function hwsimList(opts = {}) { return request({ op: 'hwsim-list' }, opts); }
+async function hwsimClaim(phy, pid, opts = {}) { return request({ op: 'hwsim-claim', phy, pid }, opts); }
+async function hwsimRelease(pid, opts = {}) { return request({ op: 'hwsim-release', pid }, opts); }
+
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning,
-  kmodEnsure, kmodReload,
+  kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease,
 };
