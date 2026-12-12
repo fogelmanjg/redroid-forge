@@ -1,0 +1,225 @@
+'use strict';
+
+// #71 piece 1 -- the I/O half of the fwknop/ADB-firewall feature, running inside the privileged
+// helper (the ONLY place that spawns fwknopd or touches iptables now; the forge stops doing either).
+// The pure rule builders / config render / tag parser / validators live in
+// backend/src/lib/fwknopFirewall.js and are shared; this file does the real child_process + fs,
+// holds the long-lived daemon handle + expiry timers + advisory open-state, and only ever touches
+// the project's own chain (fw.CHAIN_NAME) and its own tagged rules in DOCKER-USER. Every value it
+// acts on was already re-validated by the helper op that calls it (see redroid-forge-helper.js).
+//
+// All external effects (child_process.execFile, spawn, fs) are injectable so this is unit-testable
+// without a real fwknopd or iptables on the box -- same discipline as the forge's own fwknop.js.
+
+const fsReal = require('fs');
+const crypto = require('crypto');
+const pathReal = require('path');
+const { spawn: spawnReal, execFile } = require('child_process');
+const { promisify } = require('util');
+const fw = require('../backend/src/lib/fwknopFirewall');
+
+const execFileAsync = promisify(execFile);
+
+// Where the SPA keys + rendered fwknopd/access config live. Persistent (keys must survive a helper
+// restart, or every in-flight access.conf pairing is instantly invalid) -- set on the helper's
+// systemd unit; dev points it at the repo. NOT under /run (that is tmpfs, wiped on reboot).
+const DEFAULT_DIR = process.env.REDROID_FORGE_HELPER_FWKNOP_DIR
+  || pathReal.join(__dirname, 'state', 'fwknop');
+
+// --- keys + config files (fs injectable) ---
+
+function getOrGenerateKeys(dir, { fs = fsReal } = {}) {
+  const keyFile = pathReal.join(dir, 'keys.json');
+  try {
+    const stored = JSON.parse(fs.readFileSync(keyFile, 'utf8'));
+    if (stored.rijndael && stored.hmac) return stored;
+  } catch { /* missing/corrupt -- regenerate below */ }
+  const keys = { rijndael: crypto.randomBytes(32).toString('base64'), hmac: crypto.randomBytes(32).toString('base64') };
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(keyFile, JSON.stringify(keys));
+  fs.chmodSync(keyFile, 0o600);
+  return keys;
+}
+
+// Render + write the two config files (0600 -- fwknopd refuses group/world-readable config holding
+// the SPA key). `range` is the forge's ADB range for OPEN_PORTS, already clamped by the caller to
+// the helper's own allowed range.
+function ensureConfigFiles(dir, range, { fs = fsReal } = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  const keys = getOrGenerateKeys(dir, { fs });
+  const fwknopdConf = pathReal.join(dir, 'fwknopd.conf');
+  const accessConf = pathReal.join(dir, 'access.conf');
+  fs.writeFileSync(fwknopdConf, fw.renderFwknopdConf());
+  fs.chmodSync(fwknopdConf, 0o600);
+  fs.writeFileSync(accessConf, fw.renderAccessConf(keys, range));
+  fs.chmodSync(accessConf, 0o600);
+  return { keys, fwknopdConf, accessConf };
+}
+
+// --- daemon lifecycle + iptables I/O (one instance per helper process) ---
+
+function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsReal, dir = DEFAULT_DIR } = {}) {
+  const CHAIN = fw.DOCKER_USER_CHAIN;
+  let daemonProcess = null;
+  const openTimers = new Map(); // "hostIp:port" -> Timeout
+  const openState = new Map();  // "hostIp:port" -> { sourceIp, openUntil }
+  const key = (hostIp, port) => `${hostIp}:${port}`;
+
+  // A previous helper killed uncleanly can leave an fwknopd with our exact config still alive on the
+  // host; matching our own config path never touches the host's unrelated fwknop-server (SSH).
+  function killStale(fwknopdConf) {
+    try { require('child_process').execFileSync('pkill', ['-9', '-f', `fwknopd -f -c ${fwknopdConf}`]); } catch { /* none running */ }
+  }
+
+  async function ruleExists(args) {
+    try { await exec('iptables', ['-C', CHAIN, ...args]); return true; } catch { return false; }
+  }
+
+  // Idempotent guard pair (ESTABLISHED before DROP, both -A, order matters).
+  async function requireKnock(containerIp, hostIp, port) {
+    const est = fw.establishedArgs(containerIp, hostIp, port);
+    const drop = fw.dropArgs(containerIp, hostIp, port);
+    if (!(await ruleExists(est))) await exec('iptables', ['-A', CHAIN, ...est]);
+    if (!(await ruleExists(drop))) await exec('iptables', ['-A', CHAIN, ...drop]);
+  }
+
+  // Tolerant of already-gone (turning a knock requirement off twice is not an error).
+  async function unrequireKnock(containerIp, hostIp, port) {
+    await exec('iptables', ['-D', CHAIN, ...fw.dropArgs(containerIp, hostIp, port)]).catch(() => {});
+    await exec('iptables', ['-D', CHAIN, ...fw.establishedArgs(containerIp, hostIp, port)]).catch(() => {});
+  }
+
+  function getState(hostIp, port) {
+    const s = openState.get(key(hostIp, port));
+    if (!s || s.openUntil < Date.now()) return { open: false };
+    return { open: true, sourceIp: s.sourceIp, openUntil: s.openUntil };
+  }
+
+  function armExpiry(hostIp, port, ruleArgs, remainingMs) {
+    const k = key(hostIp, port);
+    const existing = openTimers.get(k);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      exec('iptables', ['-D', CHAIN, ...ruleArgs]).catch(() => {});
+      openTimers.delete(k);
+      openState.delete(k);
+    }, Math.max(0, remainingMs));
+    if (timer.unref) timer.unref();
+    openTimers.set(k, timer);
+  }
+
+  // The temporary ACCEPT a successful knock installs: guard rules first, then the SPA knock (defense
+  // in depth), then the tagged, self-expiring ACCEPT ahead of everything else in the chain.
+  async function openAdb(containerIp, hostIp, port, sourceIp, seconds, keys) {
+    await requireKnock(containerIp, hostIp, port);
+    const k = keys || getOrGenerateKeys(dir, { fs });
+    await exec('fwknop', [
+      '-A', `tcp/${port}`, '-a', sourceIp, '-D', '127.0.0.1',
+      '-f', String(Math.max(1, Math.round(seconds))),
+      '--key-base64-rijndael', k.rijndael, '--key-base64-hmac', k.hmac,
+      '--use-hmac', '--no-save-args', '--no-rc-file',
+    ]);
+    const openUntil = Date.now() + seconds * 1000;
+    const args = fw.tempArgs(containerIp, hostIp, port, sourceIp, openUntil);
+    await exec('iptables', ['-I', CHAIN, '1', ...args]); // ahead of every other rule in the chain
+    armExpiry(hostIp, port, args, seconds * 1000);
+    openState.set(key(hostIp, port), { sourceIp, openUntil });
+    return getState(hostIp, port);
+  }
+
+  async function listTempRules() {
+    const { stdout } = await exec('iptables', ['-S', CHAIN]);
+    return stdout.split('\n').map(fw.parseTempRuleLine).filter(Boolean);
+  }
+
+  // Remove anything already past its expiry (leaked by an uncleanly-stopped predecessor) and re-arm
+  // a timer for anything still legitimately open, so the remaining window survives a helper restart.
+  async function sweepStaleTempRules() {
+    const now = Date.now();
+    for (const rule of await listTempRules().catch(() => [])) {
+      if (rule.openUntil <= now) {
+        await exec('iptables', ['-D', CHAIN, ...rule.ruleArgs]).catch(() => {}); // eslint-disable-line no-await-in-loop
+        continue;
+      }
+      openState.set(key(rule.hostIp, rule.port), { sourceIp: undefined, openUntil: rule.openUntil });
+      armExpiry(rule.hostIp, rule.port, rule.ruleArgs, rule.openUntil - now);
+    }
+  }
+
+  // (re)render config + (re)spawn fwknopd. SIGKILL the old one first (FLUSH_IPT_AT_EXIT N makes
+  // that safe -- no exit-time cleanup of our own chain), then sweep.
+  async function ensureDaemon(range) {
+    const { fwknopdConf, accessConf, keys } = ensureConfigFiles(dir, range, { fs });
+    if (daemonProcess) { daemonProcess.kill('SIGKILL'); daemonProcess = null; }
+    killStale(fwknopdConf);
+    daemonProcess = spawn('fwknopd', ['-f', '-c', fwknopdConf, '-a', accessConf], { stdio: ['ignore', 'pipe', 'pipe'] });
+    daemonProcess.on('exit', () => { daemonProcess = null; });
+    daemonProcess.stderr?.on('data', (d) => process.stderr.write(`fwknopd: ${d}`));
+    await sweepStaleTempRules().catch(() => {});
+    return { keys, running: !!daemonProcess };
+  }
+
+  function stop() { if (daemonProcess) { daemonProcess.kill('SIGKILL'); daemonProcess = null; } }
+  function isRunning() { return !!daemonProcess; }
+
+  // --- Doctor detectors (read-only) ---
+  async function detectForeign() {
+    const fwknopdConf = pathReal.join(dir, 'fwknopd.conf');
+    try {
+      const { stdout } = await exec('pgrep', ['-af', 'fwknopd']);
+      return stdout.split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !l.includes(fwknopdConf));
+    } catch (e) {
+      if (e.code === 1) return [];
+      throw e;
+    }
+  }
+
+  async function detectBypassing(containerIp) {
+    const { stdout } = await exec('iptables', ['-S', CHAIN]);
+    const lines = stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith(`-A ${CHAIN}`));
+    const bypassing = [];
+    for (const line of lines) {
+      const tokens = line.split(/\s+/);
+      if (isOurDrop(tokens, containerIp)) break; // nothing after our own gate can matter
+      if (wouldBypass(tokens, containerIp)) bypassing.push(line);
+    }
+    return bypassing;
+  }
+
+  return {
+    ensureDaemon, stop, isRunning, requireKnock, unrequireKnock, openAdb, getState,
+    sweepStaleTempRules, detectForeign, detectBypassing, _dir: dir,
+  };
+}
+
+// --- bypass detection helpers (kept here: they are iptables-token heuristics, not rule builders) ---
+function tokenValue(tokens, flag) { const i = tokens.indexOf(flag); return i === -1 ? null : tokens[i + 1]; }
+function isOurDrop(tokens, containerIp) {
+  const d = tokenValue(tokens, '-d');
+  return tokens[tokens.length - 1] === 'DROP'
+    && (d === containerIp || d === `${containerIp}/32`)
+    && tokenValue(tokens, '--dport') === String(fw.CONTAINER_ADB_PORT);
+}
+function portInDports(port, spec) {
+  return spec.split(',').some((part) => {
+    if (part.includes(':')) { const [lo, hi] = part.split(':').map(Number); return port >= lo && port <= hi; }
+    return Number(part) === port;
+  });
+}
+function wouldBypass(tokens, containerIp) {
+  if (tokens[tokens.length - 1] !== 'ACCEPT') return false;
+  if (tokenValue(tokens, '-i') === 'lo') return false;
+  const state = tokenValue(tokens, '--state') || tokenValue(tokens, '--ctstate');
+  if (state && !state.split(',').includes('NEW')) return false;
+  const d = tokenValue(tokens, '-d');
+  if (d && d !== containerIp && d !== `${containerIp}/32`) return false;
+  const proto = tokenValue(tokens, '-p');
+  if (proto && proto !== 'tcp') return false;
+  const dport = tokenValue(tokens, '--dport');
+  if (dport && dport !== String(fw.CONTAINER_ADB_PORT)) return false;
+  const dports = tokenValue(tokens, '--dports');
+  if (dports && !portInDports(fw.CONTAINER_ADB_PORT, dports)) return false;
+  return true;
+}
+
+module.exports = { createFwknopRuntime, getOrGenerateKeys, ensureConfigFiles, DEFAULT_DIR, isOurDrop, wouldBypass };

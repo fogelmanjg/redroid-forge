@@ -27,11 +27,16 @@
 
 const net = require('net');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 // Pure functions only (slicePath, limitValues) -- same code the forge and its tests use, so the
 // slice path and the cgroup-v2 values can never drift between the two sides.
 const instanceCgroup = require('../backend/src/lib/instanceCgroup');
+// #71 piece 1: the pure firewall half (rule builders, config render, re-validators) + the I/O half
+// (runs fwknopd + iptables). This helper is the only place either runs now; the forge delegates.
+const fw = require('../backend/src/lib/fwknopFirewall');
+const fwknopDaemon = require('./fwknopDaemon');
 
 const VERSION = 1;
 const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge/helper.sock';
@@ -50,9 +55,36 @@ const APPARMOR_FILES = { // profile name -> the ONLY file this helper will load 
   'redroid-forge-instance-setup': 'redroid-forge-instance.apparmor', // both profiles live in one file
 };
 
+// #71: the ADB port range this helper is ALLOWED to manage, read from its OWN env (set on the
+// systemd unit), never taken from the forge -- so a compromised forge cannot ask it to gate/open an
+// arbitrary port like 22. Every fw op validates the port against THIS range. Default matches
+// portAllocator's own 5555-5595.
+function helperAdbRange() {
+  const raw = process.env.REDROID_FORGE_HELPER_ADB_RANGE || '5555-5595';
+  const m = /^(\d+)-(\d+)$/.exec(raw.trim());
+  const start = m ? Number(m[1]) : 5555;
+  const end = m ? Number(m[2]) : 5595;
+  return { start, end };
+}
+
+// This host's own IPv4 interface addresses -- the helper enumerates them itself (os), so the forge
+// cannot name a hostIp that is not really on the machine. 127.0.0.1 is always included.
+function hostIpv4s() {
+  const out = new Set(['127.0.0.1']);
+  for (const addrs of Object.values(os.networkInterfaces())) {
+    for (const a of addrs || []) if (a.family === 'IPv4') out.add(a.address);
+  }
+  return [...out];
+}
+
 function log(msg) { process.stdout.write(`[redroid-forge-helper] ${msg}\n`); }
 
 class BadRequest extends Error {}
+
+// #71: one fwknop runtime per helper process (holds the fwknopd handle, expiry timers, open-state).
+// Lazily created so the helper starts fine on a host that never uses the firewall ops.
+let fwRuntime = null;
+function fwknop() { if (!fwRuntime) fwRuntime = fwknopDaemon.createFwknopRuntime(); return fwRuntime; }
 
 function assertInt(v, name, { min, max }) {
   if (!Number.isInteger(v) || v < min || v > max) {
@@ -109,10 +141,84 @@ async function loadApparmor(req, deps = {}) {
   return { loaded: APPARMOR_PROFILES };
 }
 
+// #71 firewall ops. Each re-validates every field against the helper's own range + real host IPs
+// (never the forge's word) via fwknopFirewall, then calls the I/O runtime. The validators throw
+// Error.code='FW_BAD_REQUEST', which handle() maps to a clean bad-request reply.
+function validatedKnockTarget(req) {
+  const containerIp = fw.assertIpv4(req.containerIp, 'containerIp');
+  const hostIp = fw.assertHostIp(req.hostIp, hostIpv4s());
+  const port = fw.assertAdbPort(req.port, helperAdbRange());
+  return { containerIp, hostIp, port };
+}
+
+async function fwknopdEnsure(req, deps = {}) {
+  const rt = deps.runtime || fwknop();
+  // Clamp the forge-requested OPEN_PORTS range to the helper's own allowed range (intersection), so
+  // fwknopd never opens a port outside what this helper is configured to manage.
+  const allowed = helperAdbRange();
+  const start = Math.max(allowed.start, Number.isInteger(req.start) ? req.start : allowed.start);
+  const end = Math.min(allowed.end, Number.isInteger(req.end) ? req.end : allowed.end);
+  if (start > end) throw new BadRequest(`requested range ${req.start}-${req.end} does not intersect the helper's allowed range ${allowed.start}-${allowed.end}`);
+  const r = await rt.ensureDaemon({ start, end });
+  log(`fwknopd-ensure: OPEN_PORTS ${start}-${end}, running=${r.running}`);
+  return { running: r.running, range: { start, end } };
+}
+
+async function fwRequireKnock(req, deps = {}) {
+  const rt = deps.runtime || fwknop();
+  const { containerIp, hostIp, port } = validatedKnockTarget(req);
+  await rt.requireKnock(containerIp, hostIp, port);
+  log(`fw-require-knock: ${hostIp}:${port} -> ${containerIp}`);
+  return {};
+}
+
+async function fwUnrequireKnock(req, deps = {}) {
+  const rt = deps.runtime || fwknop();
+  const { containerIp, hostIp, port } = validatedKnockTarget(req);
+  await rt.unrequireKnock(containerIp, hostIp, port);
+  log(`fw-unrequire-knock: ${hostIp}:${port} -> ${containerIp}`);
+  return {};
+}
+
+async function fwOpenAdb(req, deps = {}) {
+  const rt = deps.runtime || fwknop();
+  const { containerIp, hostIp, port } = validatedKnockTarget(req);
+  const sourceIp = fw.assertIpv4(req.sourceIp, 'sourceIp');
+  const seconds = fw.assertSeconds(req.seconds == null ? fw.DEFAULT_KNOCK_SECONDS : req.seconds);
+  const state = await rt.openAdb(containerIp, hostIp, port, sourceIp, seconds);
+  log(`fw-open-adb: ${hostIp}:${port} for ${sourceIp} (${seconds}s)`);
+  return { state };
+}
+
+async function fwState(req, deps = {}) {
+  const rt = deps.runtime || fwknop();
+  const hostIp = fw.assertHostIp(req.hostIp, hostIpv4s());
+  const port = fw.assertAdbPort(req.port, helperAdbRange());
+  return { state: rt.getState(hostIp, port) };
+}
+
+async function fwDetectForeign(req, deps = {}) {
+  const rt = deps.runtime || fwknop();
+  return { foreign: await rt.detectForeign() };
+}
+
+async function fwDetectBypassing(req, deps = {}) {
+  const rt = deps.runtime || fwknop();
+  const containerIp = fw.assertIpv4(req.containerIp, 'containerIp');
+  return { bypassing: await rt.detectBypassing(containerIp) };
+}
+
 const OPS = {
   ping: async () => ({ version: VERSION }),
   'apply-limits': applyLimits,
   'load-apparmor': loadApparmor,
+  'fwknopd-ensure': fwknopdEnsure,
+  'fw-require-knock': fwRequireKnock,
+  'fw-unrequire-knock': fwUnrequireKnock,
+  'fw-open-adb': fwOpenAdb,
+  'fw-state': fwState,
+  'fw-detect-foreign': fwDetectForeign,
+  'fw-detect-bypassing': fwDetectBypassing,
 };
 
 async function handle(reqRaw) {
@@ -124,7 +230,7 @@ async function handle(reqRaw) {
     const result = await OPS[op](req);
     return { ok: true, ...result };
   } catch (e) {
-    if (e instanceof BadRequest) return { ok: false, error: e.message };
+    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST') return { ok: false, error: e.message };
     log(`op ${op} failed: ${e.message}${e.stderr ? ` -- ${e.stderr}` : ''}`);
     return { ok: false, error: `op failed: ${e.message}` };
   }
@@ -154,6 +260,10 @@ function startServer({ socketPath = SOCKET_PATH } = {}) {
   return server;
 }
 
-module.exports = { applyLimits, loadApparmor, handle, startServer, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES };
+module.exports = {
+  applyLimits, loadApparmor, handle, startServer, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES,
+  fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwDetectForeign, fwDetectBypassing,
+  helperAdbRange, hostIpv4s,
+};
 
 if (require.main === module) startServer();
