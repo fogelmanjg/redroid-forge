@@ -23,6 +23,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const dockerProxyPolicy = require('./dockerProxyPolicy');
 
 const LABEL_ROLE = 'redroid-forge.role';
 const LABEL_FINGERPRINT = 'redroid-forge.vaapi.fingerprint';
@@ -153,6 +154,9 @@ function createSidecar(docker) {
       Cmd: [],
       Env: Object.entries({ ...env, REDROID_FORGE_VAAPI_SOCKET: socketPath }).map(([k, v]) => `${k}=${v}`),
       Labels: {
+        // #71 piece 2: mark it forge-owned so the Docker proxy will let the forge manage it. ROLE
+        // here ('vaapi-daemon') is the same label key the proxy reads; the extras are vaapi's own.
+        [dockerProxyPolicy.OWNER_LABEL]: '1',
         [LABEL_ROLE]: ROLE,
         [LABEL_FINGERPRINT]: fp,
         [LABEL_OWNER]: owner,

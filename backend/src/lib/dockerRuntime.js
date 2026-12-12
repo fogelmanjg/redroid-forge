@@ -1,6 +1,7 @@
 const path = require('path');
 const Docker = require('dockerode');
 const { buildSingleFileTar } = require('./tarFile');
+const dockerProxyPolicy = require('./dockerProxyPolicy');
 
 // A pure adapter over dockerode — it ports container-runtime.service.ts from
 // plenum-redroid, without the rest of its dependencies.
@@ -50,6 +51,7 @@ async function create({
       Image: image,
       Entrypoint: sandbox.entrypoint(),
       Cmd: sandbox.wrapCmd(cmd),
+      Labels: dockerProxyPolicy.ownerLabels('instance'),
       HostConfig: {
         ...sandbox.hostConfig({ instanceId, loopRules, renderNode }),
         Binds: [...binds, ...sandbox.assetBinds({ payloadDir })],
@@ -64,6 +66,7 @@ async function create({
       name,
       Image: image,
       Cmd: cmd,
+      Labels: dockerProxyPolicy.ownerLabels('instance'),
       HostConfig: {
         Privileged: true,
         Binds: binds,
@@ -314,6 +317,7 @@ async function runEphemeral(image, cmd, binds, timeoutMs = 30000) {
     Image: image,
     Cmd: cmd,
     Tty: true,
+    Labels: dockerProxyPolicy.ownerLabels('ephemeral'),
     HostConfig: { Binds: binds, AutoRemove: false },
   });
   try {
