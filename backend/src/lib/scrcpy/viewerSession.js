@@ -25,8 +25,9 @@ const { connectAudioSocket, readAudioHandshake } = require('./audioSocket');
 const { connectControl } = require('./controlSocket');
 const { socketName } = require('./protocol');
 
-const HOST = '127.0.0.1'; // docker-compose.yml: network_mode: host -- this reaches the
-// instance's published adbPort directly, no host.docker.internal needed (confirmed in Hito 1).
+// #71 piece 4: how the forge reaches this instance's ADB -- 127.0.0.1:<published adbPort> today
+// (network: host), or <bridge IP>:5555 once network: host is dropped. Resolved per session.
+const { instanceAdbTarget } = require('../adbTarget');
 
 // scids of the scrcpy-servers this backend launched and has not stopped yet (21/11/2026) --
 // Doctor's video-sessions check uses it to tell this forge's own expanded viewer sessions apart
@@ -36,6 +37,9 @@ const activeScids = new Set();
 function activeServerScids() { return new Set(activeScids); }
 
 async function start(instance, { maxSize, maxFps, bitRate, audio = false, audioCodec, onVideoPacket, onAudioPacket, onError } = {}) {
+  // Resolved once per session; stop()'s removeForward (below) reuses the same target.
+  let adbHost = '127.0.0.1';
+  let adbTargetPort = instance.adbPort;
   let localPort;
   let scid;
   let videoConn;
@@ -51,7 +55,7 @@ async function start(instance, { maxSize, maxFps, bitRate, audio = false, audioC
     try { videoConn?.socket.destroy(); } catch (e) { /* tearing down regardless */ }
     try { audioConn?.socket.destroy(); } catch (e) { /* tearing down regardless */ }
     try { control?.socket.destroy(); } catch (e) { /* tearing down regardless */ }
-    if (localPort) await forward.removeForward(HOST, instance.adbPort, localPort).catch(() => {});
+    if (localPort) await forward.removeForward(adbHost, adbTargetPort, localPort).catch(() => {});
     // Not swallowed silently any more (21/11/2026): a scrcpy-server that survives its session
     // keeps encoding through the shared VA-API daemon with nobody watching -- worth a log line.
     if (scid) {
@@ -79,14 +83,15 @@ async function start(instance, { maxSize, maxFps, bitRate, audio = false, audioC
   }
 
   try {
-    await forward.ensureConnected(HOST, instance.adbPort);
-    const launched = await launchServer.launch(instance.containerId, HOST, instance.adbPort, { maxSize, maxFps, bitRate, audio, audioCodec });
+    ({ host: adbHost, port: adbTargetPort } = await instanceAdbTarget(instance));
+    await forward.ensureConnected(adbHost, adbTargetPort);
+    const launched = await launchServer.launch(instance.containerId, adbHost, adbTargetPort, { maxSize, maxFps, bitRate, audio, audioCodec });
     scid = launched.scid;
     launchedChild = launched.child;
     activeScids.add(scid);
 
     localPort = await forward.allocateLocalPort();
-    await forward.addForward(HOST, instance.adbPort, localPort, socketName(scid));
+    await forward.addForward(adbHost, adbTargetPort, localPort, socketName(scid));
 
     // Order matters twice over -- see launchServer.js/videoSocket.js's own comments: the device
     // tells channels apart by connection order (video, audio, control), and writes nothing past
