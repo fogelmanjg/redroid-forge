@@ -203,5 +203,9 @@ Lean: option 1 — it is the same broker pattern as the rest and keeps the socke
 1. fwknopd config/keys location once the helper owns it — RESOLVED (piece 1): helper state dir.
 2. Whether `fw-open-adb` should run the real SPA knock — RESOLVED (piece 1): keep as best-effort.
 3. (Piece 2) Proxy as a **second** privileged component vs folding Docker into the helper —
-   **NEEDS SIGN-OFF** (see "Why a filtering proxy"). Lean: second component, HTTP-shaped.
-4. (Piece 2) self-update: broker in the helper (lean) vs scoped capability from the proxy.
+   RESOLVED 2026-12-12 (signed off): second component, HTTP-shaped (helper/dockerProxy.js), hosted
+   by the helper process (one thing to supervise, two sockets).
+4. (Piece 2) self-update — RESOLVED 2026-12-12: brokered in the helper (option 1). The forge no
+   longer starts a socket-mounting child; helper/selfUpdateHost.js re-derives the compose context
+   from Docker, re-validates action/tag, and runs the unchanged selfUpdate.sh on the host process
+   (which survives the forge being recreated). selfUpdate.js is now a thin client over the helper.

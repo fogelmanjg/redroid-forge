@@ -2,30 +2,27 @@
 
 // Update, rebuild or recreate redroid-forge from its own UI (#33).
 //
-// The forge cannot replace the container it runs in, so it starts a one-shot helper container that
-// does the work (selfUpdate.sh): the forge's own image, the checkout and the Docker socket mounted at
-// their host paths, host network (to check that the new forge answers on its port). Where the
-// checkout is, which compose files and project, comes from the labels Docker Compose put on this
-// app's own container -- nothing to configure.
+// The forge cannot replace the container it runs in. It used to start a one-shot helper CONTAINER
+// with the Docker socket bind-mounted in to do the work -- i.e. it handed a child full host root.
+// #71 piece 2 removes that: the orchestration is brokered by the privileged helper PROCESS on the
+// host (helper/selfUpdateHost.js), which survives the forge being recreated, re-derives the compose
+// context from Docker itself, re-validates action/tag, and runs the unchanged selfUpdate.sh. This
+// module is now a thin client over that broker + the pure "what may this checkout do" logic and the
+// result/log readers (the script writes them into the forge's own data dir).
 //
-// "update" is offered only when the checkout sits exactly on a release tag (how a production
-// install is kept); a checkout that follows a branch (development) only gets "rebuild" and
-// "recreate", so it is never taken off its branch.
+// "update" is offered only when the checkout sits exactly on a release tag (how a production install
+// is kept); a checkout that follows a branch (development) only gets "rebuild" and "recreate".
 
 const fs = require('fs');
 const path = require('path');
-const Docker = require('dockerode');
-const dockerProxyPolicy = require('./dockerProxyPolicy');
+const forgeHelper = require('./forgeHelper');
 
-// #71 piece 2: same socket the rest of the forge uses -- the proxy in prod, the raw socket by
-// default. (The self-update container's OWN docker.sock bind is a separate question; see the
-// design doc -- it is brokered, not handed to a child, once the proxy forbids that bind.)
-const docker = new Docker({ socketPath: process.env.REDROID_FORGE_DOCKER_SOCK || '/var/run/docker.sock' });
 const SELF = process.env.REDROID_FORGE_SELF_CONTAINER || 'redroid-forge';
 const DATA_DIR = path.join(__dirname, '..', '..', 'data', 'self-update');
-const SCRIPT = '/app/backend/src/lib/selfUpdate.sh';
 const ACTIONS = ['update', 'rebuild', 'recreate'];
 const TAG_RE = /^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/;
+
+function selfPort() { return process.env.PORT || '8080'; }
 
 function httpError(status, message) {
   const e = new Error(message);
@@ -33,101 +30,23 @@ function httpError(status, message) {
   return e;
 }
 
-// Where this forge comes from, read off its own container. -> null when it is not a compose
-// container (then the UI says it cannot do this).
-async function context({ inspect = (name) => docker.getContainer(name).inspect() } = {}) {
-  let info;
-  try { info = await inspect(SELF); } catch { return null; }
-  const l = info.Config.Labels || {};
-  const wd = l['com.docker.compose.project.working_dir'];
-  if (!wd || !l['com.docker.compose.project']) return null;
-  return {
-    container: info.Name.replace(/^\//, ''),
-    imageId: info.Image,
-    image: info.Config.Image,
-    workingDir: wd,
-    project: l['com.docker.compose.project'],
-    configFiles: l['com.docker.compose.project.config_files'] || path.join(wd, 'docker-compose.yml'),
-    service: l['com.docker.compose.service'],
-    port: process.env.PORT || '8080',
-  };
+// Where this forge comes from, re-derived by the helper off the forge's own container's compose
+// labels. -> null when it is not a compose container (then the UI says it cannot do this). Throws
+// if the helper is unreachable (overview/route surface that as its own message).
+async function context({ helper = forgeHelper } = {}) {
+  const reply = await helper.selfUpdateContext(SELF);
+  const ctx = reply && reply.context;
+  if (!ctx) return null;
+  return { ...ctx, port: selfPort() };
 }
 
-function helperName(ctx) { return `${ctx.container}-self-update`; }
-
-async function isRunning(ctx) {
-  try {
-    const i = await docker.getContainer(helperName(ctx)).inspect();
-    return i.State.Running;
-  } catch { return false; }
+async function status(ctx, { helper = forgeHelper } = {}) {
+  const reply = await helper.selfUpdateStatus({ container: ctx.container, port: ctx.port });
+  return reply.status;
 }
 
-function helperSpec(ctx, { action, tag = '', logName }) {
-  const hostData = path.join(ctx.workingDir, 'backend', 'data', 'self-update');
-  return {
-    name: helperName(ctx),
-    Image: ctx.imageId,
-    Entrypoint: ['sh', SCRIPT],
-    Cmd: [],
-    WorkingDir: ctx.workingDir,
-    Labels: { ...dockerProxyPolicy.ownerLabels('self-update'), 'redroid-forge.self-update': ctx.container },
-    Env: [
-      `ACTION=${action}`, `TARGET_TAG=${tag}`, `WD=${ctx.workingDir}`, `PROJECT=${ctx.project}`,
-      `CONFIG_FILES=${ctx.configFiles}`, `SERVICE=${ctx.service}`, `CONTAINER=${ctx.container}`,
-      `IMAGE=${ctx.image}`, `PORT=${ctx.port}`,
-      `LOG=${hostData}/${logName}`, `RESULT=${hostData}/last.json`,
-    ],
-    HostConfig: {
-      NetworkMode: 'host',
-      AutoRemove: true,
-      Binds: [`${ctx.workingDir}:${ctx.workingDir}`, '/var/run/docker.sock:/var/run/docker.sock'],
-    },
-  };
-}
-
-// The checkout's state (tag or branch, local changes), from a short helper run.
-async function status(ctx) {
-  const spec = helperSpec(ctx, { action: 'status', logName: 'status.log' });
-  spec.name = `${helperName(ctx)}-status`;
-  spec.HostConfig.AutoRemove = false;
-  try { await docker.getContainer(spec.name).remove({ force: true }); } catch { /* none */ }
-  const c = await docker.createContainer(spec);
-  try {
-    await c.start();
-    await c.wait();
-    const raw = await c.logs({ stdout: true, stderr: false });
-    const text = demux(raw).trim().split('\n').pop();
-    return JSON.parse(text);
-  } finally {
-    try { await c.remove({ force: true }); } catch { /* gone */ }
-  }
-}
-
-// Docker's multiplexed log stream (8-byte frame headers) -> text.
-function demux(buf) {
-  if (!Buffer.isBuffer(buf)) return String(buf || '');
-  let out = '';
-  let i = 0;
-  while (i + 8 <= buf.length) {
-    const len = buf.readUInt32BE(i + 4);
-    out += buf.slice(i + 8, i + 8 + len).toString('utf8');
-    i += 8 + len;
-  }
-  return out || buf.toString('utf8');
-}
-
-function lastResult(dir = DATA_DIR) {
-  try { return JSON.parse(fs.readFileSync(path.join(dir, 'last.json'), 'utf8')); } catch { return null; }
-}
-
-function lastLog(dir = DATA_DIR) {
-  const r = lastResult(dir);
-  const name = r && r.log;
-  let files = [];
-  try { files = fs.readdirSync(dir).filter((f) => /^\d.*\.log$/.test(f)).sort(); } catch { /* none */ }
-  const file = name || files[files.length - 1];
-  if (!file) return '';
-  try { return fs.readFileSync(path.join(dir, path.basename(file)), 'utf8').slice(-20000); } catch { return ''; }
+async function isRunning({ helper = forgeHelper } = {}) {
+  try { return (await helper.selfUpdateRunning()).running === true; } catch { return false; }
 }
 
 // Pure: which actions a checkout allows.
@@ -148,35 +67,57 @@ function olderThanData(tag, { dv = require('./dataVersion') } = {}) {
     + 'To go back anyway, confirm it (allowOlder).';
 }
 
-async function start(ctx, { action, tag, allowOlder = false }) {
+async function start(ctx, { action, tag, allowOlder = false, helper = forgeHelper, dataDir = DATA_DIR } = {}) {
   if (!ACTIONS.includes(action)) throw httpError(400, `action must be one of ${ACTIONS.join(', ')}`);
   if (action === 'update' && !TAG_RE.test(String(tag || ''))) throw httpError(400, 'update needs a release tag such as v1.2.3');
-  if (await isRunning(ctx)) throw httpError(409, 'An update, rebuild or recreate is already running');
+  if (await isRunning({ helper })) throw httpError(409, 'An update, rebuild or recreate is already running');
   if (action === 'update') {
-    const st = await status(ctx);
+    const st = await status(ctx, { helper });
     if (!allowedActions(st).update) {
-      throw httpError(409, `The checkout is not on a release tag (${st.branch ? `branch ${st.branch}` : st.head}): update it by hand, or use rebuild`);
+      throw httpError(409, `The checkout is not on a release tag (${st && st.branch ? `branch ${st.branch}` : st && st.head}): update it by hand, or use rebuild`);
     }
     const older = olderThanData(tag);
     if (older && allowOlder !== true) throw httpError(409, older);
   }
-  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const logName = `${new Date().toISOString().replace(/[:.]/g, '-')}-${action}.log`;
-  try { fs.unlinkSync(path.join(DATA_DIR, 'last.json')); } catch { /* none */ }
-  fs.writeFileSync(path.join(DATA_DIR, 'running.json'), JSON.stringify({ action, tag: tag || null, log: logName, startedAt: new Date().toISOString() }));
-  const c = await docker.createContainer(helperSpec(ctx, { action, tag, logName }));
-  await c.start();
+  try { fs.unlinkSync(path.join(dataDir, 'last.json')); } catch { /* none */ }
+  fs.writeFileSync(path.join(dataDir, 'running.json'), JSON.stringify({ action, tag: tag || null, log: logName, startedAt: new Date().toISOString() }));
+  try {
+    await helper.selfUpdateStart({ container: ctx.container, action, tag, port: ctx.port, logName });
+  } catch (e) {
+    throw httpError(e.code === 'HELPER_UNAVAILABLE' ? 503 : 409, `could not start the update: ${e.message}`);
+  }
   return { started: true, action, tag: tag || null, log: logName };
+}
+
+function lastResult(dir = DATA_DIR) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, 'last.json'), 'utf8')); } catch { return null; }
+}
+
+function lastLog(dir = DATA_DIR) {
+  const r = lastResult(dir);
+  const name = r && r.log;
+  let files = [];
+  try { files = fs.readdirSync(dir).filter((f) => /^\d.*\.log$/.test(f)).sort(); } catch { /* none */ }
+  const file = name || files[files.length - 1];
+  if (!file) return '';
+  try { return fs.readFileSync(path.join(dir, path.basename(file)), 'utf8').slice(-20000); } catch { return ''; }
 }
 
 // What the UI shows: where the forge comes from, what it may do, and how the last run went.
 async function overview() {
-  const ctx = await context();
+  let ctx;
+  try {
+    ctx = await context();
+  } catch (e) {
+    return { available: false, reason: `The privileged helper that performs self-update is not reachable: ${e.message}` };
+  }
   if (!ctx) return { available: false, reason: 'This forge was not started with Docker Compose, so it cannot rebuild itself.' };
   let st = null;
   let statusError = null;
   try { st = await status(ctx); } catch (e) { statusError = e.message; }
-  const running = await isRunning(ctx);
+  const running = await isRunning();
   let pending = null;
   try { pending = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'running.json'), 'utf8')); } catch { /* none */ }
   const last = lastResult();
@@ -199,4 +140,5 @@ async function overview() {
 }
 
 module.exports = {
-  olderThanData, context, status, start, overview, allowedActions, helperSpec, demux, lastResult, TAG_RE, ACTIONS };
+  olderThanData, context, status, isRunning, start, overview, allowedActions, lastResult, lastLog, TAG_RE, ACTIONS,
+};
