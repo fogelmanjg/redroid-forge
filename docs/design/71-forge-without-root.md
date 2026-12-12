@@ -272,16 +272,24 @@ hwsim phys, never real hardware**:
 Graceful degradation: helper down → fake WiFi cannot be set up; the forge logs it loudly and the
 instance still boots (same spirit as piece 1), rather than crashing the start.
 
-### Sub-steps (each shippable, forge keeps working)
+### Sub-steps (each shippable, forge keeps working) [DONE 2026-12-12]
 
-1. **Module loading** (`kmod-ensure`/`kmod-reload`, allowlisted) — the most contained; `virtWifi`'s
-   insmod and hwsim's modprobe/rmmod move first.
+1. **Module loading** (`kmod-ensure`/`kmod-reload`, allowlisted) — `virtWifi`'s insmod and hwsim's
+   modprobe/rmmod. DONE.
 2. **hwsim phy netns moves** (`hwsim-list`/`hwsim-claim`/`hwsim-release`) — the `pid: host`-dependent
-   part.
-3. **host-net glue + host-sysctl** — the remaining `ip`/`ping`/`/proc/sys` operations.
+   part; claim verifies the phy is a mac80211_hwsim radio (sysfs realpath) and the pid is live. DONE.
+3. **host-net glue + host-sysctl** (`hwsim-reset-stale-iface`, `hwsim-neigh-probe`,
+   `host-sysctl-enforce`) — the remaining `ip`/`ping`/`/proc/sys` operations. DONE.
 
-Only after all three does the forge stop needing to run these itself; dropping `pid: host` /
-`network: host` is still step 4.
+The forge no longer runs modprobe/insmod/iw/nsenter/ip/ping or writes host `/proc/sys`; all of it is
+behind the helper's allowlisted ops. Dropping `privileged` / `pid: host` / `network: host` is still
+step 4.
+
+**Known follow-up before step 4:** two `docker cp` calls in `hwsimWifi.integrate` (the HAL overlay)
+still use the `docker` CLI, which talks to the raw socket, not the piece-2 proxy. Before step 4 they
+must either point the CLI at the proxy (`DOCKER_HOST`) or move to dockerode `putArchive` (which
+already honours `REDROID_FORGE_DOCKER_SOCK`). Not a kernel/netns operation, so out of piece 3's
+scope, but it is a raw-socket use that step 4 removes.
 
 ## Open questions
 
