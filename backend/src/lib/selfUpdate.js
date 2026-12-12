@@ -17,7 +17,10 @@ const path = require('path');
 const Docker = require('dockerode');
 const dockerProxyPolicy = require('./dockerProxyPolicy');
 
-const docker = new Docker();
+// #71 piece 2: same socket the rest of the forge uses -- the proxy in prod, the raw socket by
+// default. (The self-update container's OWN docker.sock bind is a separate question; see the
+// design doc -- it is brokered, not handed to a child, once the proxy forbids that bind.)
+const docker = new Docker({ socketPath: process.env.REDROID_FORGE_DOCKER_SOCK || '/var/run/docker.sock' });
 const SELF = process.env.REDROID_FORGE_SELF_CONTAINER || 'redroid-forge';
 const DATA_DIR = path.join(__dirname, '..', '..', 'data', 'self-update');
 const SCRIPT = '/app/backend/src/lib/selfUpdate.sh';

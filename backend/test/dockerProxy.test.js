@@ -127,6 +127,15 @@ test('exec start is scoped by resolving the exec to its container', async () => 
   });
 });
 
+test('the identity marker is answered by the proxy and never forwarded', async () => {
+  await withProxy(async ({ proxySock, seen }) => {
+    const r = await call(proxySock, { method: 'GET', path: '/redroid-forge-proxy' });
+    assert.equal(r.status, 200);
+    assert.equal(JSON.parse(r.body).proxy, true);
+    assert.equal(seen.filter((s) => s.url.includes('redroid-forge-proxy')).length, 0);
+  });
+});
+
 test('a volume op outside the name prefix is refused', async () => {
   await withProxy(async ({ proxySock, seen }) => {
     const r = await call(proxySock, { method: 'DELETE', path: '/volumes/someone-elses-vol' });

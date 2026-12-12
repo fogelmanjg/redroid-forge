@@ -5,7 +5,11 @@ const dockerProxyPolicy = require('./dockerProxyPolicy');
 
 // A pure adapter over dockerode — it ports container-runtime.service.ts from
 // plenum-redroid, without the rest of its dependencies.
-const docker = new Docker({ socketPath: '/var/run/docker.sock' });
+// #71 piece 2: in production this points at the filtering proxy's restricted socket, not the raw
+// docker socket -- so the forge cannot create arbitrary containers or touch ones it does not own.
+// Defaults to the raw socket for backward compat (and dev until the proxy is proven); compose sets
+// REDROID_FORGE_DOCKER_SOCK to the proxy socket to turn the restriction on.
+const docker = new Docker({ socketPath: process.env.REDROID_FORGE_DOCKER_SOCK || '/var/run/docker.sock' });
 
 async function listLocalImageTags() {
   const images = await docker.listImages();

@@ -32,6 +32,45 @@ async function checkDockerSocket() {
   }
 }
 
+// #71 piece 2 -- is the forge going through the Docker filtering proxy, or straight at the raw
+// socket? The proxy answers a safe identity marker (GET /redroid-forge-proxy) that the raw docker
+// socket 404s. If the forge is CONFIGURED for a non-default socket but that socket is not the proxy
+// (or is unreachable), that is a fail-closed error: the restriction the deploy asked for is not in
+// force.
+const RAW_DOCKER_SOCK = '/var/run/docker.sock';
+function probeProxyMarker(socketPath) {
+  const http = require('http'); // eslint-disable-line global-require
+  return new Promise((resolve) => {
+    const req = http.request({ socketPath, path: '/redroid-forge-proxy', method: 'GET', timeout: 3000 }, (res) => {
+      let b = '';
+      res.on('data', (d) => { b += d; });
+      res.on('end', () => { try { resolve(res.statusCode === 200 && JSON.parse(b).proxy === true); } catch { resolve(false); } });
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.end();
+  });
+}
+async function checkDockerProxy() {
+  const sock = process.env.REDROID_FORGE_DOCKER_SOCK || RAW_DOCKER_SOCK;
+  if (sock === RAW_DOCKER_SOCK) {
+    return {
+      status: 'warn',
+      detail: 'The forge talks to Docker directly on /var/run/docker.sock -- the #71 filtering proxy is NOT enabled, so the forge (and anyone who takes it over) can create any container and touch any container on the host.',
+      fix: 'To enable the restriction: run the privileged helper with REDROID_FORGE_DOCKER_PROXY_SOCK set, and point the forge at it with REDROID_FORGE_DOCKER_SOCK (see docker-compose.yml). Until then this is expected.',
+    };
+  }
+  const isProxy = await probeProxyMarker(sock);
+  if (isProxy) {
+    return { status: 'ok', detail: `Docker access is going through the #71 filtering proxy (${sock}): only forge-owned containers can be touched and create specs are validated.` };
+  }
+  return {
+    status: 'fail',
+    detail: `The forge is configured to use ${sock} for Docker, but that socket is not the filtering proxy (no identity marker) or is unreachable.`,
+    fix: 'Check that the privileged helper is running with REDROID_FORGE_DOCKER_PROXY_SOCK pointing at this path, or revert REDROID_FORGE_DOCKER_SOCK to the raw socket.',
+  };
+}
+
 // Purely informational -- the frontend reads this to build the per-core checkbox grid for
 // cpusetCpus (same pattern jg-dashboard's redroid UI already uses) instead of a free-text
 // field nobody wants to type "0,1,8,9" into by hand. `pid: host` in docker-compose.yml means
@@ -1077,10 +1116,11 @@ function checkDataVersion({ dv = require('./dataVersion') } = {}) {
 
 async function runAll() {
   const [
-    dockerSocket, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
+    dockerSocket, dockerProxy, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
     activeAdb, adbPortRange, knownDb, forgeHelperCheck,
   ] = await Promise.all([
     checkDockerSocket(),
+    checkDockerProxy(),
     checkHwsim(),
     checkImagesPresent(),
     checkHwAccel(),
@@ -1096,6 +1136,7 @@ async function runAll() {
 
   const checks = [
     { id: 'docker-socket', label: 'Docker socket', ...dockerSocket },
+    { id: 'docker-proxy', label: 'Docker access (filtering proxy, #71)', ...dockerProxy },
     { id: 'cpu-count', label: 'Host CPU cores', ...checkCpuCount() },
     { id: 'binderfs', label: 'binderfs mounted', ...checkBinderfs() },
     { id: 'loop-devices', label: 'Loop devices', ...checkLoopDevices() },
