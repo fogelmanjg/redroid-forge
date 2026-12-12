@@ -318,10 +318,19 @@ work unprivileged), and there are no other `nsenter`/`setns` uses.
    await it (no-op on binderfs). The `/proc/1/root` reads are gone.
 3. **The `docker` CLI** (`docker exec`/`docker cp` in androidExec, appEvents, androidRestartWatch,
    nvencService, cpuFix, venus3dService, hwsimWifi, virtWifi) still talks to the socket directly.
-   → set `DOCKER_HOST=unix://<proxy socket>` **globally** in compose at step 4 so every CLI call is
-   policed by the proxy (not a per-call code change). The proxy already allows exec (hijack) and
-   archive on owned containers; a full `docker exec` round-trip through the proxy is UNTESTED live —
-   verify it during activation.
+   → set `DOCKER_HOST=unix://<proxy socket>` **globally** in compose so every CLI call is policed by
+   the proxy (not a per-call code change). DONE on dev 2026-12-12 and VERIFIED live: the exec hijack
+   round-trips through the proxy's raw splice (helper logged `ALLOW POST /v1.54/containers/.../exec`
+   + `/exec/.../start` as owned on an instance start). Still to do on prod + removing the raw
+   `/var/run/docker.sock` mount from the BASE compose (that is the step-4 flip; a compose override
+   cannot remove a base volume, so it is prod-gated).
+
+**Piece 2 activation on dev [DONE 2026-12-12].** The dev forge points dockerode + the CLI at the
+proxy (`REDROID_FORGE_DOCKER_SOCK` + `DOCKER_HOST`), owner id `dev`, and after migrating
+prueba-webview and recreating its VA-API sidecar the proxy runs **label-only** (no name-compat) with
+no prod exposure. Full instance lifecycle (create+label, start, sidecar ensure, exec, stop) verified
+through the proxy. Two gaps found + fixed live: `GET /events` was missing from the allowlist, and an
+op on a NON-EXISTENT container returned 403 (broke inspect-then-create); both fixed with tests.
 4. **`network: host` → the forge's own networking.** With it, the forge listens on host
    `127.0.0.1:8099` and reaches instance ADB at `127.0.0.1:<adbPort>` (the published ports). Without
    it the forge is on a bridge and must (a) publish 8099 via `ports:` (Caddy/Tailscale then reach the
