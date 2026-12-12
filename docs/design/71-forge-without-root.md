@@ -291,6 +291,49 @@ must either point the CLI at the proxy (`DOCKER_HOST`) or move to dockerode `put
 already honours `REDROID_FORGE_DOCKER_SOCK`). Not a kernel/netns operation, so out of piece 3's
 scope, but it is a raw-socket use that step 4 removes.
 
+## Piece 4 — Drop `privileged` / `pid: host` / `network: host` (the LAST step)
+
+Only safe once every host-root operation has a home outside the forge AND pieces 2+3 are activated
+and verified in prod. The live flip is therefore **blocked** on that. This section is the audit of
+what the forge still does that needs each flag, done 2026-12-12.
+
+### Audit — what still needs host privilege
+
+Covered already (helper/proxy): fwknop/iptables-DOCKER-USER (piece 1), all Docker (piece 2, via the
+proxy socket), modprobe/insmod/iw/nsenter/ip/ping + host `/proc/sys` (piece 3). Confirmed clean:
+the forge does **not** write `/sys/fs/cgroup` (the `:ro` bind + helper `apply-limits` cover it — reads
+work unprivileged), and there are no other `nsenter`/`setns` uses.
+
+**Still host-dependent — must move before the flip:**
+1. **`scrcpyLauncherTest.js` — iptables on the INPUT chain** (host-net + privileged). The "Test local
+   scrcpy" feature opens a temporary ACCEPT for its test port and sweeps a leftover rule at startup.
+   → a helper op (an INPUT-chain sibling of piece 1's DOCKER-USER ops).
+2. **`binder.js` — reads `/proc/1/root`** (needs `pid: host`) to check binder device existence /
+   world-accessibility for slot assignment. → either a helper op (`binder-list`/`binder-check`) or a
+   read-only bind of the host's binderfs into the forge. **Design choice to make** (bind-mount is
+   simpler and keeps slot logic local; helper op is the stricter broker pattern).
+3. **The `docker` CLI** (`docker exec`/`docker cp` in androidExec, appEvents, androidRestartWatch,
+   nvencService, cpuFix, venus3dService, hwsimWifi, virtWifi) still talks to the socket directly.
+   → set `DOCKER_HOST=unix://<proxy socket>` **globally** in compose at step 4 so every CLI call is
+   policed by the proxy (not a per-call code change). The proxy already allows exec (hijack) and
+   archive on owned containers; a full `docker exec` round-trip through the proxy is UNTESTED live —
+   verify it during activation.
+4. **`network: host` → the forge's own networking.** With it, the forge listens on host
+   `127.0.0.1:8099` and reaches instance ADB at `127.0.0.1:<adbPort>` (the published ports). Without
+   it the forge is on a bridge and must (a) publish 8099 via `ports:` (Caddy/Tailscale then reach the
+   published port) and (b) reach instances at their **bridge IP:5555** instead of host loopback —
+   i.e. the forge joins the instances' docker network and `scrcpy/forward.js` + any adb-connect
+   target switches from `127.0.0.1:<adbPort>` to the container bridge IP. This is the biggest and
+   riskiest change of step 4.
+
+### Order
+
+1. Move scrcpyLauncherTest's iptables to the helper. 2. Resolve binder's `/proc/1/root` (bind-mount
+or helper op). 3. Global `DOCKER_HOST` → proxy; drop the raw `/var/run/docker.sock` bind. 4. The
+networking rework (publish 8099, switch ADB target to bridge IPs, forge joins the instance network).
+5. Flip `privileged`/`pid: host`/`network: host` off in compose; Doctor confirms each capability is
+gone. Each step keeps the forge working; the flip is last and live-gated on 2+3 being verified.
+
 ## Open questions
 
 1. fwknopd config/keys location once the helper owns it — RESOLVED (piece 1): helper state dir.
