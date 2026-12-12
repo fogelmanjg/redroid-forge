@@ -1117,7 +1117,7 @@ function checkDataVersion({ dv = require('./dataVersion') } = {}) {
 async function runAll() {
   const [
     dockerSocket, dockerProxy, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
-    activeAdb, adbPortRange, knownDb, forgeHelperCheck,
+    activeAdb, adbPortRange, knownDb, forgeHelperCheck, hostSysctlCheck,
   ] = await Promise.all([
     checkDockerSocket(),
     checkDockerProxy(),
@@ -1132,6 +1132,7 @@ async function runAll() {
     checkAdbPortRange(),
     checkKnownDb(),
     checkForgeHelper(),
+    require('./hostSysctl').check().catch((e) => ({ status: 'warn', detail: `host-sysctl check failed: ${e.message}` })),
   ]);
 
   const checks = [
@@ -1153,7 +1154,7 @@ async function runAll() {
     { id: 'active-video-sessions', label: 'Active video sessions (scrcpy)', ...activeAdb },
     { id: 'adb-port-range', label: 'ADB port range availability', ...adbPortRange },
     { id: 'locked-instances', label: 'Locked instances', ...checkLockedInstances() },
-    { id: 'host-sysctl', label: 'Host kernel settings that Android overwrites', ...require('./hostSysctl').check() },
+    { id: 'host-sysctl', label: 'Host kernel settings that Android overwrites', ...hostSysctlCheck },
     { id: 'instance-owners', label: 'Instance owners that no longer exist', ...checkInstanceOwners() },
     { id: 'loopback-trust', label: 'Local requests without login (legacy)', ...checkLoopbackTrust() },
     { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },

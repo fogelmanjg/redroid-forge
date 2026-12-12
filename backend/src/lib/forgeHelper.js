@@ -88,10 +88,15 @@ async function kmodReload(name, params = {}, opts = {}) { return request({ op: '
 async function hwsimList(opts = {}) { return request({ op: 'hwsim-list' }, opts); }
 async function hwsimClaim(phy, pid, opts = {}) { return request({ op: 'hwsim-claim', phy, pid }, opts); }
 async function hwsimRelease(pid, opts = {}) { return request({ op: 'hwsim-release', pid }, opts); }
+async function hwsimResetStaleIface(opts = {}) { return request({ op: 'hwsim-reset-stale-iface' }, opts); }
+async function hwsimNeighProbe(ip, opts = {}) { return request({ op: 'hwsim-neigh-probe', ip }, opts); }
+// #71 piece 3c: enforce (or dry-run) the host kernel-settings guard on the host.
+async function hostSysctlEnforce(dryRun = false, opts = {}) { return request({ op: 'host-sysctl-enforce', dryRun }, opts); }
 
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning,
-  kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease,
+  kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
+  hostSysctlEnforce,
 };

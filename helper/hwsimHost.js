@@ -111,7 +111,38 @@ function createHwsimHost({ execFile, fs, virtWifiKoPath } = {}) {
     return { released };
   }
 
-  return { ensureModule, reloadModule, moduleLoaded, listPhys, claimPhy, releasePhys, isHwsimPhy };
+  // --- sub-step 3c: the remaining host-net glue for the fake-WiFi path ----------------------
+
+  const IPV4_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+  function assertIpv4(ip) {
+    if (typeof ip !== 'string' || !IPV4_RE.test(ip)) throw hk.kmodError(`invalid IPv4 ${JSON.stringify(ip)}`);
+    return ip;
+  }
+
+  // A phy left named "wlan0_fake" in the HOST default netns by a previous swap -- put it back to
+  // "wlan0" before the next claim reads `iw dev`. Fixed names (no params): the only interface the
+  // fake-WiFi path ever renames on the host.
+  async function resetStaleWlanIface() {
+    await execFileAsync('ip', ['link', 'set', 'wlan0_fake', 'down']).catch(() => {});
+    await execFileAsync('ip', ['link', 'set', 'wlan0_fake', 'name', 'wlan0']).catch(() => {});
+    return { ok: true };
+  }
+
+  // Nudge the host's ARP/neighbour entry for a container's bridge IP (ensureEth0Routing): flush,
+  // ping once, report the neighbour state. Host-net, so it moves here. `ip` is validated IPv4.
+  async function neighProbe({ ip }) {
+    assertIpv4(ip);
+    await execFileAsync('ip', ['neigh', 'flush', ip]).catch(() => {});
+    await execFileAsync('ping', ['-c', '1', '-W', '1', ip]).catch(() => {});
+    let neigh = '';
+    try { neigh = await execFileAsync('ip', ['neigh', 'show', ip]); } catch { /* none */ }
+    return { neigh };
+  }
+
+  return {
+    ensureModule, reloadModule, moduleLoaded, listPhys, claimPhy, releasePhys, isHwsimPhy,
+    resetStaleWlanIface, neighProbe,
+  };
 }
 
 module.exports = { createHwsimHost };
