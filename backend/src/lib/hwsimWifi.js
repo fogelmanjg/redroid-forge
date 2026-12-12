@@ -141,24 +141,11 @@ async function execMaybeSu(containerId, script) {
   return runtime.exec(containerId, ['sh', '-c', script]);
 }
 
-// Ports fake-wifi-networking.service.ts from plenum-redroid. It runs as root
-// inside the privileged --pid=host --network=host container, so the commands act
-// directly on the host without needing sudo.
-
-function parsePhyIfacePairs(iwDevOutput) {
-  const pairs = [];
-  let currentPhy = null;
-  for (const line of iwDevOutput.split('\n')) {
-    const phyMatch = line.match(/^phy#(\d+)/);
-    if (phyMatch) { currentPhy = `phy${phyMatch[1]}`; continue; }
-    const ifaceMatch = line.match(/^\s*Interface (\S+)/);
-    if (ifaceMatch && currentPhy) {
-      pairs.push({ phy: currentPhy, iface: ifaceMatch[1] });
-      currentPhy = null;
-    }
-  }
-  return pairs;
-}
+// Ports fake-wifi-networking.service.ts from plenum-redroid. #71 piece 3: the host-root commands
+// (modprobe/iw/nsenter) now go through the privileged helper; what stays here is the orchestration
+// (the claim queue, the in-container `ip` renames via docker exec, the per-instance bookkeeping) and
+// the few remaining host-net `ip`/`ping` calls (sub-step 3c). The `iw dev` parser moved to the pure
+// hwsimKernel.js, shared with the helper.
 
 // Serialization queue for claiming hwsim phy/iface pairs (a known bug, see
 // docs/ROADMAP.md Phase 3 step 4): without this, two instances that start/restart
@@ -261,10 +248,10 @@ async function claimAndAssignHwsimPair(instanceId, containerId, pid) {
 
   let freePairs = [];
   try {
-    const { stdout } = await execFileAsync('iw', ['dev']);
-    freePairs = parsePhyIfacePairs(stdout);
+    // #71 piece 3b: the host phy list comes from the privileged helper, not a direct `iw dev`.
+    freePairs = (await forgeHelper.hwsimList()).phys;
   } catch (e) {
-    warn(`'iw dev' failed for ${instanceId}: ${e}`);
+    warn(`listing host phys via helper failed for ${instanceId}: ${e.message || e}`);
     return;
   }
 
@@ -281,8 +268,7 @@ async function claimAndAssignHwsimPair(instanceId, containerId, pid) {
       try {
         // #71 piece 3: the helper owns the host kernel module (rmmod + modprobe), not the forge.
         await forgeHelper.kmodReload('mac80211_hwsim', { radios: HWSIM_RADIO_COUNT });
-        const { stdout } = await execFileAsync('iw', ['dev']);
-        freePairs = parsePhyIfacePairs(stdout);
+        freePairs = (await forgeHelper.hwsimList()).phys;
       } catch (e) {
         warn(`reloading mac80211_hwsim failed for ${instanceId}: ${e}`);
       }
@@ -299,7 +285,7 @@ async function claimAndAssignHwsimPair(instanceId, containerId, pid) {
   const renamedOk = [];
   for (const [i, pair] of [a, b].entries()) {
     try {
-      await execFileAsync('iw', ['phy', pair.phy, 'set', 'netns', pid]);
+      await forgeHelper.hwsimClaim(pair.phy, pid); // #71 piece 3b: via the helper
       // From here on the phy is already physically in this instance's netns
       // (regardless of whether the interface rename below goes well) -- it is
       // marked right away, not only if renamedOk ends up true, because
@@ -363,24 +349,13 @@ async function releaseHwsimPhys(instanceId, containerId) {
     log(`releaseHwsimPhys: could not get the PID of ${instanceId} (container likely already gone): ${e}`);
     return;
   }
-  let pairs = [];
   try {
-    const { stdout } = await execFileAsync('nsenter', ['-t', String(pid), '-n', 'iw', 'dev']);
-    pairs = parsePhyIfacePairs(stdout);
+    // #71 piece 3b: the helper does the nsenter + per-phy "set netns 1" on the host (best-effort;
+    // the known kernel gap is swallowed there and reported as the phys it managed to return).
+    const { released } = await forgeHelper.hwsimRelease(pid);
+    if (released && released.length) log(`${released.join(', ')} released from ${instanceId}'s netns back to the host`);
   } catch (e) {
-    log(`releaseHwsimPhys: 'nsenter -n iw dev' failed for ${instanceId}: ${e}`);
-    return;
-  }
-  for (const { phy } of pairs) {
-    try {
-      await execFileAsync('nsenter', ['-t', String(pid), '-n', 'iw', 'phy', phy, 'set', 'netns', '1']);
-      log(`${phy} released from ${instanceId}'s netns back to the host`);
-    } catch (e) {
-      // Downgraded to log() (not warn()): this is currently EXPECTED to fail on this host/kernel
-      // (see the function comment) -- warn() would cry wolf on every single stop of a wifi-interno
-      // instance, drowning out real warnings.
-      log(`releaseHwsimPhys: could not release ${phy} for ${instanceId} (known gap, see comment): ${e.message || e}`);
-    }
+    log(`releaseHwsimPhys: releasing ${instanceId}'s phys via helper failed (known gap or helper down): ${e.message || e}`);
   }
   instancesHoldingHwsim.delete(containerId);
 }
