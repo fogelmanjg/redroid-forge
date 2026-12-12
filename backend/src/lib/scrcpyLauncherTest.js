@@ -17,16 +17,11 @@
 // code is pending (TTL_MS), and are both removed as soon as none is (confirmed or expired).
 
 const crypto = require('crypto');
-const { execFile } = require('child_process');
-const { promisify } = require('util');
 const adbTestDevice = require('./adbTestDevice');
-
-const execFileAsync = promisify(execFile);
 
 const TTL_MS = 60_000;
 const MAX_PENDING = 10;
 const SHELL_TAG = 'redroid-forge-launcher-test';
-const FW_COMMENT = 'redroid-forge-launcher-test';
 const DEFAULT_PORT = 15599;
 
 function testPort(env = process.env) {
@@ -50,14 +45,19 @@ function testSources(env = process.env) {
   return valid.length ? valid : DEFAULT_SOURCES;
 }
 
-function fwRuleArgs(port, source) {
-  return ['INPUT', '-s', source, '-p', 'tcp', '--dport', String(port), '-m', 'comment', '--comment', FW_COMMENT, '-j', 'ACCEPT'];
-}
-
 const NOTIFIERS = ['notify-send', 'kdialog', 'zenity', 'none'];
 
+// #71 piece 4 (mover 1): the INPUT firewall rule runs on the host through the privileged helper, not
+// via a local iptables exec. `fw` is that client (injectable for tests).
+const forgeHelper = require('./forgeHelper');
+const helperFw = {
+  open: (port, sources) => forgeHelper.launcherFwOpen(port, sources),
+  close: (port, sources) => forgeHelper.launcherFwClose(port, sources),
+  sweep: () => forgeHelper.launcherFwSweep(),
+};
+
 function createTester({
-  port = testPort(), exec = execFileAsync, createServer = adbTestDevice.createServer, now = () => Date.now(),
+  port = testPort(), fw = helperFw, createServer = adbTestDevice.createServer, now = () => Date.now(),
   ttlMs = TTL_MS, log = console, sources = testSources(),
 } = {}) {
   const codes = new Map(); // code -> { state: 'pending'|'ok', createdAt, launcherVersion, scrcpyVersion, adbVersion }
@@ -88,16 +88,13 @@ function createTester({
 
   async function openFirewall() {
     try {
-      for (const src of sources) {
-        await exec('iptables', ['-C', ...fwRuleArgs(port, src)]).catch(async () => {
-          await exec('iptables', ['-A', ...fwRuleArgs(port, src)]);
-        });
-      }
+      await fw.open(port, sources);
       fwOpen = true;
       firewall = 'opened';
     } catch (e) {
-      // No iptables in the image, or not privileged: the listener still works wherever the host
-      // firewall already lets the port through. The result tells the page, so a failed test can say so.
+      // Helper down, or no iptables / not privileged on the host: the listener still works wherever
+      // the host firewall already lets the port through. The result tells the page, so a failed test
+      // can say so.
       firewall = 'unavailable';
     }
   }
@@ -105,7 +102,7 @@ function createTester({
   async function closeFirewall() {
     if (!fwOpen) return;
     fwOpen = false;
-    for (const src of sources) await exec('iptables', ['-D', ...fwRuleArgs(port, src)]).catch(() => {});
+    await fw.close(port, sources).catch(() => {});
   }
 
   async function ensureOpen() {
@@ -187,13 +184,7 @@ function createTester({
   // Any rule with our comment, whatever its source range (a previous version had none, a changed
   // REDROID_FORGE_LAUNCHER_TEST_SOURCES had others): read them back from iptables -S and delete each.
   async function removeLeftoverRule() {
-    let out;
-    try { ({ stdout: out } = await exec('iptables', ['-S', 'INPUT'])); } catch (e) { return; }
-    for (const line of String(out || '').split('\n')) {
-      if (!line.startsWith('-A INPUT ') || !line.includes(FW_COMMENT)) continue;
-      const args = line.slice('-A '.length).split(' ').filter(Boolean);
-      await exec('iptables', ['-D', ...args]).catch(() => {});
-    }
+    await fw.sweep().catch(() => {});
   }
 
   async function stop() {

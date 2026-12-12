@@ -64,12 +64,12 @@ test('decode rejects what is not adb (bad magic) and waits for a partial message
 test('a valid code is confirmed with the reported versions; the port and the firewall rule close after', async () => {
   const port = await freePort();
   const calls = [];
-  const exec = async (cmd, args) => {
-    calls.push(args.slice(0, 1)[0]);
-    if (args[0] === '-C') throw new Error('no such rule');
-    return { stdout: '' };
+  const fw = {
+    open: async () => { calls.push('open'); },
+    close: async () => { calls.push('close'); },
+    sweep: async () => { calls.push('sweep'); },
   };
-  const t = createTester({ port, exec, sources: ['10.0.0.0/8'] });
+  const t = createTester({ port, fw, sources: ['10.0.0.0/8'] });
   const { code, firewall } = await t.start();
   assert.strictEqual(firewall, 'opened');
   assert.ok(t.isOpen());
@@ -78,12 +78,14 @@ test('a valid code is confirmed with the reported versions; the port and the fir
   assert.deepStrictEqual(t.result(code), { state: 'ok', launcherVersion: '1', scrcpyVersion: '5.0.1', adbVersion: '1.0.41', notifier: null, firewall: 'opened' });
   await t.sweep();
   assert.strictEqual(t.isOpen(), false, 'nothing pending -> port closed');
-  assert.deepStrictEqual(calls, ['-C', '-A', '-D'], 'rule checked, added, then removed');
+  assert.deepStrictEqual(calls, ['open', 'close'], 'firewall opened via the helper, then closed');
 });
+
+const unavailableFw = { open: async () => { throw new Error('helper down / no iptables'); }, close: async () => {}, sweep: async () => {} };
 
 test('#67: a launcher 5 also reports what it shows notices with; anything else is not trusted', async () => {
   const port = await freePort();
-  const t = createTester({ port, exec: async () => { throw new Error('no iptables'); } });
+  const t = createTester({ port, fw: unavailableFw });
   const one = (await t.start()).code;
   assert.strictEqual((await adbShell(port, `echo ${SHELL_TAG} ${one} 5 3.3.4 1.0.41 none`)).out, 'ok\n');
   assert.strictEqual(t.result(one).notifier, 'none');
@@ -96,7 +98,7 @@ test('#67: a launcher 5 also reports what it shows notices with; anything else i
 test('a wrong or reused code is refused, and a code expires after the TTL', async () => {
   const port = await freePort();
   let clock = 1000;
-  const t = createTester({ port, exec: async () => { throw new Error('no iptables'); }, now: () => clock, ttlMs: 60000 });
+  const t = createTester({ port, fw: unavailableFw, now: () => clock, ttlMs: 60000 });
   const { code, firewall } = await t.start();
   assert.strictEqual(firewall, 'unavailable', 'no iptables is reported, not fatal');
   assert.strictEqual((await adbShell(port, `echo ${SHELL_TAG} ${'0'.repeat(32)} 1 x y`)).out, 'unknown-code\n');
@@ -115,7 +117,7 @@ test('the port is in use -> a 409 that names the setting to change', async () =>
   const port = await freePort();
   await new Promise((r) => blocker.listen(port, r));
   try {
-    const t = createTester({ port, exec: async () => ({ stdout: '' }) });
+    const t = createTester({ port, fw: { open: async () => {}, close: async () => {}, sweep: async () => {} } });
     await assert.rejects(t.start(), (e) => e.httpStatus === 409 && /REDROID_FORGE_LAUNCHER_TEST_PORT/.test(e.message));
   } finally { blocker.close(); }
 });
@@ -126,16 +128,12 @@ test('the temporary firewall rule only admits private/CGNAT sources by default, 
   assert.deepStrictEqual(testSources({ REDROID_FORGE_LAUNCHER_TEST_SOURCES: '192.168.1.0/24, junk;rm, 100.64.0.0/10' }), ['192.168.1.0/24', '100.64.0.0/10']);
 });
 
-test('leftover rules with our comment are found and deleted, whatever their source', async () => {
-  const deleted = [];
-  const exec = async (cmd, args) => {
-    if (args[0] === '-S') {
-      return { stdout: '-P INPUT DROP\n-A INPUT -s 10.0.0.0/8 -p tcp -m tcp --dport 15599 -m comment --comment redroid-forge-launcher-test -j ACCEPT\n-A INPUT -p tcp -m tcp --dport 15599 -m comment --comment redroid-forge-launcher-test -j ACCEPT\n-A INPUT -p tcp --dport 22 -j ACCEPT\n' };
-    }
-    if (args[0] === '-D') deleted.push(args.join(' '));
-    return { stdout: '' };
-  };
-  await createTester({ port: 1, exec }).removeLeftoverRule();
-  assert.strictEqual(deleted.length, 2);
-  assert.ok(deleted.every((d) => d.includes('redroid-forge-launcher-test')));
+test('removeLeftoverRule delegates the sweep to the helper', async () => {
+  // The parsing + iptables -D of leftover rules now lives in the helper (launcherFirewallHost) and
+  // the pure launcherFirewall.parseLeftoverRuleArgs, each tested on their own. Here we only check the
+  // forge delegates.
+  let swept = 0;
+  const fw = { open: async () => {}, close: async () => {}, sweep: async () => { swept += 1; } };
+  await createTester({ port: 1, fw }).removeLeftoverRule();
+  assert.strictEqual(swept, 1);
 });
