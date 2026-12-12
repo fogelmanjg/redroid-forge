@@ -21,4 +21,6 @@ backend/data/crash-logs/
 backend/data/video-sessions/
 backend/data/self-update/
 backend/data/app-events/
+# #71 -- the helper's runtime state (its own fwknopd.conf + pidfile), written at root on the host
+helper/state/
 __pycache__/
