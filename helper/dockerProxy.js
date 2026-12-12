@@ -72,6 +72,8 @@ function createDockerProxy({
   listenPath,
   allowedBindPrefixes = [],
   allowedVolumePrefixes = [],
+  ownerId = '',
+  allowedNamePrefixes = [],
   log = () => {},
 } = {}) {
   // A plain, non-streaming GET against the real daemon, for ownership lookups. Resolves parsed JSON
@@ -88,24 +90,27 @@ function createDockerProxy({
     });
   }
 
-  async function containerLabels(id) {
+  async function inspectContainer(id) {
     const j = await getJson(`/containers/${id}/json`);
-    return j && j.Config ? j.Config.Labels : null;
+    if (!j) return null;
+    return { labels: (j.Config && j.Config.Labels) || {}, name: j.Name };
   }
+
+  const ownOpts = { ownerId, namePrefixes: allowedNamePrefixes };
 
   // Resolve whether the op's target is forge-owned. Returns { ok, reason }.
   async function checkOwnership(kind, id) {
     if (kind === 'container') {
-      const labels = await containerLabels(id);
-      if (!labels) return { ok: false, reason: `container ${id} not found` };
-      return { ok: policy.isOwned(labels), reason: 'container is not forge-owned' };
+      const info = await inspectContainer(id);
+      if (!info) return { ok: false, reason: `container ${id} not found` };
+      return { ok: policy.ownershipOk(info, ownOpts), reason: 'container is not owned by this forge' };
     }
     if (kind === 'exec') {
       const ex = await getJson(`/exec/${id}/json`);
       const cid = ex && ex.ContainerID;
       if (!cid) return { ok: false, reason: `exec ${id} not found` };
-      const labels = await containerLabels(cid);
-      return { ok: policy.isOwned(labels), reason: 'exec target is not forge-owned' };
+      const info = await inspectContainer(cid);
+      return { ok: info ? policy.ownershipOk(info, ownOpts) : false, reason: 'exec target is not owned by this forge' };
     }
     if (kind === 'volume') {
       // Volumes are scoped by name prefix: an instance's /data volume is auto-created by the
@@ -200,7 +205,7 @@ function createDockerProxy({
         try { raw = await readBody(client, leftover, len); } catch { deny(client, 400, 'incomplete body'); return; }
         let body;
         try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { deny(client, 400, 'create body is not JSON'); return; }
-        const result = policy.validateCreateSpec(body, { allowedBindPrefixes });
+        const result = policy.validateCreateSpec(body, { allowedBindPrefixes, ownerId });
         if (!result.ok) {
           log(`DENY ${parsed.method} ${parsed.url} -- ${result.errors.join('; ')}`);
           deny(client, 403, result.errors.join('; '));

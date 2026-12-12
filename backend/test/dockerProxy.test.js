@@ -27,8 +27,10 @@ function fakeDaemon(sockPath) {
     req.on('end', () => {
       seen.push({ method: req.method, url: req.url, body });
       const json = (obj) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
-      if (req.url === '/containers/OWNED/json') return json({ Config: { Labels: { 'redroid-forge.owned': '1' } } });
-      if (req.url === '/containers/FOREIGN/json') return json({ Config: { Labels: {} } });
+      if (req.url === '/containers/OWNED/json') return json({ Name: '/redroid-owned', Config: { Labels: { 'redroid-forge.owned': '1', 'redroid-forge.owner': 'dev' } } });
+      if (req.url === '/containers/FOREIGN/json') return json({ Name: '/keycloak', Config: { Labels: {} } });
+      if (req.url === '/containers/PROD/json') return json({ Name: '/redroid-prodinst', Config: { Labels: { 'redroid-forge.owned': '1', 'redroid-forge.owner': 'prod' } } });
+      if (req.url === '/containers/LEGACY/json') return json({ Name: '/redroid-legacy', Config: { Labels: {} } });
       if (req.url === '/exec/E1/json') return json({ ContainerID: 'OWNED' });
       return json({ ok: true, echo: req.url });
     });
@@ -50,7 +52,7 @@ function call(sockPath, { method, path: p, body }) {
   });
 }
 
-async function withProxy(run) {
+async function withProxy(run, cfg = {}) {
   const realSock = tmpSock('docker.sock');
   const proxySock = tmpSock('proxy.sock');
   const { server: daemon, seen } = await fakeDaemon(realSock);
@@ -59,6 +61,7 @@ async function withProxy(run) {
     listenPath: proxySock,
     allowedBindPrefixes: ['/srv/redroid-forge/data', '/dev'],
     allowedVolumePrefixes: ['redroid-'],
+    ...cfg,
   });
   await proxy.start();
   try { await run({ proxySock, seen }); } finally { await proxy.stop(); daemon.close(); }
@@ -125,6 +128,25 @@ test('exec start is scoped by resolving the exec to its container', async () => 
     assert.equal(r.status, 200);
     assert.ok(seen.some((s) => s.url === '/exec/E1/start'));
   });
+});
+
+test('with an owner id: this forge is allowed, the OTHER forge is refused', async () => {
+  await withProxy(async ({ proxySock, seen }) => {
+    assert.equal((await call(proxySock, { method: 'POST', path: '/containers/OWNED/start' })).status, 200);
+    const prod = await call(proxySock, { method: 'POST', path: '/containers/PROD/stop' });
+    assert.equal(prod.status, 403);
+    assert.equal(seen.filter((s) => s.url === '/containers/PROD/stop').length, 0);
+  }, { ownerId: 'dev' });
+});
+
+test('name-compat: a legacy forge-named container is accepted during the transition; others are not', async () => {
+  await withProxy(async ({ proxySock, seen }) => {
+    // LEGACY has no labels but a redroid- name -> accepted (so an upgrade does not 403 it)
+    assert.equal((await call(proxySock, { method: 'POST', path: '/containers/LEGACY/start' })).status, 200);
+    assert.ok(seen.some((s) => s.url === '/containers/LEGACY/start'));
+    // keycloak (FOREIGN) is unlabelled AND not forge-named -> still refused
+    assert.equal((await call(proxySock, { method: 'POST', path: '/containers/FOREIGN/stop' })).status, 403);
+  }, { ownerId: 'dev', allowedNamePrefixes: ['redroid-'] });
 });
 
 test('the identity marker is answered by the proxy and never forwarded', async () => {

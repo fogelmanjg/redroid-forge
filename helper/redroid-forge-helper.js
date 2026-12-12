@@ -318,6 +318,10 @@ function startDockerProxy() {
     listenPath,
     allowedBindPrefixes: envList('REDROID_FORGE_DOCKER_PROXY_BIND_PREFIXES'),
     allowedVolumePrefixes: envList('REDROID_FORGE_DOCKER_PROXY_VOLUME_PREFIXES'),
+    ownerId: process.env.REDROID_FORGE_DOCKER_PROXY_OWNER_ID || '',
+    // Transition only: container-name prefixes accepted as ownership for containers created before
+    // the label existed (e.g. right after an upgrade, until the migrator stamps them).
+    allowedNamePrefixes: envList('REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES'),
     log: (m) => log(`docker-proxy: ${m}`),
   });
   proxy.start()

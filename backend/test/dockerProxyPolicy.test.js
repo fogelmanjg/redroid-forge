@@ -36,6 +36,52 @@ test('every role the forge stamps is allowed by ownerLabels', () => {
   }
 });
 
+// ---- owner id + name-compat -------------------------------------------------------------------
+
+test('ownerLabels adds the owner id only when given', () => {
+  assert.equal(policy.ownerLabels('instance')['redroid-forge.owner'], undefined);
+  assert.equal(policy.ownerLabels('instance', { owner: 'prod' })['redroid-forge.owner'], 'prod');
+});
+
+test('nameOwned matches exact or prefixed container names (leading slash ignored)', () => {
+  assert.equal(policy.nameOwned('/redroid-foo', ['redroid-']), true);
+  assert.equal(policy.nameOwned('redroid-foo', ['redroid-']), true);
+  assert.equal(policy.nameOwned('keycloak', ['redroid-']), false);
+  assert.equal(policy.nameOwned('anything', []), false);
+});
+
+test('ownershipOk: label-only host (no owner id) accepts any owned container', () => {
+  assert.equal(policy.ownershipOk({ labels: { 'redroid-forge.owned': '1' }, name: '/redroid-x' }, {}), true);
+  assert.equal(policy.ownershipOk({ labels: {}, name: '/redroid-x' }, {}), false);
+});
+
+test('ownershipOk: with an owner id, only this forge\'s containers pass (legacy owner-less tolerated)', () => {
+  const opts = { ownerId: 'dev' };
+  assert.equal(policy.ownershipOk({ labels: { 'redroid-forge.owned': '1', 'redroid-forge.owner': 'dev' } }, opts), true);
+  assert.equal(policy.ownershipOk({ labels: { 'redroid-forge.owned': '1', 'redroid-forge.owner': 'prod' } }, opts), false, 'the other forge is refused');
+  assert.equal(policy.ownershipOk({ labels: { 'redroid-forge.owned': '1' } }, opts), true, 'legacy (no owner id) tolerated');
+});
+
+test('ownershipOk: name-compat grants a legacy container during the transition', () => {
+  const opts = { ownerId: 'dev', namePrefixes: ['redroid-'] };
+  // unlabelled but forge-named -> accepted (transition); the migrator will stamp it.
+  assert.equal(policy.ownershipOk({ labels: {}, name: '/redroid-legacy' }, opts), true);
+  assert.equal(policy.ownershipOk({ labels: {}, name: '/keycloak' }, opts), false);
+});
+
+test('needsOwnershipLabel: true until the container is owned-by-label for this forge', () => {
+  assert.equal(policy.needsOwnershipLabel({}, ''), true);
+  assert.equal(policy.needsOwnershipLabel({ 'redroid-forge.owned': '1' }, ''), false);
+  assert.equal(policy.needsOwnershipLabel({ 'redroid-forge.owned': '1' }, 'dev'), true, 'owned but no owner id yet');
+  assert.equal(policy.needsOwnershipLabel({ 'redroid-forge.owned': '1', 'redroid-forge.owner': 'dev' }, 'dev'), false);
+});
+
+test('validateCreateSpec forces the owner id on when the proxy has one', () => {
+  const r = policy.validateCreateSpec({ HostConfig: {} }, { allowedBindPrefixes: [], ownerId: 'dev' });
+  assert.equal(r.body.Labels['redroid-forge.owned'], '1');
+  assert.equal(r.body.Labels['redroid-forge.owner'], 'dev');
+});
+
 // ---- classify / decide ------------------------------------------------------------------------
 
 test('parseRequest strips the version prefix and the query string', () => {
