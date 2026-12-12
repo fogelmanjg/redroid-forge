@@ -3521,6 +3521,8 @@ async function loadSettings() {
     // #70 forge-wide default sandbox: true/false/null -> unprivileged/privileged/automatic(env).
     $('#settings-default-unprivileged').value = settings.defaultUnprivileged === true ? 'unprivileged'
       : settings.defaultUnprivileged === false ? 'privileged' : '';
+    // #71 ADB knock provider: null -> '' (automatic/env); else the chosen word.
+    $('#settings-knock-provider').value = settings.knockProvider || '';
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
     $('#settings-adb-host').value = settings.adbHost || '';
     $('#settings-adb-port-end').value = settings.adbPortEnd || '';
@@ -3597,6 +3599,8 @@ $('#settings-form').addEventListener('submit', async (ev) => {
         // #70: '' (automatic/env) -> null, else the chosen word -> boolean.
         defaultUnprivileged: $('#settings-default-unprivileged').value === 'unprivileged' ? true
           : $('#settings-default-unprivileged').value === 'privileged' ? false : null,
+        // #71: '' (automatic/env) -> null, else the provider word.
+        knockProvider: $('#settings-knock-provider').value || null,
         adbPortStart: adbStartVal ? Number(adbStartVal) : null,
         adbHost: $('#settings-adb-host').value.trim() || null,
         adbPortEnd: adbEndVal ? Number(adbEndVal) : null,
@@ -3608,6 +3612,7 @@ $('#settings-form').addEventListener('submit', async (ev) => {
     $('#settings-encode-backend').value = settings.encodeBackend || '';
     $('#settings-default-unprivileged').value = settings.defaultUnprivileged === true ? 'unprivileged'
       : settings.defaultUnprivileged === false ? 'privileged' : '';
+    $('#settings-knock-provider').value = settings.knockProvider || '';
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
     $('#settings-adb-host').value = settings.adbHost || '';
     $('#settings-adb-port-end').value = settings.adbPortEnd || '';

@@ -433,25 +433,43 @@ async function checkVenus3d() {
 // without first checking what chain that other fwknopd actually manages.
 async function checkFwknop() {
   const anyGated = store.readAll().some((i) => (i.knockRequiredHosts || []).length > 0);
-  // #71: fwknopd now runs inside the privileged helper, not the forge; isRunning() asks it over the
-  // socket. Helper unreachable -> treat as not running (that is exactly what a gated interface would
-  // experience), which the forge-helper Doctor check reports separately as the root cause.
+  // #71: the knock provider is chosen (knockProvider setting). Under 'none'/'external' there is no
+  // builtin fwknopd on purpose -- the iptables gate + the forge's own login are the whole gate -- so
+  // "not running" is EXPECTED there, not a fault. Only 'builtin' expects a running fwknopd.
+  const provider = fwknop.knockProvider();
+  // fwknopd now runs inside the privileged helper; isRunning() asks it over the socket. Helper
+  // unreachable -> treat as not running (what a gated interface would experience); the forge-helper
+  // check reports that root cause separately.
   const alive = await fwknop.isRunning().catch(() => false);
 
-  const base = alive
-    ? { status: 'ok', detail: `fwknopd running, using this project's own chain (${fwknop.CHAIN_NAME}).` }
-    : {
-      status: anyGated ? 'fail' : 'warn',
-      detail: anyGated
-        ? 'fwknopd is not running, but at least one instance has an interface marked as requiring a knock -- that interface is completely unreachable (default-DROP, no way left to open it) until fwknopd is back.'
-        : 'fwknopd is not running. No instance currently requires a knock, so nothing is affected yet, but opening access on any gated interface will fail until this is fixed.',
-      fix: 'fwknopd runs inside the redroid-forge privileged helper (#71). Check the helper is installed and running on the host (helper/redroid-forge-helper.service) and that its socket is reachable; then its logs for the real fwknopd error -- common causes: config file permissions (fwknopd refuses anything looser than 0600) or a value fwknopd itself rejects (e.g. MAX_FW_TIMEOUT above its own hard ceiling).',
+  let base;
+  if (provider !== 'builtin') {
+    base = {
+      status: 'ok',
+      detail: `ADB port-knock provider is "${provider}": no built-in fwknopd runs by design. Access is gated by the firewall rule (DOCKER-USER) plus the forge's own login; the SPA knock layer is ${provider === 'external' ? 'delegated to an external broker (plenum-fwknop)' : 'off'}.`,
     };
+  } else {
+    base = alive
+      ? { status: 'ok', detail: `fwknopd running (built-in provider), using this project's own chain (${fwknop.CHAIN_NAME}).` }
+      : {
+        status: anyGated ? 'fail' : 'warn',
+        detail: anyGated
+          ? 'The built-in fwknopd is not running, but at least one instance has an interface requiring a knock. The firewall DROP still gates the port, but the knock cannot be sent, so that interface cannot be opened until the built-in fwknopd is back (or switch the knock provider to "none").'
+          : 'The built-in fwknopd is not running. No instance currently requires a knock, so nothing is affected yet.',
+        fix: 'The built-in fwknopd runs inside the redroid-forge privileged helper (#71). Check the helper is installed and running on the host (helper/redroid-forge-helper.service) and that its socket is reachable, then its logs for the real fwknopd error. Common cause on a host that ALREADY runs fwknopd (e.g. for SSH): a port/binding clash -- in that case set the ADB port-knock provider to "None" in Settings (the firewall gate still protects the port), or later use the plenum-fwknop broker.',
+      };
+  }
 
   const foreign = await fwknop.detectForeignFwknopd().catch(() => []);
   if (foreign.length) {
-    base.detail += ` Note: this host also runs ${foreign.length} fwknopd process(es) NOT started by redroid-forge (most likely an unrelated port-knocking setup for something else, e.g. SSH) -- this is expected to coexist safely, since this project always uses its own dedicated iptables chain and never flushes a chain it did not create itself.`;
-    base.fix = `${base.fix ? `${base.fix}\n\n` : ''}A foreign fwknopd is running on this host. This is safe as long as this project's own chain name (${fwknop.CHAIN_NAME}, fwknop.js's CHAIN_NAME) never collides with whatever chain that other process manages -- if you ever change CHAIN_NAME or re-enable FLUSH_IPT_AT_INIT/_EXIT in fwknop.js, check "iptables -L" for the other fwknopd's chain name first.`;
+    base.detail += ` Note: this host also runs ${foreign.length} fwknopd process(es) NOT started by redroid-forge (most likely an unrelated port-knock setup, e.g. for SSH).`;
+    if (provider === 'builtin') {
+      // Scenario 2 (issue #71): a host fwknopd already exists -- guide the admin instead of fighting it.
+      if (base.status === 'ok') base.status = 'warn';
+      base.fix = `${base.fix ? `${base.fix}\n\n` : ''}This host already runs its own fwknopd, so the recommended setup is NOT the built-in provider. Either: (1) set the ADB port-knock provider to "None" in Settings -- the firewall gate (DOCKER-USER) plus the forge's login still protect every ADB port, you just drop the extra SPA knock; or (2, later) run the optional plenum-fwknop broker to administer knocking for everything on the host and set the provider to "External". The built-in fwknopd uses a dedicated chain (${fwknop.CHAIN_NAME}) and its own pid file so it does not flush or clash with the other one, but on a host without pcap it still competes for the SPA UDP port -- "None" avoids that entirely.`;
+    } else {
+      base.detail += ' This is expected and safe with the current provider (no built-in fwknopd runs).';
+    }
   }
 
   // Real incident, 28/10/2026: an instance's traffic is DNAT'd (Docker's own bridge-network

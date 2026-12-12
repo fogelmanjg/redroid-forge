@@ -245,6 +245,19 @@ gunzip -c image.tar.gz | docker load</pre>
           </label>
           <p class="muted" data-i18n="settings.defaultSandbox.applyHint"></p>
         </fieldset>
+        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+          <legend data-i18n="settings.knockProvider.legend">ADB port-knock provider</legend>
+          <p class="muted" data-i18n="settings.knockProvider.hint"></p>
+          <label><span data-i18n="settings.knockProvider.label">Provider</span>
+            <select id="settings-knock-provider">
+              <option value="" data-i18n="settings.knockProvider.auto">Automatic (environment)</option>
+              <option value="builtin" data-i18n="settings.knockProvider.builtin">Built-in (the helper runs fwknopd)</option>
+              <option value="none" data-i18n="settings.knockProvider.none">None (firewall gate only)</option>
+              <option value="external" data-i18n="settings.knockProvider.external">External broker (plenum-fwknop)</option>
+            </select>
+          </label>
+          <p id="settings-knock-provider-note" class="muted" data-i18n="settings.knockProvider.applyHint"></p>
+        </fieldset>
         <fieldset class="display-fields" style="grid-template-columns: 1fr 1fr;">
           <legend data-i18n="settings.adbPortRange.legend">ADB port range</legend>
           <p class="muted" data-i18n="settings.adbPortRange.hint" style="grid-column: 1 / -1;"></p>
