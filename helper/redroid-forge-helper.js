@@ -41,6 +41,9 @@ const fwknopDaemon = require('./fwknopDaemon');
 // socket, its own policy), but hosted by this same root process so there is one thing to supervise.
 // Off unless REDROID_FORGE_DOCKER_PROXY_SOCK is set.
 const { createDockerProxy } = require('./dockerProxy');
+// #71 piece 2: self-update orchestration, moved off the socket-mounting child container onto this
+// host process.
+const selfUpdateHost = require('./selfUpdateHost');
 
 const VERSION = 1;
 const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge/helper.sock';
@@ -89,6 +92,11 @@ class BadRequest extends Error {}
 // Lazily created so the helper starts fine on a host that never uses the firewall ops.
 let fwRuntime = null;
 function fwknop() { if (!fwRuntime) fwRuntime = fwknopDaemon.createFwknopRuntime({ adbRange: helperAdbRange() }); return fwRuntime; }
+
+// #71 piece 2: one self-update host runtime per helper process (tracks the running flag so a second
+// update is refused). Lazily created.
+let suRuntime = null;
+function selfUpdate() { if (!suRuntime) suRuntime = selfUpdateHost.createSelfUpdateHost(); return suRuntime; }
 
 function assertInt(v, name, { min, max }) {
   if (!Number.isInteger(v) || v < min || v > max) {
@@ -220,6 +228,25 @@ async function fwDetectBypassing(req, deps = {}) {
   return { bypassing: await rt.detectBypassing(containerIp) };
 }
 
+// #71 piece 2: self-update ops. The helper re-derives the compose context from Docker and
+// re-validates action/tag itself (never trusting a path from the forge).
+async function selfUpdateContext(req, deps = {}) {
+  const rt = deps.runtime || selfUpdate();
+  return { context: await rt.context({ container: req.container }) };
+}
+async function selfUpdateStatus(req, deps = {}) {
+  const rt = deps.runtime || selfUpdate();
+  return { status: await rt.status({ container: req.container, port: req.port }) };
+}
+async function selfUpdateStart(req, deps = {}) {
+  const rt = deps.runtime || selfUpdate();
+  return rt.start({ container: req.container, action: req.action, tag: req.tag, port: req.port, logName: req.logName });
+}
+async function selfUpdateRunning(req, deps = {}) {
+  const rt = deps.runtime || selfUpdate();
+  return rt.isRunning();
+}
+
 const OPS = {
   ping: async () => ({ version: VERSION }),
   'apply-limits': applyLimits,
@@ -232,6 +259,10 @@ const OPS = {
   'fw-status': fwStatus,
   'fw-detect-foreign': fwDetectForeign,
   'fw-detect-bypassing': fwDetectBypassing,
+  'self-update-context': selfUpdateContext,
+  'self-update-status': selfUpdateStatus,
+  'self-update-start': selfUpdateStart,
+  'self-update-running': selfUpdateRunning,
 };
 
 async function handle(reqRaw) {
@@ -243,7 +274,7 @@ async function handle(reqRaw) {
     const result = await OPS[op](req);
     return { ok: true, ...result };
   } catch (e) {
-    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST') return { ok: false, error: e.message };
+    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING') return { ok: false, error: e.message };
     log(`op ${op} failed: ${e.message}${e.stderr ? ` -- ${e.stderr}` : ''}`);
     return { ok: false, error: `op failed: ${e.message}` };
   }

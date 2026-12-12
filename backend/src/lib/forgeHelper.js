@@ -73,7 +73,15 @@ async function fwStatus(opts = {}) { return request({ op: 'fw-status' }, opts); 
 async function fwDetectForeign(opts = {}) { return request({ op: 'fw-detect-foreign' }, opts); }
 async function fwDetectBypassing(containerIp, opts = {}) { return request({ op: 'fw-detect-bypassing', containerIp }, opts); }
 
+// #71 piece 2: self-update, brokered by the helper (it runs the compose orchestration on the host
+// instead of the forge handing a child the docker socket).
+async function selfUpdateContext(container, opts = {}) { return request({ op: 'self-update-context', container }, opts); }
+async function selfUpdateStatus(req, opts = {}) { return request({ op: 'self-update-status', ...req }, opts); }
+async function selfUpdateStart(req, opts = {}) { return request({ op: 'self-update-start', ...req }, opts); }
+async function selfUpdateRunning(opts = {}) { return request({ op: 'self-update-running' }, opts); }
+
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
+  selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning,
 };
