@@ -104,15 +104,19 @@ function createDockerProxy({
   async function checkOwnership(kind, id) {
     if (kind === 'container') {
       const info = await inspectContainer(id);
-      if (!info) return { ok: false, reason: `container ${id} not found` };
+      // A container that does not exist is not a security concern: let the request through so the
+      // daemon answers 404. Blocking it as 403 would break the forge's "inspect; create if absent"
+      // pattern (e.g. hwAccel ensuring its VA-API sidecar).
+      if (!info) return { ok: true, reason: 'container not found -- daemon will answer' };
       return { ok: policy.ownershipOk(info, ownOpts), reason: 'container is not owned by this forge' };
     }
     if (kind === 'exec') {
       const ex = await getJson(`/exec/${id}/json`);
       const cid = ex && ex.ContainerID;
-      if (!cid) return { ok: false, reason: `exec ${id} not found` };
+      if (!cid) return { ok: true, reason: 'exec not found -- daemon will answer' };
       const info = await inspectContainer(cid);
-      return { ok: info ? policy.ownershipOk(info, ownOpts) : false, reason: 'exec target is not owned by this forge' };
+      if (!info) return { ok: true, reason: 'exec target not found -- daemon will answer' };
+      return { ok: policy.ownershipOk(info, ownOpts), reason: 'exec target is not owned by this forge' };
     }
     if (kind === 'volume') {
       // Volumes are scoped by name prefix: an instance's /data volume is auto-created by the

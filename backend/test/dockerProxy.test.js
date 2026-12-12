@@ -31,6 +31,7 @@ function fakeDaemon(sockPath) {
       if (req.url === '/containers/FOREIGN/json') return json({ Name: '/keycloak', Config: { Labels: {} } });
       if (req.url === '/containers/PROD/json') return json({ Name: '/redroid-prodinst', Config: { Labels: { 'redroid-forge.owned': '1', 'redroid-forge.owner': 'prod' } } });
       if (req.url === '/containers/LEGACY/json') return json({ Name: '/redroid-legacy', Config: { Labels: {} } });
+      if (req.url === '/containers/GONE/json') { res.writeHead(404, { 'Content-Type': 'application/json' }); return res.end('{"message":"no such container"}'); }
       if (req.url === '/exec/E1/json') return json({ ContainerID: 'OWNED' });
       return json({ ok: true, echo: req.url });
     });
@@ -119,6 +120,16 @@ test('an id-keyed op on a FOREIGN container is refused; the daemon never gets th
     assert.equal(r.status, 403);
     assert.equal(seen.filter((s) => s.url === '/containers/FOREIGN/stop').length, 0);
     // (the proxy DID inspect FOREIGN to make the decision -- that read is expected)
+  });
+});
+
+test('an op on a non-existent container passes through (daemon answers 404, not a proxy 403)', async () => {
+  await withProxy(async ({ proxySock, seen }) => {
+    // hwAccel ensures its sidecar by inspecting first; a missing container must not 403, or
+    // "create if absent" breaks.
+    const r = await call(proxySock, { method: 'POST', path: '/containers/GONE/start' });
+    assert.notEqual(r.status, 403);
+    assert.ok(seen.some((s) => s.url === '/containers/GONE/start'), 'the op reached the daemon');
   });
 });
 
