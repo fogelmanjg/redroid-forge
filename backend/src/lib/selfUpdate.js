@@ -15,6 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const Docker = require('dockerode');
+const dockerProxyPolicy = require('./dockerProxyPolicy');
 
 const docker = new Docker();
 const SELF = process.env.REDROID_FORGE_SELF_CONTAINER || 'redroid-forge';
@@ -66,7 +67,7 @@ function helperSpec(ctx, { action, tag = '', logName }) {
     Entrypoint: ['sh', SCRIPT],
     Cmd: [],
     WorkingDir: ctx.workingDir,
-    Labels: { 'redroid-forge.self-update': ctx.container },
+    Labels: { ...dockerProxyPolicy.ownerLabels('self-update'), 'redroid-forge.self-update': ctx.container },
     Env: [
       `ACTION=${action}`, `TARGET_TAG=${tag}`, `WD=${ctx.workingDir}`, `PROJECT=${ctx.project}`,
       `CONFIG_FILES=${ctx.configFiles}`, `SERVICE=${ctx.service}`, `CONTAINER=${ctx.container}`,
