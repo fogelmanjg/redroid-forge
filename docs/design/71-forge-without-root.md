@@ -95,10 +95,113 @@ to the helper a re-wiring rather than a rewrite.
 - Doctor gains the helper's firewall status; the "foreign fwknopd" / "bypassing rules" detectors run
   on the helper and report through it.
 
+### Piece 1 — status [DONE 2026-12-12]
+
+Shipped on `feat/71-forge-without-root`: pure module `fwknopFirewall.js`, helper ops
+(`fwknopd-ensure`/`fw-require-knock`/`fw-unrequire-knock`/`fw-open-adb`/`fw-state`/`fw-status`/
+`fw-detect-foreign`/`fw-detect-bypassing`), the forge thin client, the pluggable `knockProvider`
+(`builtin`/`none`/`external`), Settings UI + Doctor guidance. Live-verified end-to-end on server01
+with `knockProvider=none` (server01 is "scenario 2": the host already runs fwknopd for SSH): the
+helper's fw ops drove the real `DOCKER-USER` chain (guard pair + self-expiring tagged temp ACCEPT),
+the helper re-validated and refused a port outside its own ADB range and a non-interface host IP,
+and prod's guard pair was untouched throughout. Open question 1 resolved: keys/config live in the
+helper's own persistent state dir (`helper/state/fwknop/`, gitignored). Open question 2 resolved:
+keep the SPA knock as best-effort defense-in-depth under `builtin`; `none` skips it and the temp
+ACCEPT rule is the gate.
+
+## Piece 2 — Docker through a filter
+
+### What runs where today (the starting point)
+
+The forge talks to Docker through **dockerode** over `/var/run/docker.sock`, which is bind-mounted
+into its container. The access is centralized in `backend/src/lib/dockerRuntime.js` (create, start,
+stop, restart, remove, rename, kill, inspect, exec, logs, stats, update-resources, getArchive/
+putArchive, pull, volume create/inspect/remove), with two more users: `selfUpdate.js` (runs a
+self-update container) and `hwAccel.js`'s VA-API sidecar. The socket is the *full* Engine API with
+no restriction: a bug in the forge, or an admin in the web UI, can create a container that mounts
+`/` or re-mounts the docker socket, and can start/stop/exec **any** container on the host — prod's
+other services, the dashboard, the other forge. That is the root-equivalence #71 removes.
+
+Note two facts that shape the design:
+- Forge containers carry **no ownership label** today, so nothing distinguishes "a container the
+  forge made" from any other on the host. Adding one is a prerequisite.
+- `selfUpdate.js` deliberately creates a `NetworkMode: host`, `AutoRemove` container with
+  `/var/run/docker.sock` bind-mounted in — i.e. it hands a child full root. Under #71 that path
+  re-grants exactly what we are removing and has to be brokered or redesigned (see below).
+
+### Why a filtering proxy, not a helper op surface
+
+Piece 1's ops are a natural fit for the helper's newline-JSON RPC: a handful of discrete,
+non-streaming calls. Docker is not. The forge's Docker use is the broad Engine API **with
+streaming** — `exec` (×43 call sites), `logs`, `attach`, `stats`, `getArchive`/`putArchive` — which
+the line-delimited JSON socket cannot carry without reinventing HTTP hijacking and chunked streams
+over it. So the broker for Docker is **HTTP-shaped**: a small **filtering Docker API proxy** that
+owns the real `/var/run/docker.sock` and exposes a *restricted* unix socket that the forge's
+dockerode points at instead (a one-line change: `socketPath`). The forge code barely moves; the
+proxy does the policing.
+
+**This bends the "one privileged broker" decision above.** That decision was made against piece 1's
+RPC shape; Docker's streaming API is a different medium, and tunnelling it through the helper's JSON
+socket would be a rewrite that loses streaming. So piece 2's broker is a **second** privileged
+component — HTTP passthrough + validation — deployed alongside the helper (same host, its own
+socket), not folded into it. The #71 goal is unchanged: the FORGE holds no unrestricted socket; what
+root-equivalent Docker access remains lives behind a validating broker. **[NEEDS SIGN-OFF]**
+
+### Target shape
+
+A small proxy process (Node, in-repo, like the helper) with the real socket, exposing
+`/run/redroid-forge/docker-proxy.sock` to the forge. It enforces two independent dimensions:
+
+- **Ownership scoping.** The proxy stamps every container the forge creates with a label
+  (`redroid-forge.owned=1`, plus a role: `instance` | `helper` | `vaapi` | `self-update`). Every
+  *mutating or inspecting* op keyed by a container id (start/stop/restart/remove/kill/rename/update/
+  exec/logs/archive/inspect/wait) is allowed **only** if that container bears the label. A compromised
+  forge then cannot touch any container it did not itself create — prod's services, the dashboard,
+  the other forge are all off-limits. Volumes and networks are scoped the same way (name prefix +
+  label).
+- **Create-spec validation.** On `POST /containers/create` the proxy parses the body and enforces an
+  allowlist on `HostConfig`: `Binds`/`Mounts` sources must be under a known set of host-path prefixes
+  (the forge data dir, the asset dir, render nodes, per-instance payload/volume dirs) — never
+  `/var/run/docker.sock`, never `/` or other sensitive host paths; `Devices` must be within the
+  instance set; `NetworkMode`/`PidMode`/`IpcMode`/`CapAdd`/`SecurityOpt` constrained. The label is
+  injected by the proxy (the forge cannot create an unlabelled container to dodge scoping).
+
+### The privileged-instance tension (depends on #70)
+
+The spec allowlist is strongest for **unprivileged** instances (`instanceSandbox.js`): everything is
+named explicitly, so the proxy can demand `Privileged:false`, the exact cap set, and the exact device
+list. A **privileged** instance legitimately sets `Privileged:true` with broad binds, which the
+proxy can only coarse-check (bind-prefix allowlist, no docker.sock, no `/`). Lean, consistent with
+the #70 cartel philosophy: the proxy allows `Privileged:true` **only** for the exact instance shape
+the forge produces, and Doctor notes that a privileged instance is outside what the proxy can fully
+contain — one more reason the rollout default moves toward unprivileged. This piece does not force
+that; it makes the privileged path the visibly weaker one.
+
+### self-update
+
+The socket-mounting self-update container (`selfUpdate.js`) is the one path that re-grants full root
+and so cannot simply pass the proxy (the proxy forbids the docker.sock bind). Options:
+1. **Broker it in the helper**: a closed `self-update` op (pull the tag, `compose up`) that the
+   helper runs and re-validates (tag shape, project/service names) — no socket handed to a child.
+2. Keep the container but have the **proxy** issue it a scoped, short-lived capability. More moving
+   parts; weaker.
+Lean: option 1 — it is the same broker pattern as the rest and keeps the socket off every child.
+
+### Consequences / expectations
+
+- This piece does **not** drop `privileged`/`pid: host`/`network: host` from the *forge* container
+  (that is step 4). It removes the forge's *unrestricted* socket: the forge can no longer create
+  arbitrary containers or touch ones it does not own.
+- Unlike fwknop (where "helper down" degrades to "cannot gate"), the Docker proxy is a **hard
+  dependency** — forge with no Docker does nothing useful. It must come up with the stack and be
+  supervised; "proxy down" is a loud, fail-closed Doctor error, not silent degradation.
+- Prerequisite ordering holds: the netns/kernel-module piece (3) and dropping `privileged` (4) still
+  come after; this piece is what stops the forge from being able to re-grant itself root via Docker.
+
 ## Open questions
 
-1. fwknopd config/keys location once the helper owns it — under `/run/redroid-forge` vs a persistent
-   helper state dir (keys must persist across helper restarts; see fwknop.js getOrGenerateKeys).
-2. Whether `fw-open-adb` should run the real SPA knock at all once the client is local to the helper,
-   or keep it purely as the defense-in-depth it is today (the temporary ACCEPT rule is the part that
-   actually gates). Lean: keep it, same reasoning as today's header comment.
+1. fwknopd config/keys location once the helper owns it — RESOLVED (piece 1): helper state dir.
+2. Whether `fw-open-adb` should run the real SPA knock — RESOLVED (piece 1): keep as best-effort.
+3. (Piece 2) Proxy as a **second** privileged component vs folding Docker into the helper —
+   **NEEDS SIGN-OFF** (see "Why a filtering proxy"). Lean: second component, HTTP-shaped.
+4. (Piece 2) self-update: broker in the helper (lean) vs scoped capability from the proxy.
