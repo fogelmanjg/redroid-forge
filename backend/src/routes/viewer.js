@@ -31,9 +31,7 @@ const httpListeners = require('../lib/httpListeners');
 const wsServer = require('../lib/wsServer');
 const captureHub = require('../lib/captureHub');
 const runtime = require('../lib/dockerRuntime');
-
-const HOST = '127.0.0.1'; // docker-compose.yml: network_mode: host -- reaches the instance's
-// published adbPort directly, same as viewerSession.js's own HOST constant.
+const { instanceAdbTarget } = require('../lib/adbTarget');
 const CAPTURE_INTERVAL_MS = 1500; // "no necesito fluidez" -- a couple of seconds between frames
 // is the explicit target, not a compromise.
 
@@ -102,9 +100,11 @@ async function handleUpgrade(req, socket, head) {
   // One shared capture loop per instance (lib/captureHub.js, 21/11/2026), not one per WS: this
   // connection just subscribes to it at its own size. The "3 failures in a row -> give up" rule
   // that used to live here now lives in the hub, which tells every subscriber at once.
+  // #71 piece 4: 127.0.0.1:<adbPort> today, or <bridge IP>:5555 once network: host is dropped.
+  const adbTarget = await instanceAdbTarget(instance);
   const session = captureHub.subscribe(instanceId, {
-    host: HOST,
-    adbPort: instance.adbPort,
+    host: adbTarget.host,
+    adbPort: adbTarget.port,
     intervalMs: CAPTURE_INTERVAL_MS,
     size: initialSize,
     onFrame: (jpeg) => ws.send(jpeg),

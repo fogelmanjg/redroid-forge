@@ -333,11 +333,19 @@ through the proxy. Two gaps found + fixed live: `GET /events` was missing from t
 op on a NON-EXISTENT container returned 403 (broke inspect-then-create); both fixed with tests.
 4. **`network: host` → the forge's own networking.** With it, the forge listens on host
    `127.0.0.1:8099` and reaches instance ADB at `127.0.0.1:<adbPort>` (the published ports). Without
-   it the forge is on a bridge and must (a) publish 8099 via `ports:` (Caddy/Tailscale then reach the
-   published port) and (b) reach instances at their **bridge IP:5555** instead of host loopback —
-   i.e. the forge joins the instances' docker network and `scrcpy/forward.js` + any adb-connect
-   target switches from `127.0.0.1:<adbPort>` to the container bridge IP. This is the biggest and
-   riskiest change of step 4.
+   it the forge is on a bridge and must (a) publish 8099 via `ports:` and (b) reach instances at
+   their **bridge IP:5555** instead of host loopback.
+   - **Code prep DONE 2026-12-12 (offline):** `backend/src/lib/adbTarget.js` is the single resolver
+     for how the forge reaches an instance's ADB — `127.0.0.1:<adbPort>` by default, or
+     `<bridge IP>:5555` when `REDROID_FORGE_ADB_VIA_BRIDGE=1`. Wired into the two forge→instance ADB
+     chokepoints: `scrcpy/viewerSession.js` (the scrcpy video session) and `routes/viewer.js` (the
+     live-preview capture hub; screenshotCapture/captureHub take the resolved host). Default off =
+     today's behaviour exactly. So the switch is one env var, not a code change.
+   - **No listen code change needed:** `httpListeners` already binds extra hosts via
+     `REDROID_FORGE_BIND_HOST` (incl. `0.0.0.0`); the flip sets that + adds `ports:` in compose.
+   - **Still flip-time (lockout-risk, prod-gated):** drop `network: host`, attach the forge to the
+     instances' docker network so bridge IPs are reachable, set `REDROID_FORGE_ADB_VIA_BRIDGE=1` +
+     `REDROID_FORGE_BIND_HOST=0.0.0.0` + publish 8099. Verify ADB/scrcpy/preview over bridge IPs.
 
 ### Order
 
