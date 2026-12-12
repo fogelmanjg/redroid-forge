@@ -58,8 +58,12 @@ function ensureConfigFiles(dir, range, { fs = fsReal } = {}) {
 
 // --- daemon lifecycle + iptables I/O (one instance per helper process) ---
 
-function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsReal, dir = DEFAULT_DIR } = {}) {
+function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsReal, dir = DEFAULT_DIR, adbRange = null } = {}) {
   const CHAIN = fw.DOCKER_USER_CHAIN;
+  // The sweep removes EXPIRED tagged temp rules. On a host where more than one redroid-forge shares
+  // DOCKER-USER (e.g. a dev + a prod forge), confine the sweep to THIS helper's own ADB range so it
+  // never touches another forge's rules -- even an expired one. null = no confinement (tests).
+  const inRange = (port) => !adbRange || (port >= adbRange.start && port <= adbRange.end);
   let daemonProcess = null;
   const openTimers = new Map(); // "hostIp:port" -> Timeout
   const openState = new Map();  // "hostIp:port" -> { sourceIp, openUntil }
@@ -137,6 +141,7 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
   async function sweepStaleTempRules() {
     const now = Date.now();
     for (const rule of await listTempRules().catch(() => [])) {
+      if (!inRange(rule.port)) continue; // another forge's rule on the shared chain -- not ours to touch
       if (rule.openUntil <= now) {
         await exec('iptables', ['-D', CHAIN, ...rule.ruleArgs]).catch(() => {}); // eslint-disable-line no-await-in-loop
         continue;
