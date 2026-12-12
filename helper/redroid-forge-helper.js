@@ -37,6 +37,10 @@ const instanceCgroup = require('../backend/src/lib/instanceCgroup');
 // (runs fwknopd + iptables). This helper is the only place either runs now; the forge delegates.
 const fw = require('../backend/src/lib/fwknopFirewall');
 const fwknopDaemon = require('./fwknopDaemon');
+// #71 piece 2: the Docker filtering proxy. Logically a separate privileged component (its own
+// socket, its own policy), but hosted by this same root process so there is one thing to supervise.
+// Off unless REDROID_FORGE_DOCKER_PROXY_SOCK is set.
+const { createDockerProxy } = require('./dockerProxy');
 
 const VERSION = 1;
 const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge/helper.sock';
@@ -269,10 +273,32 @@ function startServer({ socketPath = SOCKET_PATH } = {}) {
   return server;
 }
 
+// Colon- or comma-separated env list -> array of non-empty entries.
+function envList(name) {
+  return String(process.env[name] || '').split(/[:,]/).map((s) => s.trim()).filter(Boolean);
+}
+
+// Start the Docker filtering proxy iff a listen path is configured. Returns the proxy or null.
+function startDockerProxy() {
+  const listenPath = process.env.REDROID_FORGE_DOCKER_PROXY_SOCK;
+  if (!listenPath) return null;
+  const proxy = createDockerProxy({
+    realSocketPath: process.env.REDROID_FORGE_DOCKER_REAL_SOCK || '/var/run/docker.sock',
+    listenPath,
+    allowedBindPrefixes: envList('REDROID_FORGE_DOCKER_PROXY_BIND_PREFIXES'),
+    allowedVolumePrefixes: envList('REDROID_FORGE_DOCKER_PROXY_VOLUME_PREFIXES'),
+    log: (m) => log(`docker-proxy: ${m}`),
+  });
+  proxy.start()
+    .then(() => { try { fs.chmodSync(listenPath, 0o660); } catch { /* best effort */ } })
+    .catch((e) => log(`docker-proxy failed to start: ${e.message}`));
+  return proxy;
+}
+
 module.exports = {
-  applyLimits, loadApparmor, handle, startServer, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES,
+  applyLimits, loadApparmor, handle, startServer, startDockerProxy, envList, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   helperAdbRange, hostIpv4s,
 };
 
-if (require.main === module) startServer();
+if (require.main === module) { startServer(); startDockerProxy(); }

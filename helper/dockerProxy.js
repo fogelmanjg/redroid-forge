@@ -169,6 +169,15 @@ function createDockerProxy({
       let parsed;
       try { parsed = parseHead(headText); } catch { deny(client, 400, 'malformed request'); return; }
 
+      // Identity marker: a safe, side-effect-free probe so Doctor can tell it is really talking to
+      // the proxy (the raw docker socket 404s this path). Answered here, never forwarded.
+      const { segments } = policy.parseRequest(parsed.method, parsed.url);
+      if (parsed.method === 'GET' && segments.length === 1 && segments[0] === 'redroid-forge-proxy') {
+        const body = JSON.stringify({ proxy: true, name: 'redroid-forge-docker-proxy' });
+        try { client.write([`HTTP/1.1 200 OK`, 'Content-Type: application/json', `Content-Length: ${Buffer.byteLength(body)}`, 'Connection: close', '', body].join(CRLF)); client.end(); } catch { /* noop */ }
+        return;
+      }
+
       const verdict = policy.decide(parsed.method, parsed.url);
       if (!verdict.allow) {
         log(`DENY ${parsed.method} ${parsed.url} -- ${verdict.reason}`);
