@@ -1,0 +1,230 @@
+'use strict';
+
+// #71 piece 2 -- the Docker filtering proxy (I/O side). It owns the real /var/run/docker.sock and
+// exposes a RESTRICTED unix socket that the forge's dockerode points at instead. Every request is
+// run past the pure policy (dockerProxyPolicy.js) before any byte reaches the real daemon:
+//   - endpoint not on the allowlist            -> 403, nothing forwarded
+//   - POST /containers/create                  -> body parsed + validated, ownership label forced
+//   - an id-keyed op (start/stop/exec/logs/...) -> the target must be forge-OWNED, else 403
+// so a bug or a hostile admin in the forge can neither create a container that re-grants host root
+// (docker socket / arbitrary host mounts) nor touch any container the forge did not itself create.
+//
+// Why raw sockets and not http.Server: Docker streams (exec/attach/logs-follow) and "hijacks" the
+// connection for bidirectional I/O, which http.Server does not model cleanly. We parse only the
+// request HEAD, decide, then splice the connection bytes both ways -- uniform for plain calls,
+// chunked streams and hijacks alike. And we force `Connection: close` on every forwarded request so
+// a keep-alive connection cannot smuggle a second, unchecked request after the first (dockerode
+// reuses sockets): one client connection carries exactly one policed request.
+
+const net = require('net');
+const http = require('http');
+const policy = require('../backend/src/lib/dockerProxyPolicy');
+
+const CRLF = '\r\n';
+const HEAD_END = '\r\n\r\n';
+
+function httpError(code, message) {
+  const body = JSON.stringify({ message });
+  return [
+    `HTTP/1.1 ${code} ${code === 403 ? 'Forbidden' : 'Bad Request'}`,
+    'Content-Type: application/json',
+    `Content-Length: ${Buffer.byteLength(body)}`,
+    'Connection: close',
+    '', body,
+  ].join(CRLF);
+}
+
+// Parse the request head: first line + headers. Returns { method, url, httpVersion, headers (lower
+// -cased keys -> raw value), rawLines }.
+function parseHead(headText) {
+  const lines = headText.split(CRLF);
+  const [method, url, httpVersion] = lines[0].split(' ');
+  const headers = {};
+  for (const line of lines.slice(1)) {
+    if (!line) continue;
+    const i = line.indexOf(':');
+    if (i < 0) continue;
+    headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+  }
+  return { method, url, httpVersion: httpVersion || 'HTTP/1.1', headers };
+}
+
+// Rebuild the request head, forcing Connection: close, dropping keep-alive, and applying any header
+// overrides (e.g. a new Content-Length when the body was rewritten).
+function buildHead({ method, url, httpVersion, headers }, overrides = {}) {
+  const merged = { ...headers };
+  delete merged['keep-alive'];
+  delete merged.connection;
+  if (overrides['content-length'] != null) merged['content-length'] = String(overrides['content-length']);
+  const lines = [`${method} ${url} ${httpVersion}`];
+  for (const [k, v] of Object.entries(merged)) lines.push(`${titleCase(k)}: ${v}`);
+  lines.push('Connection: close');
+  lines.push('', '');
+  return lines.join(CRLF);
+}
+
+function titleCase(h) {
+  return h.split('-').map((p) => (p ? p[0].toUpperCase() + p.slice(1) : p)).join('-');
+}
+
+function createDockerProxy({
+  realSocketPath = '/var/run/docker.sock',
+  listenPath,
+  allowedBindPrefixes = [],
+  allowedVolumePrefixes = [],
+  log = () => {},
+} = {}) {
+  // A plain, non-streaming GET against the real daemon, for ownership lookups. Resolves parsed JSON
+  // or null (404/parse failure).
+  function getJson(reqPath) {
+    return new Promise((resolve) => {
+      const req = http.request({ socketPath: realSocketPath, path: reqPath, method: 'GET' }, (res) => {
+        let buf = '';
+        res.on('data', (d) => { buf += d; });
+        res.on('end', () => { try { resolve(res.statusCode === 200 ? JSON.parse(buf) : null); } catch { resolve(null); } });
+      });
+      req.on('error', () => resolve(null));
+      req.end();
+    });
+  }
+
+  async function containerLabels(id) {
+    const j = await getJson(`/containers/${id}/json`);
+    return j && j.Config ? j.Config.Labels : null;
+  }
+
+  // Resolve whether the op's target is forge-owned. Returns { ok, reason }.
+  async function checkOwnership(kind, id) {
+    if (kind === 'container') {
+      const labels = await containerLabels(id);
+      if (!labels) return { ok: false, reason: `container ${id} not found` };
+      return { ok: policy.isOwned(labels), reason: 'container is not forge-owned' };
+    }
+    if (kind === 'exec') {
+      const ex = await getJson(`/exec/${id}/json`);
+      const cid = ex && ex.ContainerID;
+      if (!cid) return { ok: false, reason: `exec ${id} not found` };
+      const labels = await containerLabels(cid);
+      return { ok: policy.isOwned(labels), reason: 'exec target is not forge-owned' };
+    }
+    if (kind === 'volume') {
+      // Volumes are scoped by name prefix: an instance's /data volume is auto-created by the
+      // container-create (so it carries no label of ours), but its name always sits under the
+      // forge's volume-name prefix.
+      const ok = allowedVolumePrefixes.some((p) => id === p || id.startsWith(p));
+      return { ok, reason: `volume ${id} is not under an allowed name prefix` };
+    }
+    return { ok: false, reason: `unknown ownership kind ${kind}` };
+  }
+
+  // Read from the client socket until the full body (Content-Length bytes after the head) is in
+  // hand. `already` is whatever we read past the head delimiter. Resolves the body Buffer.
+  function readBody(client, already, contentLength) {
+    return new Promise((resolve, reject) => {
+      let buf = already;
+      if (buf.length >= contentLength) { resolve(buf.slice(0, contentLength)); return; }
+      client.resume(); // was paused after the head; we need the rest of the body now
+      const onData = (d) => {
+        buf = Buffer.concat([buf, d]);
+        if (buf.length >= contentLength) { cleanup(); resolve(buf.slice(0, contentLength)); }
+      };
+      const onEnd = () => { cleanup(); reject(new Error('client closed before body complete')); };
+      const cleanup = () => { client.off('data', onData); client.off('end', onEnd); client.off('error', onEnd); };
+      client.on('data', onData); client.on('end', onEnd); client.on('error', onEnd);
+    });
+  }
+
+  // Open the upstream connection, write the (possibly rewritten) head + body, then splice both
+  // directions raw. This single path serves plain calls, chunked streams and hijacks.
+  function forward(client, head, bodyOrLeftover, { streamClientBody }) {
+    const upstream = net.connect(realSocketPath);
+    upstream.on('error', () => { try { client.destroy(); } catch { /* noop */ } });
+    client.on('error', () => { try { upstream.destroy(); } catch { /* noop */ } });
+    upstream.on('connect', () => {
+      upstream.write(head);
+      if (bodyOrLeftover && bodyOrLeftover.length) upstream.write(bodyOrLeftover);
+      if (streamClientBody) { client.resume(); client.pipe(upstream, { end: true }); } // more body / hijack stdin
+      upstream.pipe(client, { end: true }); // response, and the raw hijack stream
+    });
+  }
+
+  function deny(client, code, message) {
+    try { client.write(httpError(code, message)); client.end(); } catch { /* noop */ }
+  }
+
+  async function onConnection(client) {
+    client.setNoDelay(true);
+    let buf = Buffer.alloc(0);
+    const onData = async (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const end = buf.indexOf(HEAD_END);
+      if (end < 0) {
+        if (buf.length > 64 * 1024) { client.off('data', onData); deny(client, 400, 'request head too large'); }
+        return;
+      }
+      client.off('data', onData); // head complete -- stop accumulating here
+      client.pause(); // no reader during the async ownership lookup -- do not lose body bytes
+      const headText = buf.slice(0, end).toString('utf8');
+      const leftover = buf.slice(end + HEAD_END.length);
+      let parsed;
+      try { parsed = parseHead(headText); } catch { deny(client, 400, 'malformed request'); return; }
+
+      const verdict = policy.decide(parsed.method, parsed.url);
+      if (!verdict.allow) {
+        log(`DENY ${parsed.method} ${parsed.url} -- ${verdict.reason}`);
+        deny(client, 403, verdict.reason);
+        return;
+      }
+
+      if (verdict.ownership) {
+        const own = await checkOwnership(verdict.ownership, verdict.classified.id);
+        if (!own.ok) {
+          log(`DENY ${parsed.method} ${parsed.url} -- ${own.reason}`);
+          deny(client, 403, own.reason);
+          return;
+        }
+      }
+
+      if (verdict.validateCreate) {
+        const len = Number(parsed.headers['content-length'] || 0);
+        let raw;
+        try { raw = await readBody(client, leftover, len); } catch { deny(client, 400, 'incomplete body'); return; }
+        let body;
+        try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { deny(client, 400, 'create body is not JSON'); return; }
+        const result = policy.validateCreateSpec(body, { allowedBindPrefixes });
+        if (!result.ok) {
+          log(`DENY ${parsed.method} ${parsed.url} -- ${result.errors.join('; ')}`);
+          deny(client, 403, result.errors.join('; '));
+          return;
+        }
+        const newBody = Buffer.from(JSON.stringify(result.body));
+        const head = buildHead(parsed, { 'content-length': newBody.length });
+        log(`ALLOW ${parsed.method} ${parsed.url} (create, validated)`);
+        forward(client, head, newBody, { streamClientBody: false });
+        return;
+      }
+
+      // Everything else: forward the head as-is (Connection: close forced) plus whatever body
+      // bytes we already read, then splice. Streamed bodies (putArchive) and hijacks ride the pipe.
+      log(`ALLOW ${parsed.method} ${parsed.url}${verdict.ownership ? ' (owned)' : ''}`);
+      forward(client, buildHead(parsed), leftover, { streamClientBody: true });
+    };
+    client.on('data', onData);
+    client.on('error', () => { /* client gone -- handled by forward's wiring */ });
+  }
+
+  const server = net.createServer(onConnection);
+
+  return {
+    server,
+    start() {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(listenPath, () => { log(`docker-proxy listening on ${listenPath} -> ${realSocketPath}`); resolve(); });
+      });
+    },
+    stop() { return new Promise((resolve) => server.close(() => resolve())); },
+  };
+}
+
+module.exports = { createDockerProxy, parseHead, buildHead };
