@@ -116,17 +116,34 @@ function worldAccessible(p) {
 // bare path here was reporting a healthy host as broken, and could have refused to create an
 // instance that the host was actually ready for.
 //
-// `pid: host` (docker-compose.yml) means /proc/1 is genuinely the host's init: reading through
-// /proc/1/root gives this container the HOST's real filesystem view, with no extra bind needed
-// (and no risk of it ever drifting from whatever slot count the host is actually configured
-// with, unlike a static per-slot bind list would). Only for THESE checks -- the actual Docker
-// bind strings binderBinds() returns must stay bare host paths (`/dev/binderN:/dev/binder`):
-// those are resolved by the Docker daemon itself, which already runs directly on the host.
-const HOST_ROOT = '/proc/1/root';
-function hostExistsSync(p) { return fs.existsSync(`${HOST_ROOT}${p}`); }
-function hostWorldAccessible(p) {
-  try { return (fs.statSync(`${HOST_ROOT}${p}`).mode & 0o006) === 0o006; } catch { return true; }
+// #71 piece 4 (mover 2): these existence/world-access checks on the HOST's legacy binder nodes used
+// to read `/proc/1/root/dev/binder*` (needs pid:host). Now the privileged helper reports them
+// (helper/binderHost.js) and we cache a snapshot the sync slot logic reads. loadHostNodes() refreshes
+// it; it must be awaited before the legacy slot checks (the create/start flow and Doctor do).
+// binderfs hosts never take the legacy path, so the snapshot is empty and unused there. The actual
+// Docker bind strings binderBinds() returns are still bare host paths, resolved by the Docker daemon.
+let hostNodeSnapshot = {}; // "/dev/binderN" -> { exists, worldAccessible }
+
+// Build the full set of legacy node paths the slot logic may check (slots 0..32), ask the helper,
+// and cache the answer. No-op in binderfs mode. Tolerates the helper being down (empty snapshot ->
+// legacy finds no usable slot and throws a clear error, instead of a wrong answer).
+async function loadHostNodes({ helper = require('./forgeHelper'), legacy = useLegacyBinder() } = {}) {
+  if (!legacy) { hostNodeSnapshot = {}; return; }
+  const paths = [];
+  for (let n = 0; n <= 32; n++) for (const name of legacyNodeNames(n)) paths.push(`/dev/${name}`);
+  try {
+    const { nodes = [] } = await helper.binderCheckNodes(paths);
+    const map = {};
+    for (const e of nodes) map[e.path] = { exists: e.exists, worldAccessible: e.worldAccessible };
+    hostNodeSnapshot = map;
+  } catch { hostNodeSnapshot = {}; }
 }
+
+function hostExistsSync(p) { return Boolean(hostNodeSnapshot[p] && hostNodeSnapshot[p].exists); }
+function hostWorldAccessible(p) { return hostNodeSnapshot[p] ? hostNodeSnapshot[p].worldAccessible : true; }
+
+// Tests: seed/reset the snapshot without the helper.
+function _setHostNodeSnapshotForTests(map) { hostNodeSnapshot = map || {}; }
 
 function restrictedNodes(slot, accessible = hostWorldAccessible, exists = hostExistsSync) {
   return legacyNodeNames(slot).map((n) => `/dev/${n}`).filter((p) => exists(p) && !accessible(p));
@@ -226,5 +243,5 @@ function binderBinds(slot, { legacy = useLegacyBinder(), exists = hostExistsSync
 }
 
 module.exports = {
-  nextFreeSlot, slotsFromBinds, slotsInUseOnHost, slotHolders, runningHolder, assertSlotFreeToStart, binderBinds, useLegacyBinder, reservedSlots, legacyDevicesParam, legacyNodeNames, restrictedNodes, worldAccessible, hostExistsSync, hostWorldAccessible, BINDERFS_ROOT,
+  nextFreeSlot, slotsFromBinds, slotsInUseOnHost, slotHolders, runningHolder, assertSlotFreeToStart, binderBinds, useLegacyBinder, reservedSlots, legacyDevicesParam, legacyNodeNames, restrictedNodes, worldAccessible, hostExistsSync, hostWorldAccessible, loadHostNodes, _setHostNodeSnapshotForTests, BINDERFS_ROOT,
 };

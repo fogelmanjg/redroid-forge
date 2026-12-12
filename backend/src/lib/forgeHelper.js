@@ -96,11 +96,13 @@ async function hostSysctlEnforce(dryRun = false, opts = {}) { return request({ o
 async function launcherFwOpen(port, sources, opts = {}) { return request({ op: 'launcher-fw-open', port, sources }, opts); }
 async function launcherFwClose(port, sources, opts = {}) { return request({ op: 'launcher-fw-close', port, sources }, opts); }
 async function launcherFwSweep(opts = {}) { return request({ op: 'launcher-fw-sweep' }, opts); }
+// #71 piece 4 (mover 2): existence + world-accessibility of host legacy binder nodes.
+async function binderCheckNodes(paths, opts = {}) { return request({ op: 'binder-check-nodes', paths }, opts); }
 
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning,
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
-  hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep,
+  hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes,
 };

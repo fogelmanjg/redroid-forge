@@ -310,10 +310,12 @@ work unprivileged), and there are no other `nsenter`/`setns` uses.
    `launcher-fw-open`/`close`/`sweep`; the forge delegates through a `fw` client. The helper pins the
    rule to its own configured launcher-test port (`REDROID_FORGE_HELPER_LAUNCHER_PORT`, default
    15599) and validates the source CIDRs, so a compromised forge cannot open an arbitrary INPUT port.
-2. **`binder.js` — reads `/proc/1/root`** (needs `pid: host`) to check binder device existence /
-   world-accessibility for slot assignment. → either a helper op (`binder-list`/`binder-check`) or a
-   read-only bind of the host's binderfs into the forge. **Design choice to make** (bind-mount is
-   simpler and keeps slot logic local; helper op is the stricter broker pattern).
+2. **`binder.js` — reads `/proc/1/root`** (needs `pid: host`). DONE 2026-12-12 (chosen: helper op).
+   Only the LEGACY binder path used it (binderfs is bind-mounted and read locally). New
+   `helper/binderHost.js` + op `binder-check-nodes { paths }` reports existence + world-access for
+   `/dev/(binder|hwbinder|vndbinder)N` paths only. `binder.loadHostNodes()` caches a snapshot the
+   sync slot logic reads (hostExistsSync/hostWorldAccessible); the create/recreate flows and Doctor
+   await it (no-op on binderfs). The `/proc/1/root` reads are gone.
 3. **The `docker` CLI** (`docker exec`/`docker cp` in androidExec, appEvents, androidRestartWatch,
    nvencService, cpuFix, venus3dService, hwsimWifi, virtWifi) still talks to the socket directly.
    → set `DOCKER_HOST=unix://<proxy socket>` **globally** in compose at step 4 so every CLI call is

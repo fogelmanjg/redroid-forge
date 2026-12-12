@@ -80,13 +80,15 @@ function checkCpuCount() {
   return { status: 'ok', detail: `${n} logical cores (pid: host).`, cores: n };
 }
 
-function checkBinderfs() {
+async function checkBinderfs() {
   const ctrlPath = '/dev/binderfs/binder-control';
   if (fs.existsSync(ctrlPath)) {
     return { status: 'ok', detail: `${ctrlPath} present.` };
   }
   // Legacy mode (kernel without CONFIG_ANDROID_BINDERFS): binder_linux creates
   // /dev/binderN according to `devices=`. See binder.js (useLegacyBinder).
+  // #71 piece 4: the world-access of the HOST's nodes comes from the helper snapshot now.
+  await binder.loadHostNodes();
   const legacySlots = [];
   const restricted = [];
   for (let n = 0; n <= 32; n++) {
@@ -1117,7 +1119,7 @@ function checkDataVersion({ dv = require('./dataVersion') } = {}) {
 async function runAll() {
   const [
     dockerSocket, dockerProxy, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
-    activeAdb, adbPortRange, knownDb, forgeHelperCheck, hostSysctlCheck,
+    activeAdb, adbPortRange, knownDb, forgeHelperCheck, hostSysctlCheck, binderfsCheck,
   ] = await Promise.all([
     checkDockerSocket(),
     checkDockerProxy(),
@@ -1133,13 +1135,14 @@ async function runAll() {
     checkKnownDb(),
     checkForgeHelper(),
     require('./hostSysctl').check().catch((e) => ({ status: 'warn', detail: `host-sysctl check failed: ${e.message}` })),
+    checkBinderfs().catch((e) => ({ status: 'warn', detail: `binderfs check failed: ${e.message}` })),
   ]);
 
   const checks = [
     { id: 'docker-socket', label: 'Docker socket', ...dockerSocket },
     { id: 'docker-proxy', label: 'Docker access (filtering proxy, #71)', ...dockerProxy },
     { id: 'cpu-count', label: 'Host CPU cores', ...checkCpuCount() },
-    { id: 'binderfs', label: 'binderfs mounted', ...checkBinderfs() },
+    { id: 'binderfs', label: 'binderfs mounted', ...binderfsCheck },
     { id: 'loop-devices', label: 'Loop devices', ...checkLoopDevices() },
     { id: 'ext4-module', label: 'ext4 module (APEX mounting through loop)', ...checkExt4Module() },
     { id: 'data-fs', label: '/app/data filesystem', ...checkDataVolumeFilesystem() },
