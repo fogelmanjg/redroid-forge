@@ -35,3 +35,143 @@ test('every role the forge stamps is allowed by ownerLabels', () => {
     assert.equal(policy.ownerLabels(role)['redroid-forge.role'], role);
   }
 });
+
+// ---- classify / decide ------------------------------------------------------------------------
+
+test('parseRequest strips the version prefix and the query string', () => {
+  assert.deepEqual(policy.parseRequest('GET', '/v1.43/containers/json?all=1'), { method: 'GET', segments: ['containers', 'json'] });
+  assert.deepEqual(policy.parseRequest('post', '/containers/abc/start'), { method: 'POST', segments: ['containers', 'abc', 'start'] });
+});
+
+test('decide: ping/version/info are allowed with no ownership check', () => {
+  for (const url of ['/_ping', '/v1.43/version', '/info']) {
+    const d = policy.decide('GET', url);
+    assert.equal(d.allow, true, url);
+    assert.equal(d.ownership, null, url);
+    assert.equal(d.validateCreate, false, url);
+  }
+});
+
+test('decide: container create asks for spec validation', () => {
+  const d = policy.decide('POST', '/v1.43/containers/create?name=x');
+  assert.equal(d.allow, true);
+  assert.equal(d.validateCreate, true);
+  assert.equal(d.ownership, null);
+});
+
+test('decide: id-keyed container ops require container ownership', () => {
+  for (const [m, url] of [['POST', '/containers/abc/start'], ['POST', '/containers/abc/stop'], ['POST', '/containers/abc/exec'], ['GET', '/containers/abc/logs'], ['GET', '/containers/abc/json'], ['DELETE', '/containers/abc']]) {
+    const d = policy.decide(m, url);
+    assert.equal(d.allow, true, url);
+    assert.equal(d.ownership, 'container', url);
+    assert.equal(d.classified.id, 'abc', url);
+  }
+});
+
+test('decide: container list is allowed, prune is denied', () => {
+  assert.equal(policy.decide('GET', '/containers/json').allow, true);
+  const prune = policy.decide('POST', '/containers/prune');
+  assert.equal(prune.allow, false);
+  assert.match(prune.reason, /prune/);
+});
+
+test('decide: exec start/resize require exec ownership (resolved to a container by the proxy)', () => {
+  const d = policy.decide('POST', '/exec/deadbeef/start');
+  assert.equal(d.allow, true);
+  assert.equal(d.ownership, 'exec');
+  assert.equal(d.classified.id, 'deadbeef');
+});
+
+test('decide: images -- read is open, pull is allowed, build/push/remove denied', () => {
+  assert.equal(policy.decide('GET', '/images/json').allow, true);
+  assert.equal(policy.decide('GET', '/images/redroid/json').allow, true);
+  assert.equal(policy.decide('POST', '/images/create?fromImage=redroid').allow, true);
+  assert.equal(policy.decide('POST', '/build').allow, false);
+  assert.equal(policy.decide('DELETE', '/images/redroid').allow, false);
+});
+
+test('decide: volumes -- create/list open, inspect/remove scoped, prune denied', () => {
+  assert.equal(policy.decide('POST', '/volumes/create').allow, true);
+  const insp = policy.decide('GET', '/volumes/redroid-data');
+  assert.equal(insp.allow, true);
+  assert.equal(insp.ownership, 'volume');
+  const rm = policy.decide('DELETE', '/volumes/redroid-data');
+  assert.equal(rm.ownership, 'volume');
+  assert.equal(policy.decide('POST', '/volumes/prune').allow, false);
+});
+
+test('decide: networks are read-only, mutations denied', () => {
+  assert.equal(policy.decide('GET', '/networks/bridge').allow, true);
+  assert.equal(policy.decide('POST', '/networks/create').allow, false);
+  assert.equal(policy.decide('POST', '/networks/bridge/connect').allow, false);
+});
+
+test('decide: an unknown endpoint is denied by default', () => {
+  for (const [m, url] of [['POST', '/commit?container=abc'], ['GET', '/swarm'], ['POST', '/containers/abc/attach']]) {
+    assert.equal(policy.decide(m, url).allow, false, url);
+  }
+});
+
+// ---- validateCreateSpec -----------------------------------------------------------------------
+
+const PREFIXES = ['/srv/redroid-forge/data', '/srv/redroid-forge/assets', '/dev'];
+
+test('validateCreateSpec: the docker socket bind is always rejected', () => {
+  const r = policy.validateCreateSpec(
+    { HostConfig: { Binds: ['/var/run/docker.sock:/var/run/docker.sock'] } },
+    { allowedBindPrefixes: PREFIXES },
+  );
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(' '), /docker socket/);
+});
+
+test('validateCreateSpec: a host bind outside every allowed prefix is rejected', () => {
+  const r = policy.validateCreateSpec(
+    { HostConfig: { Binds: ['/etc:/host-etc:ro'] } },
+    { allowedBindPrefixes: PREFIXES },
+  );
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(' '), /not under an allowed prefix/);
+});
+
+test('validateCreateSpec: binds under an allowed prefix, named volumes, and devices pass', () => {
+  const r = policy.validateCreateSpec({
+    HostConfig: {
+      Privileged: true, // legitimate for a privileged instance -- not an error by itself
+      Binds: [
+        'redroid-data-1:/data', // named volume
+        '/srv/redroid-forge/assets/busybox:/bb:ro',
+        '/dev/dri/renderD128:/dev/dri/renderD128',
+      ],
+      Devices: [{ PathOnHost: '/dev/kmsg', PathInContainer: '/dev/kmsg', CgroupPermissions: 'rwm' }],
+    },
+  }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r.ok, true, r.errors.join('; '));
+});
+
+test('validateCreateSpec: a bind-type Mount source is checked too', () => {
+  const r = policy.validateCreateSpec({
+    HostConfig: { Mounts: [{ Type: 'bind', Source: '/root/.ssh', Target: '/x' }] },
+  }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(' '), /Mounts/);
+});
+
+test('validateCreateSpec: the ownership label is forced on, keeping the forge\'s own labels', () => {
+  const r = policy.validateCreateSpec({
+    Labels: { 'redroid-forge.role': 'instance' },
+    HostConfig: {},
+  }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r.ok, true);
+  assert.equal(r.body.Labels['redroid-forge.owned'], '1');
+  assert.equal(r.body.Labels['redroid-forge.role'], 'instance');
+});
+
+test('validateCreateSpec: a forged owned-label on a bad spec does not save it', () => {
+  // An attacker setting the label themselves still fails the bind check -- the label is not trust.
+  const r = policy.validateCreateSpec({
+    Labels: { 'redroid-forge.owned': '1' },
+    HostConfig: { Binds: ['/var/run/docker.sock:/sock'] },
+  }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r.ok, false);
+});

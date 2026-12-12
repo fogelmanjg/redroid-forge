@@ -1,37 +1,226 @@
 'use strict';
 
-// #71 piece 2 -- the PURE policy for the Docker filtering proxy. No I/O: just the label scheme the
-// forge stamps and the proxy checks, plus (grown in later sub-steps) the Engine-API endpoint
-// allowlist, the create-spec validators, and the ownership-scoping rules. Shared by BOTH the forge
-// (to stamp its containers and pre-shape requests) and helper/dockerProxy.js (to act), exactly the
-// way fwknopFirewall.js is shared between the forge and the fwknop helper runtime.
-//
-// Why a label is the anchor: nothing distinguishes a forge-made container from any other on the
-// host today. Once every container the forge creates carries OWNER_LABEL, the proxy can refuse any
-// id-keyed op (start/stop/exec/logs/remove/...) whose target does not bear it -- so a compromised
-// forge cannot reach prod's services, the dashboard, or the other forge. ROLE_LABEL is advisory
-// (which kind of forge container it is), already used by vaapiSidecar.js.
+// #71 piece 2 -- the PURE policy for the Docker filtering proxy. No I/O: the label scheme the forge
+// stamps and the proxy checks, the Engine-API endpoint allowlist, the create-spec validators, and
+// the ownership-scoping verdict. Shared by BOTH the forge (to stamp its containers) and
+// helper/dockerProxy.js (to act on every request), the way fwknopFirewall.js is shared with the
+// fwknop helper runtime. The proxy does the I/O (parse the request, inspect the target's labels,
+// forward or refuse); every decision about WHETHER something is allowed lives here so it is unit
+// testable without a socket and audited in one place.
 
+// ---- ownership label scheme -------------------------------------------------------------------
+//
+// Nothing distinguishes a forge-made container from any other on the host today. Once every
+// container the forge creates carries OWNER_LABEL, the proxy can refuse any id-keyed op whose
+// target does not bear it -- so a compromised forge cannot reach prod's services, the dashboard, or
+// the other forge. ROLE_LABEL is advisory, already used by vaapiSidecar.js.
 const OWNER_LABEL = 'redroid-forge.owned';
 const ROLE_LABEL = 'redroid-forge.role';
-
-// The roles the forge stamps. 'vaapi-daemon' matches vaapiSidecar.js's existing ROLE so the proxy
-// sees one consistent scheme.
 const ROLES = Object.freeze(['instance', 'ephemeral', 'self-update', 'vaapi-daemon']);
 
-// The label set to put on every container the forge creates. `role` is one of ROLES. `extra` lets a
-// caller keep its own labels (e.g. vaapiSidecar's fingerprint/owner/socket) alongside the ownership
-// markers -- those are merged, never dropped.
 function ownerLabels(role, extra = {}) {
   if (!ROLES.includes(role)) throw new Error(`unknown redroid-forge container role: ${JSON.stringify(role)}`);
   return { [OWNER_LABEL]: '1', [ROLE_LABEL]: role, ...extra };
 }
 
-// True if a container's own Labels map (from an inspect, or a create body) marks it forge-owned.
+// True if a container/volume's own Labels map marks it forge-owned.
 function isOwned(labels) {
   return Boolean(labels && labels[OWNER_LABEL] === '1');
 }
 
+// ---- host paths a bind source may never point at --------------------------------------------
+// The docker socket is the whole game: a container that mounts it is root on the host again, which
+// is exactly what #71 removes. Denied no matter what the allowed prefixes are.
+const DENIED_BIND_SOURCES = Object.freeze([
+  '/var/run/docker.sock',
+  '/run/docker.sock',
+]);
+
+// ---- request classification -----------------------------------------------------------------
+//
+// Strip the optional Engine API version prefix (/v1.43) and any query string, then split. Returns
+// { method, segments } where segments is the path split on '/', empty parts removed.
+function parseRequest(method, url) {
+  const pathOnly = String(url || '').split('?')[0];
+  let segments = pathOnly.split('/').filter(Boolean);
+  if (segments[0] && /^v\d+(\.\d+)?$/.test(segments[0])) segments = segments.slice(1);
+  return { method: String(method || '').toUpperCase(), segments };
+}
+
+// Map a request to { kind, action, id } where kind is the resource family. id is the path id when
+// the op targets one specific object (used for ownership checks). Unknown shapes get kind 'other'.
+function classify(method, url) {
+  const { method: m, segments } = parseRequest(method, url);
+  const [top, a, b] = segments;
+
+  if (segments.length === 0) return { kind: 'other', action: '', id: null };
+  if (top === '_ping') return { kind: 'ping', action: 'ping', id: null };
+  if (top === 'version') return { kind: 'version', action: 'version', id: null };
+  if (top === 'info') return { kind: 'info', action: 'info', id: null };
+
+  if (top === 'containers') {
+    if (a === 'create') return { kind: 'container', action: 'create', id: null };
+    if (a === 'json' || a === undefined) return { kind: 'container', action: 'list', id: null };
+    if (a === 'prune') return { kind: 'container', action: 'prune', id: null };
+    // /containers/{id}[/sub]
+    const id = a;
+    if (m === 'DELETE') return { kind: 'container', action: 'remove', id };
+    const sub = b || 'inspect'; // GET /containers/{id}/json handled below; bare is uncommon
+    const action = b === 'json' ? 'inspect' : sub;
+    return { kind: 'container', action, id };
+  }
+
+  if (top === 'exec') {
+    // /exec/{id}/start|resize|json  -- id is an EXEC id, resolved to its container by the proxy.
+    const id = a;
+    const action = b || 'inspect';
+    return { kind: 'exec', action, id };
+  }
+
+  if (top === 'images') {
+    if (a === 'create') return { kind: 'image', action: 'pull', id: null };
+    if (a === 'json' || a === undefined) return { kind: 'image', action: 'list', id: null };
+    // /images/{name}/json etc. -- read-only inspect/history.
+    return { kind: 'image', action: b || 'inspect', id: a };
+  }
+
+  if (top === 'volumes') {
+    if (a === 'create') return { kind: 'volume', action: 'create', id: null };
+    if (a === undefined) return { kind: 'volume', action: 'list', id: null };
+    if (a === 'prune') return { kind: 'volume', action: 'prune', id: null };
+    const id = a;
+    if (m === 'DELETE') return { kind: 'volume', action: 'remove', id };
+    return { kind: 'volume', action: 'inspect', id };
+  }
+
+  if (top === 'networks') {
+    if (a === undefined) return { kind: 'network', action: 'list', id: null };
+    return { kind: 'network', action: b || 'inspect', id: a };
+  }
+
+  return { kind: 'other', action: segments.join('/'), id: null };
+}
+
+// Container sub-actions the forge actually uses and that are safe once ownership is proven.
+const CONTAINER_OWNED_ACTIONS = new Set([
+  'inspect', 'start', 'stop', 'restart', 'kill', 'rename', 'update', 'wait',
+  'logs', 'stats', 'archive', 'exec', 'top', 'changes', 'json', 'remove',
+]);
+const EXEC_OWNED_ACTIONS = new Set(['start', 'resize', 'inspect', 'json']);
+
+// The verdict the proxy acts on:
+//   allow: false            -> 403 immediately (reason explains)
+//   validateCreate: true    -> parse the body and run validateCreateSpec before forwarding
+//   ownership: 'container'|'exec'|'volume' -> resolve the target's owner and refuse if not owned
+//   ownership: null         -> forward as-is (read-only / harmless endpoints)
+function decide(method, url) {
+  const c = classify(method, url);
+  const m = String(method || '').toUpperCase();
+
+  switch (c.kind) {
+    case 'ping':
+    case 'version':
+    case 'info':
+      return { allow: true, ownership: null, validateCreate: false, classified: c };
+
+    case 'container':
+      if (c.action === 'create') return { allow: true, ownership: null, validateCreate: true, classified: c };
+      if (c.action === 'list') return { allow: true, ownership: null, validateCreate: false, classified: c };
+      if (c.action === 'prune') return { allow: false, reason: 'containers prune is not allowed (would touch containers the forge does not own)', classified: c };
+      if (CONTAINER_OWNED_ACTIONS.has(c.action)) return { allow: true, ownership: 'container', validateCreate: false, classified: c };
+      return { allow: false, reason: `container action ${JSON.stringify(c.action)} is not on the allowlist`, classified: c };
+
+    case 'exec':
+      if (EXEC_OWNED_ACTIONS.has(c.action)) return { allow: true, ownership: 'exec', validateCreate: false, classified: c };
+      return { allow: false, reason: `exec action ${JSON.stringify(c.action)} is not on the allowlist`, classified: c };
+
+    case 'image':
+      // Read-only inspect/list always; pull (POST /images/create) is allowed (the forge pulls its
+      // own redroid images). Everything else (build, push, tag, remove) is denied.
+      if (c.action === 'pull' && m === 'POST') return { allow: true, ownership: null, validateCreate: false, classified: c };
+      if (m === 'GET') return { allow: true, ownership: null, validateCreate: false, classified: c };
+      return { allow: false, reason: `image action ${JSON.stringify(c.action)} is not allowed`, classified: c };
+
+    case 'volume':
+      if (c.action === 'create') return { allow: true, ownership: null, validateCreate: false, classified: c };
+      if (c.action === 'list') return { allow: true, ownership: null, validateCreate: false, classified: c };
+      if (c.action === 'prune') return { allow: false, reason: 'volumes prune is not allowed', classified: c };
+      if (c.action === 'inspect' || c.action === 'remove') return { allow: true, ownership: 'volume', validateCreate: false, classified: c };
+      return { allow: false, reason: `volume action ${JSON.stringify(c.action)} is not allowed`, classified: c };
+
+    case 'network':
+      // Read-only only -- the forge does not manage networks; mutations would let it wire a
+      // container onto an arbitrary network.
+      if (m === 'GET') return { allow: true, ownership: null, validateCreate: false, classified: c };
+      return { allow: false, reason: 'network mutations are not allowed', classified: c };
+
+    default:
+      return { allow: false, reason: `endpoint ${m} ${url} is not on the allowlist`, classified: c };
+  }
+}
+
+// ---- create-spec validation -----------------------------------------------------------------
+//
+// A bind entry is `source:destination[:mode]`. A source with no leading '/' is a named volume
+// (Docker-managed, fine). A source starting with '/' is a HOST path and must sit under one of the
+// allowed prefixes -- and never be the docker socket. Returns the source string, or null for a
+// named volume.
+function bindHostSource(bind) {
+  const src = String(bind).split(':')[0];
+  if (!src.startsWith('/')) return null; // named volume
+  return src;
+}
+
+function pathUnderPrefix(p, prefix) {
+  const a = p.replace(/\/+$/, '');
+  const b = prefix.replace(/\/+$/, '');
+  return a === b || a.startsWith(`${b}/`);
+}
+
+// Validate a `POST /containers/create` body. `allowedBindPrefixes` are host-path prefixes a bind
+// source may live under (the forge data dir, asset dir, /dev, ...) -- supplied by the proxy from
+// its env, deployment-specific. Returns { ok, errors, body } where body has the ownership label
+// forced on (the forge cannot create an unlabelled container to dodge scoping). The check is
+// deliberately coarse for a privileged instance (Privileged:true is legitimate for an instance);
+// the one thing never allowed is a bind that re-grants host root (the docker socket) or escapes the
+// allowed prefixes.
+function validateCreateSpec(body, { allowedBindPrefixes = [] } = {}) {
+  const errors = [];
+  const spec = body && typeof body === 'object' ? body : {};
+  const host = spec.HostConfig && typeof spec.HostConfig === 'object' ? spec.HostConfig : {};
+
+  const checkHostSource = (src, where) => {
+    if (src == null) return;
+    if (DENIED_BIND_SOURCES.includes(src)) {
+      errors.push(`${where} mounts ${JSON.stringify(src)} -- the docker socket is never allowed (it re-grants host root)`);
+      return;
+    }
+    if (!allowedBindPrefixes.some((p) => pathUnderPrefix(src, p))) {
+      errors.push(`${where} host path ${JSON.stringify(src)} is not under an allowed prefix`);
+    }
+  };
+
+  for (const bind of host.Binds || []) {
+    checkHostSource(bindHostSource(bind), 'Binds');
+  }
+  for (const mnt of host.Mounts || []) {
+    if (mnt && mnt.Type === 'bind') checkHostSource(mnt.Source, 'Mounts');
+  }
+
+  // Force the ownership label on. We keep any labels the forge set (role, vaapi extras) but never
+  // trust it to have set OWNER_LABEL itself -- the proxy is the authority on ownership.
+  const labeledBody = {
+    ...spec,
+    Labels: { ...(spec.Labels || {}), [OWNER_LABEL]: '1' },
+  };
+
+  return { ok: errors.length === 0, errors, body: labeledBody };
+}
+
 module.exports = {
   OWNER_LABEL, ROLE_LABEL, ROLES, ownerLabels, isOwned,
+  DENIED_BIND_SOURCES,
+  parseRequest, classify, decide,
+  bindHostSource, pathUnderPrefix, validateCreateSpec,
+  CONTAINER_OWNED_ACTIONS, EXEC_OWNED_ACTIONS,
 };
