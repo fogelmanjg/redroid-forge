@@ -42,24 +42,33 @@ function localMagiskId() {
 // #55: so are the modules the forge applies on its own (redroid-gralloc-fix, in every host-mode
 // instance on AMD/Intel): they follow from the base and the GPU mode, which the combination already
 // has, so only the modules a user can choose per instance (moduleGate.OPTIONAL_PER_INSTANCE) count.
+// #74: a module that only installs an app (manifest `soloApp: true`, e.g. aurora-store) never
+// changes Android, so it is NOT part of a combination's signature -- adding it to a validated
+// instance must not drop the verdict. It goes into `appModulos` instead, which resolve() validates
+// as a piece on its own. -> { modulos, appModulos }, both {id: version}.
 function modulesWithVersions(moduleIds) {
   const { OPTIONAL_PER_INSTANCE } = require('./moduleGate');
-  const out = {};
+  const modulos = {};
+  const appModulos = {};
   for (const id of moduleIds) {
     if (!OPTIONAL_PER_INSTANCE.includes(id)) continue;
     const manifest = moduleManifests.get(id);
     if (manifest && manifest.esModuloDeUsuario) continue;
-    out[id] = manifest ? manifest.version : null;
+    const version = manifest ? manifest.version : null;
+    if (manifest && manifest.soloApp) appModulos[id] = version;
+    else modulos[id] = version;
   }
-  return out;
+  return { modulos, appModulos };
 }
 
 function buildInput(instance, { baseDigest, hostGpuPci }) {
+  const { modulos, appModulos } = modulesWithVersions(instance.requiredModuleIds || []);
   return {
     baseDigest,
     gappsId: instance.hasGapps ? localGappsId() : null,
     magiskId: localMagiskId(),
-    modulos: modulesWithVersions(instance.requiredModuleIds || []),
+    modulos,
+    appModulos,
     gpuMode: instance.gpuMode || 'guest',
     hostGpuPci,
   };

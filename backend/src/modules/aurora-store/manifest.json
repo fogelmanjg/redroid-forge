@@ -2,6 +2,7 @@
   "id": "aurora-store",
   "nombre": "Aurora Store",
   "esTerceroNoLibre": false,
+  "soloApp": true,
   "licencia": "GPLv3 (https://github.com/whyorean/AuroraStore). Free software: unlike GApps/ARM translation, redroid-forge downloads and installs it itself, there is nothing for you to provide.",
   "origen": "https://f-droid.org/packages/com.aurora.store/",
   "descripcion": "Installs Aurora Store, an open-source client for Google Play's real catalog/download backend (same backend the official Play Store app uses, reverse-engineered, not affiliated with Google). Lets you search for and download real APKs with a logged-in Google account -- including device/locale spoofing, useful for an app that is missing from the catalog on an uncertified device. It does NOT provide Google Play services at runtime: an app that actually needs those still needs the gapps module too, Aurora only gets you the APK.",

@@ -178,6 +178,15 @@ de la imagen de Android 15 bootea, permite el login, y Play se actualiza solo a 
   que lleguen al resolutor (agregado 17/11/2026). Un módulo que nadie más que su propio autor
   revisó no tiene por qué necesitar su propia entrada validada acá, ni romper el match de cada
   instancia que lo tenga agregado.
+- `modulos` tampoco incluye un **módulo solo-app** (`soloApp: true` en el manifiesto, p.ej.
+  `aurora-store`): uno que solo hace `pm install` de una app común y nunca cambia Android (#74).
+  Agregarlo a una instancia validada no debe tirar el veredicto, así que no es parte de la firma de
+  la combinación. El resolutor lo trata como una **pieza aparte** (`appModulos`): la instancia
+  mantiene el veredicto de su combinación solo mientras ese módulo-app esté a su vez validado en
+  algún lado del mismo hardware (alguna combinación acá lo tiene, en la misma versión de manifiesto,
+  con una validación `ok`); si no, el veredicto baja a `comunidad`, nombrándolo. O sea una
+  combinación que valida ese módulo igual lo lista en `modulos` en la base (así se valida una pieza),
+  pero la firma en vivo de una instancia lo mantiene separado.
 
 ### 2.4 `familias` — familias de GPU
 

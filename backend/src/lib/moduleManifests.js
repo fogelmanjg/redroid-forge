@@ -29,6 +29,15 @@ function validateManifest(m, sourceLabel) {
     errors.push('"esModuloDeUsuario" must be a boolean when present');
   }
 
+  // #74: optional, default false. true = this module only installs a regular app and never changes
+  // Android itself (e.g. aurora-store: a plain `pm install`, no /system write). Such a module is NOT
+  // part of a known combination's signature -- adding it to a validated instance must not drop its
+  // verdict -- it is validated as a piece on its own instead (see instanceSupport.js / knownDb.resolve
+  // and docs/KNOWN-COMBINATIONS.md).
+  if ('soloApp' in m && typeof m.soloApp !== 'boolean') {
+    errors.push('"soloApp" must be a boolean when present');
+  }
+
   // Section 6: a non-free third-party module always declares where it comes
   // from and under which license, for the contract's mandatory disclaimer.
   if (m.esTerceroNoLibre) {
