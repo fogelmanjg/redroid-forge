@@ -240,7 +240,7 @@ function coverage(db, combo, base, ctx, missing) {
 //          gpuMode: 'host'|'guest', hostGpuPci: 'vvvv:dddd' }
 // -> { nivel, combinacion, motivos, cobertura? }
 function resolve(db, input) {
-  const { baseDigest, gappsId = null, magiskId = null, modulos = {}, gpuMode = null, hostGpuPci = null } = input;
+  const { baseDigest, gappsId = null, magiskId = null, modulos = {}, appModulos = {}, gpuMode = null, hostGpuPci = null } = input;
   const motivos = [];
   const base = db.bases.find((b) => b.digest === baseDigest);
   if (!base || base.estado === 'retirada') {
@@ -262,6 +262,17 @@ function resolve(db, input) {
 
   const want = piecesOf({ gapps: gappsId, magisk: magiskId, modulos });
   const sameBase = db.combinaciones.filter((c) => c.base === base.id);
+
+  // #74: app-only modules (manifest soloApp) are not part of the combination signature above, but
+  // to KEEP a validated verdict each one must still be validated as a piece on its own hardware --
+  // some validated combination here must contain that exact module+version. Any that are not drop
+  // a would-be validated verdict down to "comunidad", naming them.
+  const appWant = piecesOf({ modulos: appModulos });
+  const appUnvalidated = [...appWant]
+    .filter(([k, v]) => !sameBase.some((c) => { const have = piecesOf(c); return have.get(k) === v && (c.validaciones || []).some((x) => validationApplies(x, ctx)); }))
+    .map(([k]) => k.slice(4));
+  const appGate = (good) => (appUnvalidated.length === 0 ? good
+    : { nivel: 'comunidad', combinacion: good.combinacion, motivos: [`app module(s) without a validation of their own on ${where}: ${appUnvalidated.join(', ')}`] });
 
   // A failure recorded for exactly this combination, on this hardware, wins over any coverage.
   const failed = sameBase.find((c) => {
@@ -287,7 +298,7 @@ function resolve(db, input) {
     if (base.estado === 'reemplazada') {
       return { nivel: 'comunidad', combinacion: c.id, motivos: ['there is a newer validated base image'] };
     }
-    return { nivel: 'oficial', combinacion: c.id, motivos: [], cobertura: coverage(db, c, base, ctx, missing) };
+    return appGate({ nivel: 'oficial', combinacion: c.id, motivos: [], cobertura: coverage(db, c, base, ctx, missing) });
   }
 
   // No validated combination contains it: is every piece validated somewhere on this hardware?
@@ -297,11 +308,11 @@ function resolve(db, input) {
       return have.has(k) && have.get(k) === v && (c.validaciones || []).some((x) => validationApplies(x, ctx));
     }));
     if (pieceOk) {
-      return {
+      return appGate({
         nivel: 'piezas-validadas',
         combinacion: null,
         motivos: [`every piece has its own "ok" validation on ${where}, but no validated combination contains all of them`],
-      };
+      });
     }
   }
   if (motivos.length === 0) motivos.push(`no validated combination on ${where} contains this one`);
