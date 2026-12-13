@@ -35,7 +35,8 @@ router.get('/client', (req, res) => {
 
 router.get('/', (req, res) => {
   if (!permissions.canManageSettings(req.user)) return res.status(403).json({ error: 'Admin only' });
-  res.json(redactSettings(settings.get()));
+  // #72: the UI builds its backup-folder <select> from this allowlist (it cannot type a path).
+  res.json({ ...redactSettings(settings.get()), backupDirOptions: settings.allowedBackupDirs() });
 });
 
 // Live check while the admin is still typing a range in Settings, before saving it -- same
@@ -111,8 +112,9 @@ router.put('/', async (req, res) => {
     && (typeof adbHost !== 'string' || !ADB_HOST_RE.test(adbHost.trim()))) {
     return res.status(400).json({ error: 'adbHost must be a host name or an IP address (no port, no scheme), or empty' });
   }
-  if (backupDir !== undefined && (typeof backupDir !== 'string' || backupDir.trim() === '')) {
-    return res.status(400).json({ error: 'backupDir must be a non-empty string' });
+  if (backupDir !== undefined && !settings.isAllowedBackupDir(backupDir)) {
+    // #72: only a folder the forge owns or one fixed outside the UI (REDROID_FORGE_BACKUP_DIRS).
+    return res.status(400).json({ error: `backupDir must be one of the allowed folders: ${settings.allowedBackupDirs().join(', ')} (set more in REDROID_FORGE_BACKUP_DIRS, not here)` });
   }
   if (networkInterfaceOverrides !== undefined) {
     if (typeof networkInterfaceOverrides !== 'object' || networkInterfaceOverrides === null || Array.isArray(networkInterfaceOverrides)) {
@@ -162,7 +164,7 @@ router.put('/', async (req, res) => {
     }
   }
   const patch = {};
-  if (backupDir !== undefined) patch.backupDir = backupDir.trim();
+  if (backupDir !== undefined) patch.backupDir = require('path').resolve(backupDir.trim());
   if (networkInterfaceOverrides !== undefined) patch.networkInterfaceOverrides = networkInterfaceOverrides;
   const beforeAppBindHosts = settings.get().appBindHosts;
   if (appBindHosts !== undefined) {

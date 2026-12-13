@@ -1679,7 +1679,7 @@ router.post('/:id/backup', async (req, res) => {
           await stopInstanceRuntime(instance);
         }
         j.phase = 'archiving';
-        backupResult = await backup.createBackup(instance, settings.get().backupDir, {
+        backupResult = await backup.createBackup(instance, settings.effectiveBackupDir(), {
           createdBy,
           onProgress: ({ bytesTotal, bytesDone }) => { j.bytesTotal = bytesTotal; j.bytesDone = bytesDone; },
         });
@@ -1694,7 +1694,7 @@ router.post('/:id/backup', async (req, res) => {
           }
         }
       }
-      const pruned = backup.pruneBackups(settings.get().backupDir, instance.id, settings.get().backupKeepPerInstance);
+      const pruned = backup.pruneBackups(settings.effectiveBackupDir(), instance.id, settings.get().backupKeepPerInstance);
       return { file: backupResult.file, live: wasRunning && !stopFirst, pruned, restartError };
     });
     if (stopFirst && wasRunning) backupJobs.markBlocking(instance.id);
@@ -1713,11 +1713,11 @@ router.post('/:id/restore', async (req, res) => {
     permissions.assertCan(req.user, 'backup-restore', instance);
     const { file, resetIdentity } = req.body || {};
     // 1.0.0-beta.8: owning the TARGET is not enough -- the backup has to be yours too.
-    if (!permissions.canAccessBackup(req.user, backup.readMeta(settings.get().backupDir, file), store.readAll())) {
+    if (!permissions.canAccessBackup(req.user, backup.readMeta(settings.effectiveBackupDir(), file), store.readAll())) {
       throw httpError('Not allowed: this backup belongs to an instance you do not own', 403);
     }
     // #66: refused here, before the job starts, so the answer comes back right away.
-    const formatProblem = backup.formatProblem(backup.readMeta(settings.get().backupDir, file));
+    const formatProblem = backup.formatProblem(backup.readMeta(settings.effectiveBackupDir(), file));
     if (formatProblem) throw httpError(formatProblem, 409);
     const info = await runtime.inspect(instance.containerId).catch(() => null);
     if (info?.State?.Status === 'running') {
@@ -1725,7 +1725,7 @@ router.post('/:id/restore', async (req, res) => {
     }
     const job = backupJobs.start(instance.id, 'restore', async (j) => {
       j.phase = 'restoring';
-      return backup.restoreBackup(instance, settings.get().backupDir, file, { resetIdentity: !!resetIdentity });
+      return backup.restoreBackup(instance, settings.effectiveBackupDir(), file, { resetIdentity: !!resetIdentity });
     });
     backupJobs.markBlocking(instance.id);
     res.status(202).json(job);

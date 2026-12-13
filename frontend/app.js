@@ -3501,11 +3501,28 @@ $('#btn-self-update-update').addEventListener('click', () => startSelfUpdate('up
 $('#btn-self-update-rebuild').addEventListener('click', () => startSelfUpdate('rebuild'));
 $('#btn-self-update-recreate').addEventListener('click', () => startSelfUpdate('recreate'));
 
+// #72: the backup folder is chosen from an allowlist (settings.backupDirOptions), never typed.
+// A stored value no longer on the list falls back to the first option (the forge-owned default),
+// mirroring the server's effectiveBackupDir.
+function fillBackupDirSelect(settings) {
+  const sel = $('#settings-backup-dir');
+  if (!sel) return;
+  const opts = (settings.backupDirOptions && settings.backupDirOptions.length) ? settings.backupDirOptions : [settings.backupDir];
+  sel.innerHTML = '';
+  for (const d of opts) {
+    const o = document.createElement('option');
+    o.value = d; o.textContent = d;
+    sel.appendChild(o);
+  }
+  sel.value = settings.backupDir;
+  if (!sel.value && sel.options.length) sel.selectedIndex = 0;
+}
+
 async function loadSettings() {
   loadSelfUpdate(); // #33
   try {
     const settings = await api('/settings');
-    $('#settings-backup-dir').value = settings.backupDir;
+    fillBackupDirSelect(settings);
     $('#settings-backup-keep').value = settings.backupKeepPerInstance || 0;
     $('#settings-video-memory').value = settings.videoSessionMemoryMb ?? 384;
     renderNetIfacesSettings(await api('/network/interfaces/all'));
@@ -3606,7 +3623,7 @@ $('#settings-form').addEventListener('submit', async (ev) => {
         adbPortEnd: adbEndVal ? Number(adbEndVal) : null,
       }),
     });
-    $('#settings-backup-dir').value = settings.backupDir;
+    fillBackupDirSelect(settings);
     $('#settings-backup-keep').value = settings.backupKeepPerInstance || 0;
     $('#settings-video-memory').value = settings.videoSessionMemoryMb ?? 384;
     $('#settings-encode-backend').value = settings.encodeBackend || '';

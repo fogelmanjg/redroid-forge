@@ -18,13 +18,13 @@ const router = express.Router();
 // instance.
 router.get('/', (req, res) => {
   const instances = store.readAll();
-  res.json(backup.listBackups(settings.get().backupDir).filter((b) => permissions.canAccessBackup(req.user, b.meta, instances)));
+  res.json(backup.listBackups(settings.effectiveBackupDir()).filter((b) => permissions.canAccessBackup(req.user, b.meta, instances)));
 });
 
 router.delete('/:file', (req, res) => {
   if (!permissions.can(req.user, 'backup-restore')) return res.status(403).json({ error: 'Not allowed: missing "backup-restore"' });
   try {
-    const dir = settings.get().backupDir;
+    const dir = settings.effectiveBackupDir();
     if (!permissions.canAccessBackup(req.user, backup.readMeta(dir, req.params.file), store.readAll())) {
       return res.status(403).json({ error: 'Not allowed: this backup belongs to an instance you do not own' });
     }
