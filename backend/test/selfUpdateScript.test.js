@@ -29,6 +29,16 @@ case "\${HEALTH:-ok}" in ok) exit 0;; fail) exit 7;; fail-then-ok) [ -f "$STUB_D
 `);
 fs.writeFileSync(path.join(BIN, 'setpriv'), '#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n');
 fs.writeFileSync(path.join(BIN, 'sleep'), '#!/bin/sh\nexit 0\n');
+// #73: delegate to the real git for everything, except intercept `verify-tag` (controlled by
+// VERIFY_OK) so the signature check can be exercised without a real GPG key in the test.
+const REAL_GIT = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+fs.writeFileSync(path.join(BIN, 'git'), `#!/bin/sh
+for a in "$@"; do [ "$a" = verify-tag ] && { [ "\${VERIFY_OK:-1}" = 1 ] && exit 0 || exit 1; }; done
+exec ${REAL_GIT} "$@"
+`);
+fs.writeFileSync(path.join(BIN, 'gpg'), '#!/bin/sh\nexit 0\n'); // import always "succeeds" in tests
+const PUBKEY = path.join(ROOT, 'release.pub');
+fs.writeFileSync(PUBKEY, 'dummy-armored-key\n');
 for (const f of fs.readdirSync(BIN)) fs.chmodSync(path.join(BIN, f), 0o755);
 sh('git init -q --bare origin.git && git clone -q origin.git work 2>/dev/null', ROOT);
 const WORK = path.join(ROOT, 'work');
@@ -46,7 +56,9 @@ function run(action, tag, { env = {}, local } = {}) {
   execFileSync('sh', [SCRIPT], {
     cwd: co,
     env: {
-      ...process.env, ...env, PATH: `${BIN}:${process.env.PATH}`, STUB_DIR: dir, ACTION: action, TARGET_TAG: tag || '',
+      // #73: signed-update defaults (a configured key + a passing verify); a case overrides via `env`.
+      ...process.env, RELEASE_PUBKEY: PUBKEY, VERIFY_OK: '1', ...env,
+      PATH: `${BIN}:${process.env.PATH}`, STUB_DIR: dir, ACTION: action, TARGET_TAG: tag || '',
       WD: co, PROJECT: 'p', CONFIG_FILES: path.join(co, 'dc.yml'), SERVICE: 's', CONTAINER: 'c', IMAGE: 'img', PORT: '1',
       HEALTH_SECONDS: '4', LOG: path.join(dir, 'su', 'run.log'), RESULT: path.join(dir, 'su', 'last.json'),
     },
@@ -103,6 +115,23 @@ test('local changes that conflict with the tag: nothing changes', () => {
 test('a tag that does not exist: nothing changes', () => {
   const r = run('update', 'v7.7.7');
   assert.equal(r.result.status, 'failed');
+  assert.equal(r.headTag, 'v1.0.0');
+});
+
+test('#73: a tag not signed by a known key is refused, checkout untouched', () => {
+  const r = run('update', 'v1.1.0', { local: LOCAL, env: { VERIFY_OK: '0' } });
+  assert.equal(r.result.status, 'failed');
+  assert.match(r.result.message, /not signed by a known key/);
+  assert.equal(r.headTag, 'v1.0.0'); // never moved off the old tag
+  assert.equal(r.A, '1');
+  assert.equal(r.cfg, '{"x":9}'); // local change intact
+  assert.equal(r.stashes, '');
+});
+
+test('#73: with no release key configured, an update is refused (rebuild/recreate unaffected)', () => {
+  const r = run('update', 'v1.1.0', { env: { RELEASE_PUBKEY: '' } });
+  assert.equal(r.result.status, 'failed');
+  assert.match(r.result.message, /no release signing key/);
   assert.equal(r.headTag, 'v1.0.0');
 });
 

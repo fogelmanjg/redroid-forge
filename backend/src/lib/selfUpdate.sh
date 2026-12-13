@@ -86,11 +86,32 @@ restore_checkout() {
     log "checkout back at $(where)"
 }
 
+# #73: the target tag must be signed by a key we know (RELEASE_PUBKEY, an armored GPG public key).
+# A tag that is unsigned or signed by an unknown key is refused -- whoever can push a tag to the
+# origin must not get to decide what the forge runs. Updating by hand from a checkout does not go
+# through this script, so that path stays possible. Read-only (verify), so it runs as root here, not
+# via g()/setpriv. Called only for ACTION=update (rebuild/recreate do not change the checkout).
+verify_tag_signed() {
+    [ -n "${RELEASE_PUBKEY:-}" ] || finish failed "refusing to update: no release signing key is configured (REDROID_FORGE_RELEASE_PUBKEY). Update by hand from the checkout, or configure the key."
+    [ -f "$RELEASE_PUBKEY" ] || finish failed "refusing to update: the release public key ($RELEASE_PUBKEY) was not found."
+    VGPG="$(mktemp -d)"
+    if ! GNUPGHOME="$VGPG" gpg --batch --quiet --import "$RELEASE_PUBKEY" >>"$LOG" 2>&1; then
+        rm -rf "$VGPG"; finish failed "refusing to update: could not import the release public key."
+    fi
+    if ! GNUPGHOME="$VGPG" git -c safe.directory='*' -C "$WD" verify-tag "$TARGET_TAG" >>"$LOG" 2>&1; then
+        rm -rf "$VGPG"
+        finish failed "refusing to update: tag $TARGET_TAG is not signed by a known key."
+    fi
+    rm -rf "$VGPG"
+    log "tag $TARGET_TAG: signature verified against the release key"
+}
+
 if [ "$ACTION" = update ]; then
     TO="$TARGET_TAG"
     log "fetching tags from $(g remote get-url origin 2>/dev/null)"
     g fetch --tags --quiet origin >>"$LOG" 2>&1 || finish failed "git fetch failed (network, or a remote that needs credentials). Nothing was changed."
     g rev-parse -q --verify "refs/tags/$TARGET_TAG" >/dev/null || finish failed "tag $TARGET_TAG does not exist. Nothing was changed."
+    verify_tag_signed
     if ! g diff --quiet || ! g diff --cached --quiet; then
         log "local changes kept aside: $(g status --porcelain --untracked-files=no | awk '{print $2}' | tr '\n' ' ')"
         g stash push -q -m redroid-forge-self-update >>"$LOG" 2>&1 || finish failed "could not keep the local changes aside. Nothing was changed."

@@ -81,6 +81,9 @@ function createSelfUpdateHost({
       PORT: String(port || ''),
       LOG: logName ? path.join(dataDir, logName) : path.join(dataDir, 'status.log'),
       RESULT: path.join(dataDir, 'last.json'),
+      // #73: the armored GPG public key the update tag must be signed by (empty -> UI updates are
+      // refused; rebuild/recreate are unaffected). The helper owns this path, not the forge.
+      RELEASE_PUBKEY: process.env.REDROID_FORGE_RELEASE_PUBKEY || '',
     };
   }
 
