@@ -123,3 +123,30 @@ test('settingsFile(): REDROID_FORGE_SETTINGS_FILE overrides the default path whe
     if (prev === undefined) delete process.env.REDROID_FORGE_SETTINGS_FILE; else process.env.REDROID_FORGE_SETTINGS_FILE = prev;
   }
 });
+
+// #72: backup folder allowlist (default + REDROID_FORGE_BACKUP_DIRS), never an arbitrary path.
+test('allowedBackupDirs: the forge default plus the env list, resolved and deduped', () => {
+  const prev = process.env.REDROID_FORGE_BACKUP_DIRS;
+  process.env.REDROID_FORGE_BACKUP_DIRS = '/mnt/b1:/mnt/b2/,/mnt/b1';
+  try {
+    const dirs = settings.allowedBackupDirs();
+    assert.ok(dirs.includes(path.resolve(settings.DEFAULTS.backupDir)), 'default always allowed');
+    assert.ok(dirs.includes('/mnt/b1') && dirs.includes('/mnt/b2'));
+    assert.strictEqual(dirs.filter((d) => d === '/mnt/b1').length, 1, 'deduped');
+  } finally { if (prev === undefined) delete process.env.REDROID_FORGE_BACKUP_DIRS; else process.env.REDROID_FORGE_BACKUP_DIRS = prev; }
+});
+
+test('isAllowedBackupDir / effectiveBackupDir: default yes, arbitrary no, stale falls back', () => {
+  const prev = process.env.REDROID_FORGE_BACKUP_DIRS;
+  process.env.REDROID_FORGE_BACKUP_DIRS = '/mnt/ok';
+  try {
+    assert.strictEqual(settings.isAllowedBackupDir(settings.DEFAULTS.backupDir), true);
+    assert.strictEqual(settings.isAllowedBackupDir('/mnt/ok'), true);
+    assert.strictEqual(settings.isAllowedBackupDir('/mnt/ok/'), true, 'trailing slash normalized');
+    assert.strictEqual(settings.isAllowedBackupDir('/etc'), false);
+    assert.strictEqual(settings.isAllowedBackupDir(''), false);
+    // a stored value no longer allowed -> effective is the forge default
+    assert.strictEqual(settings.effectiveBackupDir({ backupDir: '/etc/evil' }), path.resolve(settings.DEFAULTS.backupDir));
+    assert.strictEqual(settings.effectiveBackupDir({ backupDir: '/mnt/ok' }), '/mnt/ok');
+  } finally { if (prev === undefined) delete process.env.REDROID_FORGE_BACKUP_DIRS; else process.env.REDROID_FORGE_BACKUP_DIRS = prev; }
+});
