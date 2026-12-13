@@ -15,16 +15,19 @@ services:
         REDROID_HWENC_VERSION: ${REDROID_HWENC_VERSION:-v0.4.0}
         REDROID_HWENC_COMMIT: ${REDROID_HWENC_COMMIT:-729e6d9a3354d4712095ce8bf1ee5c9140a6ed82}
     container_name: ${CONTAINER_NAME:-redroid-forge}
-    # SECURITY: these three lines, plus the Docker socket in `volumes:` below, give this container
-    # root-equivalent access to the host. That is what managing privileged Android containers,
-    # binder, kernel modules, GPU devices and iptables takes. Each one, and what it is used for, is
-    # listed in docs/SECURITY-MODEL.md -- read it before exposing anything beyond 127.0.0.1.
-    # privileged: binder, kernel modules, iptables (port knocking), GPU devices.
-    privileged: true
-    # pid host: manage the host processes this app starts (VA-API daemon, its own fwknopd, scrcpy).
-    pid: host
-    # network host: listen on the host's real interfaces and manage its iptables rules.
-    network_mode: host
+    # #71 step 4 -- HARDENED by default: NO privileged / pid:host / network:host and NO raw Docker
+    # socket (see volumes below). The root operations the forge used to do itself now live in the
+    # privileged helper (helper/redroid-forge-helper.service): Docker goes through its filtering
+    # proxy, iptables/kernel-modules/netns/sysctl are brokered, and the forge reaches instance ADB
+    # over the container bridge network. A host whose helper+proxy are NOT yet installed and verified
+    # (e.g. prod until it is migrated) layers docker-compose.prod-privileged.yml to get back the old
+    # root-equivalent behaviour. See docs/SECURITY-MODEL.md.
+    #
+    # On the default bridge (docker0) -- the same network the instance containers are on -- so the
+    # forge can reach their bridge IPs; its own HTTP port is published to the host's loopback only.
+    network_mode: bridge
+    ports:
+      - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
     environment:
       - PORT=${PORT:-8080}
       # This container's own name, so the app can find its own image and run the shared VA-API
@@ -32,6 +35,12 @@ services:
       # process: open scrcpy sessions then survive updates and rebuilds of this container (#44,
       # backend/src/lib/vaapiSidecar.js). Keep it equal to container_name above.
       - REDROID_FORGE_SELF_CONTAINER=${CONTAINER_NAME:-redroid-forge}
+      # #71 step 4: the forge talks to Docker through the filtering proxy (not the raw socket) and
+      # reaches instance ADB over bridge IPs. docker-compose.prod-privileged.yml overrides these
+      # back to the raw socket + host loopback on a host that is not migrated yet.
+      - REDROID_FORGE_DOCKER_SOCK=${REDROID_FORGE_DOCKER_SOCK:-/run/redroid-forge/docker-proxy.sock}
+      - DOCKER_HOST=${DOCKER_HOST:-unix:///run/redroid-forge/docker-proxy.sock}
+      - REDROID_FORGE_ADB_VIA_BRIDGE=${REDROID_FORGE_ADB_VIA_BRIDGE:-1}
       # Display-only (26/10/2026, setup wizard) -- the directory `docker compose` was run from
       # is where .env and this very file live, by Compose's own convention (same assumption the
       # BACKUPS_DIR/MEMINFO_FIX_DIR defaults further down already make). The running container
@@ -43,7 +52,10 @@ services:
       # default, see below) whoever can reach this is able to create/delete/operate every
       # instance, and an admin can become root on the host (docs/SECURITY-MODEL.md). Turn on
       # login ("local" and/or "oidc") BEFORE setting this to 0.0.0.0 or a LAN/VPN address.
-      - REDROID_FORGE_BIND_HOST=${REDROID_FORGE_BIND_HOST:-127.0.0.1}
+      # #71 step 4: the app listens inside its own container netns; host exposure is controlled by
+      # the `ports:` mapping above (published to 127.0.0.1 only), so 0.0.0.0 here is the container's
+      # own interfaces, not the host's. The prod override sets it back to 127.0.0.1 (network:host).
+      - REDROID_FORGE_BIND_HOST=${REDROID_FORGE_BIND_HOST:-0.0.0.0}
       - ADB_PORT_START=${ADB_PORT_START:-5555}
       - ADB_PORT_END=${ADB_PORT_END:-5595}
       # Only needed to really validate/use the hwenc module (see
@@ -153,10 +165,9 @@ services:
       # code diverging from the other.
       - REDROID_FORGE_ICON_COLOR=${REDROID_FORGE_ICON_COLOR:-}
     volumes:
-      # SECURITY: root-equivalent by itself (anything that talks to the Docker socket can mount the
-      # host's / into a container). Needed to create, start, stop and delete the Android
-      # instances. See docs/SECURITY-MODEL.md.
-      - /var/run/docker.sock:/var/run/docker.sock
+      # #71 step 4: the raw Docker socket is GONE from the hardened config -- the forge reaches Docker
+      # only through the helper's filtering proxy (/run/redroid-forge below). The prod override
+      # re-adds /var/run/docker.sock for a host that is not migrated yet. See docs/SECURITY-MODEL.md.
       - /lib/modules:/lib/modules:ro
       - /dev/binderfs:/dev/binderfs
       - /dev/vaapi-helper:/dev/vaapi-helper
