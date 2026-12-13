@@ -122,4 +122,28 @@ function update(partial, file = settingsFile()) {
   return next;
 }
 
-module.exports = { get, update, DEFAULTS };
+// #72: the backup folder can no longer be an arbitrary host path typed in the UI (the forge mounts
+// it WRITABLE into a helper container, so an arbitrary path = write anywhere on the host). It must
+// be one the forge owns (the default, under its own data dir) or one from a short list fixed OUTSIDE
+// the UI, in REDROID_FORGE_BACKUP_DIRS (colon- or comma-separated absolute host paths). The UI only
+// chooses among these; it cannot type a path.
+function allowedBackupDirs() {
+  const extra = String(process.env.REDROID_FORGE_BACKUP_DIRS || '')
+    .split(/[:,]/).map((s) => s.trim()).filter(Boolean);
+  return [...new Set([DEFAULTS.backupDir, ...extra].map((d) => path.resolve(d)))];
+}
+
+function isAllowedBackupDir(dir) {
+  if (typeof dir !== 'string' || !dir.trim()) return false;
+  try { return allowedBackupDirs().includes(path.resolve(dir)); } catch { return false; }
+}
+
+// The dir backups actually read/write: the stored one if it is still allowed, else the forge-owned
+// default. Neutralises a value stored before #72 (or an env list that changed) without losing data
+// access -- it just stops honouring a path that is no longer on the allowlist.
+function effectiveBackupDir(s = get()) {
+  const d = s && s.backupDir;
+  return isAllowedBackupDir(d) ? path.resolve(d) : path.resolve(DEFAULTS.backupDir);
+}
+
+module.exports = { get, update, DEFAULTS, allowedBackupDirs, isAllowedBackupDir, effectiveBackupDir };

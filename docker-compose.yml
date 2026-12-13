@@ -93,6 +93,12 @@ services:
       # SAME path on both sides for exactly that reason (same trick as
       # REDROID_HWENC_ARTIFACTS_DIR above, just not optional).
       - REDROID_FORGE_BACKUPS_DIR=${REDROID_FORGE_BACKUPS_DIR:-${PWD}/backend/data/backups}
+      # #72: extra backup folders the UI may choose among, besides the forge-owned default above
+      # (colon- or comma-separated absolute HOST paths). The UI can only pick from this fixed list,
+      # never type a path -- the folder is mounted WRITABLE into a helper container. Each path listed
+      # here must also be bound into this container at the same host path (add a volume below) so the
+      # Docker-socket mount resolves it. Empty by default (only the forge-owned folder is allowed).
+      - REDROID_FORGE_BACKUP_DIRS=${REDROID_FORGE_BACKUP_DIRS:-}
       # Same reasoning and same trick as REDROID_FORGE_BACKUPS_DIR right above (read it first) --
       # meminfoFix.js bind-mounts a generated file over /proc/meminfo in each capped instance via
       # the Docker socket, so this also has to be a real HOST path, bound at the SAME path on
