@@ -151,9 +151,16 @@ test('localMagiskId: always null (no Magisk module exists yet)', () => {
 test('modulesWithVersions: excludes esModuloDeUsuario modules from the signature (cifi, the real pilot case)', () => {
   const wifiVersion = moduleManifests.get('wifi-interno').version;
   assert.deepStrictEqual(
-    modulesWithVersions(['wifi-interno', 'cifi']),
+    modulesWithVersions(['wifi-interno', 'cifi']).modulos,
     { 'wifi-interno': wifiVersion },
   );
+});
+
+test('#74: a soloApp module (aurora-store) goes to appModulos, not the combination signature', () => {
+  const { modulos, appModulos } = modulesWithVersions(['wifi-interno', 'aurora-store']);
+  assert.ok(!('aurora-store' in modulos), 'aurora-store is not part of the signature');
+  assert.ok('aurora-store' in appModulos, 'aurora-store is an app-only piece');
+  assert.ok('wifi-interno' in modulos, 'a system module stays in the signature');
 });
 
 test('resolveForInstance: a user module (cifi) added on top of a known combination does not demote it to comunidad', async (t) => {
@@ -175,7 +182,7 @@ test('resolveForInstance: a user module (cifi) added on top of a known combinati
 
 test('modulesWithVersions: modules the forge applies on its own (redroid-gralloc-fix) are not part of the combination (#55)', () => {
   const wifiVersion = moduleManifests.get('wifi-interno').version;
-  assert.deepStrictEqual(modulesWithVersions(['wifi-interno', 'redroid-gralloc-fix']), { 'wifi-interno': wifiVersion });
+  assert.deepStrictEqual(modulesWithVersions(['wifi-interno', 'redroid-gralloc-fix']).modulos, { 'wifi-interno': wifiVersion });
 });
 
 test('resolveForInstance: guest mode needs no GPU family; host mode on a GPU outside every family is not official (#55)', async (t) => {

@@ -197,6 +197,15 @@ Android 15 image boots, signs in, and Play updates itself to GMS 26 without erro
   before it ever reaches the resolver (added 17/11/2026). A module nobody but its own author
   reviewed has no business needing its own validated entry here, or fragmenting the match of every
   instance that happens to have it bolted on.
+- `modulos` also never includes an **app-only module** (manifest's `soloApp: true`, e.g.
+  `aurora-store`): one that only `pm install`s a regular app and never changes Android itself
+  (#74). Adding it to a validated instance must not drop the verdict, so it is not part of the
+  combination signature. Instead the resolver treats it as a **piece on its own** (`appModulos`):
+  the instance keeps its combination's verdict only as long as that app module is itself validated
+  somewhere on the same hardware (some combination here has it, at the same manifest version, with an
+  `ok` validation); otherwise the verdict drops to `comunidad`, naming the app module. So a
+  combination that validates such a module still lists it under `modulos` in the database (that is
+  how a piece gets validated), but an instance's live signature keeps it separate.
 
 ### 2.4 `familias` — GPU families
 
