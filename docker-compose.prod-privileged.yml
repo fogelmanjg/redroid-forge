@@ -1,0 +1,27 @@
+# #71 step 4 -- PROD compatibility override.
+#
+# The base docker-compose.yml is the HARDENED config (no privileged / pid:host / network:host, the
+# forge talks to Docker through the #71 filtering proxy, reaches instance ADB over bridge IPs).
+# A deployment whose pieces 1-3 are NOT yet activated + verified (i.e. prod, until it is migrated)
+# layers THIS override to get back today's root-equivalent behaviour:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod-privileged.yml up -d
+#
+# Remove it (deploy with the base alone) once the helper + proxy are installed and verified on that
+# host. Until then this keeps prod byte-for-byte as it was before #71.
+services:
+  redroid-forge:
+    privileged: true
+    pid: host
+    network_mode: host
+    environment:
+      # Back to the raw Docker socket + host-loopback ADB (no proxy, no bridge target).
+      - DOCKER_HOST=
+      - REDROID_FORGE_DOCKER_SOCK=/var/run/docker.sock
+      - REDROID_FORGE_ADB_VIA_BRIDGE=0
+      # network:host -> the app listens on the host's own 127.0.0.1 directly (no published port).
+      - REDROID_FORGE_BIND_HOST=${REDROID_FORGE_BIND_HOST:-127.0.0.1}
+    volumes:
+      # The raw socket, re-added (the hardened base does not mount it). Root-equivalent -- see
+      # docs/SECURITY-MODEL.md; only here until this host runs the proxy.
+      - /var/run/docker.sock:/var/run/docker.sock
