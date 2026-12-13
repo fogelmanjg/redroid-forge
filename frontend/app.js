@@ -926,10 +926,23 @@ function buildDeviceProfileChip(inst) {
 function buildNetworkChip(inst) {
   const hosts = inst.bindHosts && inst.bindHosts.length ? inst.bindHosts : ['127.0.0.1'];
   const localOnly = hosts.every((h) => h === '127.0.0.1' || h === '::1');
+  // #75: an interface reachable beyond localhost WITHOUT a knock is a strong (danger) signal shown
+  // on the card too, not just in the config panel; one that requires a knock is the calmer "warn".
+  const knock = new Set(inst.knockRequiredHosts || []);
+  const nonLocal = hosts.filter((h) => h !== '127.0.0.1' && h !== '::1');
+  const withoutKnock = nonLocal.filter((h) => !knock.has(h));
   const chip = document.createElement('span');
-  chip.className = `resource-chip${localOnly ? '' : ' resource-chip-warn'}`;
+  if (localOnly) {
+    chip.className = 'resource-chip';
+    chip.title = t('instances.network.localOnlyHint');
+  } else if (withoutKnock.length) {
+    chip.className = 'resource-chip resource-chip-danger';
+    chip.title = t('instances.network.exposedNoKnockHint');
+  } else {
+    chip.className = 'resource-chip resource-chip-warn';
+    chip.title = t('instances.network.exposedHint');
+  }
   chip.textContent = `net: ${hosts.join(', ')}`;
-  chip.title = localOnly ? t('instances.network.localOnlyHint') : t('instances.network.exposedHint');
   return chip;
 }
 
@@ -1281,16 +1294,11 @@ function buildRestartEditRow(inst) {
   allIfacesCheck.chk.addEventListener('change', updateNetExclusivity);
   updateNetExclusivity();
 
+  // #75: the exposure warning differentiates knock vs no-knock; its logic is wired after the knock
+  // checkboxes below exist. Created + appended here so it stays right under the interface list.
   const netWarn = document.createElement('div');
-  netWarn.className = 'resources-warn resources-warn-error';
-  netWarn.textContent = t('instances.network.warnExposed');
-  const updateNetWarn = () => {
-    const anyNonLocal = netChecks.some(({ address, chk }) => chk.checked && address !== '127.0.0.1');
-    netWarn.style.display = anyNonLocal ? '' : 'none';
-  };
-  for (const { chk } of netChecks) chk.addEventListener('change', updateNetWarn);
-  updateNetWarn();
   panel.appendChild(netWarn);
+  let updateNetWarn = () => {};
 
   // --- Port-knocking (docs/ROADMAP.md Phase 9): per bound interface (localhost/wildcard
   // excluded -- see instanceParams.parseKnockRequiredHosts for why), whether the ADB port
@@ -1318,6 +1326,27 @@ function buildRestartEditRow(inst) {
     wrap.appendChild(document.createTextNode(t('instances.knock.requireLabel', { address: host })));
     panel.appendChild(wrap);
   }
+
+  // #75: a non-localhost interface with NO knock is a strong, un-silenceable warning (while
+  // instances are privileged, ADB there is root on the host); one that requires a knock gets a calm
+  // note instead. Reflects the live checkbox state (interfaces + knock), not just what is saved.
+  updateNetWarn = () => {
+    const checkedNonLocal = netChecks.filter(({ address, chk }) => chk.checked && address !== '127.0.0.1' && address !== '::1');
+    if (checkedNonLocal.length === 0) { netWarn.style.display = 'none'; return; }
+    const knockOn = new Set(knockChecks.filter(({ chk }) => chk.checked).map(({ address }) => address));
+    const unprotected = checkedNonLocal.filter(({ address }) => !knockOn.has(address)).map(({ address }) => address);
+    netWarn.style.display = '';
+    if (unprotected.length) {
+      netWarn.className = 'resources-warn resources-warn-error';
+      netWarn.textContent = t('instances.network.warnExposedNoKnock', { addrs: unprotected.join(', ') });
+    } else {
+      netWarn.className = 'resources-warn';
+      netWarn.textContent = t('instances.network.noteExposedKnock');
+    }
+  };
+  for (const { chk } of netChecks) chk.addEventListener('change', updateNetWarn);
+  for (const { chk } of knockChecks) chk.addEventListener('change', updateNetWarn);
+  updateNetWarn();
 
   // Opening access itself is a routine, frequent action (every time someone wants to
   // connect), not a configuration change -- it lives in its own top-level row
