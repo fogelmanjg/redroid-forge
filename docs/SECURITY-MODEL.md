@@ -8,11 +8,40 @@ person would ask, including the uncomfortable ones. Nothing here is hidden elsew
 
 ## The short answer
 
-**redroid-forge needs root-equivalent access to the host.** Treat it like any other tool that
+> **What changed (#71, 2026-12).** Everything below that is ~~struck through~~ was the model up to
+> and including 1.2.0, and is still what you get if you run plain `redroid` by hand, or run
+> redroid-forge in its legacy mode (the `docker-compose.prod-privileged.yml` override, for a host
+> whose hardening pieces are not installed yet). The **un-struck** text next to it is the hardened
+> model redroid-forge moves to in 1.3.0. We leave the old wording visible on purpose, so you can see
+> exactly what improved.
+
+~~**redroid-forge needs root-equivalent access to the host.** Treat it like any other tool that
 manages Docker for you (Portainer, Coolify, CasaOS…): whoever is an *admin* in redroid-forge, or can
 reach an instance's ADB port, can effectively become root on the machine. That is not a bug that
 will be fixed later; it is what running Android in containers with GPU access, binder and firewall
-rules requires.
+rules requires.~~
+
+**redroid-forge no longer needs root-equivalent access to run.** The operations that genuinely need
+root — driving Docker, iptables, kernel modules, network namespaces, host `sysctl` — were moved out
+of the forge into a small, separate **privileged helper** that accepts only a *closed list* of
+operations and **re-validates every one on its own side**. The forge talks to Docker through a
+**filtering proxy** that lets it touch only the containers it created and refuses a container spec
+that would re-grant host root (a mounted Docker socket, arbitrary host paths). So a bug in the forge,
+or a hostile *admin* in the web UI, **can no longer trivially become root on the machine**.
+
+Two honest caveats remain, and we would rather you know them:
+
+- **Plain `redroid` upstream has none of this.** The redroid project's own instructions run each
+  Android container with `docker run --privileged` — i.e. full host access per container, with no
+  layer validating anything. redroid-forge is the layer that lets those same instances run
+  **unprivileged** (a locked-down sandbox: dropped capabilities, seccomp, read-only cgroup, no raw
+  host devices) and that does not itself hold root over your host. If you are comparing against
+  "just run redroid in Docker", this is strictly more contained, not less.
+- **A *privileged* instance is still powerful.** You can still choose to run an instance privileged
+  (some GPUs/images need it), and ADB to a privileged instance is still effectively root on that
+  container. The difference is that it is now a per-instance, visible choice (admins see a warning
+  on privileged instances), not something the whole forge is forced into — and the default is moving
+  toward the sandbox.
 
 What keeps that safe is that, **by default, nothing is reachable from outside the host itself**:
 
@@ -26,32 +55,55 @@ front), the extra risk is small. If you expose it, turn on login first (see belo
 
 ## What the app container gets, and why
 
-From [`docker-compose.yml`](../docker-compose.yml):
+From [`docker-compose.yml`](../docker-compose.yml). The ~~struck~~ rows are what the container got up
+to 1.2.0 (and still gets in legacy mode / with the `prod-privileged` override); the row next to each
+is the hardened 1.3.0 default.
 
 | Permission | What it is used for | What it means |
 |---|---|---|
-| `/var/run/docker.sock` | Creating, starting, stopping and deleting the Android instances; short-lived helper containers for backups and for updating or rebuilding the forge itself (with the checkout mounted) | **Root-equivalent by itself**: anything that can talk to the Docker socket can mount `/` of the host into a container |
-| `privileged: true` | Binder devices, loading kernel modules (`binder_linux`, `mac80211_hwsim`, the optional `virt_wifi`), iptables rules for port knocking, GPU devices | Every device and every capability of the host |
-| `pid: host` | Seeing and managing host processes it starts: the VA-API video daemon, its own `fwknopd`, scrcpy sessions | Can see and signal any process on the host |
-| `network_mode: host` | Listening on real interfaces, iptables, port knocking | Shares the host's network stack |
-| `/lib/modules` (read-only) | Loading kernel modules that match the running kernel | — |
-| `/sys/fs/cgroup` (read-only) | Reading each instance's real memory use (for the RAM shown inside Android) | Read access to the host's cgroup tree |
+| ~~`/var/run/docker.sock`~~ → **`/run/redroid-forge/docker-proxy.sock`** | Creating/starting/stopping/deleting the Android instances | ~~**Root-equivalent by itself**: anything that can talk to the Docker socket can mount `/` of the host into a container~~ → **Not the raw socket.** A filtering proxy (in the privileged helper) that only lets the forge act on containers it owns and rejects a spec that mounts the Docker socket or host paths outside a known set |
+| ~~`privileged: true`~~ → **(dropped)** | ~~Binder, kernel modules, iptables, GPU devices~~ → those jobs are now brokered by the helper or done through explicit, narrow mounts | ~~Every device and every capability of the host~~ → **default container capabilities only** |
+| ~~`pid: host`~~ → **(dropped)** | ~~Seeing/managing host processes~~ → the VA-API daemon and scrcpy are managed through Docker; `fwknopd`/netns moves live in the helper | ~~Can see and signal any process on the host~~ → **its own PID namespace only** |
+| ~~`network_mode: host`~~ → **`bridge`** | ~~Listening on real interfaces, iptables, port knocking~~ → iptables/port-knocking are in the helper; the forge reaches instance ADB over the container network | ~~Shares the host's network stack~~ → **its own network namespace;** its port is published to host loopback only |
+| `/run/redroid-forge` | Reaching the privileged helper (the broker for every root operation above) | A unix socket; the helper re-validates every request and owns the only root access |
+| `/lib/modules` (read-only) | So the helper can match modules to the running kernel | — |
+| `/sys/fs/cgroup` (read-only) | Reading each instance's real memory use (for the RAM shown inside Android) | Read access to the host's cgroup tree (read-only; writing a limit goes through the helper) |
 | `/dev/binderfs` | Binder devices for Android | — |
 | `./backend/data` | All of redroid-forge's own state | See "Where it keeps secrets" |
 
-The app container itself runs as **root** inside the container (no `USER` in the Dockerfile).
-Given the Docker socket, running it as another user would not change the outcome.
+The app container itself runs as **root** inside the container (no `USER` in the Dockerfile) — but
+~~given the Docker socket, running it as another user would not change the outcome~~ **that root is
+now confined to the container: with no privileged flag, no host PID/network namespace and only the
+proxy socket, container-root is no longer host-root.**
+
+> **Legacy / not-yet-migrated hosts.** A host whose privileged helper is not installed and verified
+> yet runs with `docker-compose.prod-privileged.yml`, which puts the four ~~struck~~ permissions
+> back exactly as they were. That mode is byte-for-byte the old model; everything struck above
+> applies to it. The goal is to retire it per host as each one is migrated.
 
 ## What each Android instance gets
 
-Every instance is a `redroid` container started with **`Privileged: true`** (that is how redroid
-reaches `/dev/dri` and binder; the alternative, listing devices by hand, breaks on many GPUs).
+~~Every instance is a `redroid` container started with **`Privileged: true`** (that is how redroid
+reaches `/dev/dri` and binder; the alternative, listing devices by hand, breaks on many GPUs).~~
+
+**Each instance can now run in one of two modes** (per instance, plus a forge-wide default — #70):
+
+- **Unprivileged sandbox (the direction the default is moving):** `Privileged: false`, all Linux
+  capabilities dropped and only the few Android needs added back, a seccomp profile, a private
+  cgroup namespace with its real memory/CPU ceiling written *above* it (so Android cannot raise its
+  own limit), and only the specific devices it needs — not "every device on the host". This is
+  exactly what plain `redroid` upstream does **not** give you: its documented setup is
+  `--privileged`.
+- **Privileged (opt-in, and what upstream redroid always is):** still available for GPUs/images that
+  need it. Admins see a warning on a privileged instance; operators/viewers can run one handed to
+  them but are not nudged toward creating one.
 
 Consequences you should know about:
 
 - **ADB in redroid has no authentication.** Whoever can connect to an instance's ADB port gets a
-  shell, and `adb root` works. Combined with the privileged container, **ADB access to an instance
-  should be considered root access to the host.**
+  shell, and `adb root` works. For a **privileged** instance, **ADB access should be considered root
+  access to the host**; for an **unprivileged** one the blast radius is the sandbox, not the host.
+  Either way the port is gated (see below).
 - That is why ADB ports bind to `127.0.0.1` by default, and why the per-instance network panel lets
   you put them behind **port knocking** (fwknop) when you do expose them: the port stays closed
   until an authenticated user of the web UI opens it for a limited time.
@@ -69,16 +121,23 @@ Consequences you should know about:
   alone. Doctor ("Host kernel settings that Android overwrites") lists what was put back.
   `REDROID_FORGE_HOST_SYSCTL_GUARD=0` turns it off; then Doctor shows the differences, and
   `sysctl --system` on the host after instances start puts back what your configuration sets. This is
-  a mitigation: for up to a minute after a boot the host runs with Android's values. Instances that
-  are not privileged, which removes the cause, are planned for 1.3.0
+  a mitigation: for up to a minute after a boot the host runs with Android's values. ~~Instances that
+  are not privileged, which removes the cause, are planned for 1.3.0~~ **Delivered in 1.3.0: an
+  unprivileged instance cannot write the host's `/proc/sys` at all, which removes the cause outright
+  (the guard above stays as defense-in-depth for any instance still run privileged)**
   ([GHSA-wg4h-ph4v-g63v](https://github.com/fogelmanjg/redroid-forge/security/advisories/GHSA-wg4h-ph4v-g63v)).
+  Since 1.3.0 the guard itself runs in the privileged helper, not in the forge — the forge no longer
+  writes `/proc/sys` directly.
 
 ## What it changes on the host
 
-While running, redroid-forge may:
+While running, redroid-forge may — ~~directly, from the privileged app container~~ **in 1.3.0,
+only through the privileged helper, which re-validates each request and touches only its own
+chains/modules** —:
 
 - **load kernel modules:** `binder_linux` (needed), `mac80211_hwsim` (only for images with fake
-  WiFi), `virt_wifi` (only if you build and enable that experimental module);
+  WiFi), `virt_wifi` (only if you build and enable that experimental module) — the helper loads only
+  these, from an allowlist, never an arbitrary module a caller names;
 - **add iptables rules:** in the `DOCKER-USER` chain (to gate ADB ports per interface) and in its
   own chain `REDROID_FORGE_FWKNOP_INPUT` (port knocking). It never flushes chains it did not
   create; a host that already runs its own `fwknopd` (for SSH, for example) is detected and left
@@ -93,8 +152,17 @@ While running, redroid-forge may:
 - **change permissions** (`chmod`) of the files it generates for instances (meminfo, CPU info,
   sockets of its own video daemons).
 
-It does **not** install packages on the host, edit files in `/etc`, add systemd units, create
-users or touch sudoers. The Doctor page tells you the exact command when something on the host is
+**Honest trade-off of the hardening (#71):** moving root out of the forge means that root now lives
+in a **privileged helper that you install on the host** (`helper/redroid-forge-helper.service`, a
+systemd unit running as root, owning the Docker-filtering proxy + the iptables/kernel/netns/sysctl
+brokers). We are not hiding root; we are **relocating it from the big, network-facing web app into a
+small process with no network listener and a closed, re-validating op surface** — far less attack
+surface than "the whole forge is root". The forge keeps working (degraded) if the helper is absent,
+and on a host where you have not installed it, you run the legacy privileged mode instead (the
+`prod-privileged` override). Plain `redroid` has no such broker at all.
+
+Beyond that helper, redroid-forge does **not** install packages on the host, edit files in `/etc`,
+create users or touch sudoers. The Doctor page tells you the exact command when something on the host is
 missing; it never runs `apt` or changes host configuration for you. (Two optional, NVIDIA-only or
 experimental modules, `nvenc` and `venus3d`, need a helper daemon on the host: the Doctor shows the
 systemd unit and commands, and you install them yourself, or not.)
