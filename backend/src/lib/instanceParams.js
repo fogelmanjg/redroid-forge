@@ -183,6 +183,21 @@ function parseKnockRequiredHosts(body = {}, currentBindHosts = [], fallback = []
   return [...new Set(out)];
 }
 
+// #75: an instance's ADB exposure beyond localhost, split by whether each interface requires a
+// knock. `withoutKnock` is the dangerous set (reachable, no gate -- and, while the instance is
+// privileged, ADB there is root on the host); `withKnock` is the calm set; `knockable` is the
+// subset of `withoutKnock` a knock CAN still be required on (not the wildcard, which cannot be
+// gated -- see KNOCK_INELIGIBLE). Pure.
+function exposedInterfaces(instance = {}) {
+  const bind = instance.bindHosts || DEFAULT_BIND_HOSTS;
+  const knock = new Set(instance.knockRequiredHosts || []);
+  const nonLocal = bind.filter((h) => h !== '127.0.0.1' && h !== '::1');
+  const withoutKnock = nonLocal.filter((h) => !knock.has(h));
+  const withKnock = nonLocal.filter((h) => knock.has(h));
+  const knockable = withoutKnock.filter((h) => !KNOCK_INELIGIBLE.has(h));
+  return { withoutKnock, withKnock, knockable };
+}
+
 // How many distinct cores a `cpusetCpus` string claims -- "4,13" -> 2, "4-7" -> 4, "4-7,13" -> 5
 // (same expansion the frontend's own `parseCoreSet` does for its checkbox grid, see
 // frontend/app.js, mirrored here because quota math (docs/ROADMAP.md Phase 7's operator
@@ -227,4 +242,5 @@ function parseAdbPort(body = {}, fallback = undefined) {
 module.exports = {
   parseDisplay, DEFAULTS, LIMITS, parseResources, MEMORY_MB_LIMITS, SWAP_MB_LIMITS, assertSwapHasLimit, CPUSET_RE, parseGpuMode, GPU_MODES,
   parseBindHosts, DEFAULT_BIND_HOSTS, IP_SHAPE_RE, countCpus, parseKnockRequiredHosts, parseAdbPort,
+  exposedInterfaces,
 };

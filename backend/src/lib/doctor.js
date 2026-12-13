@@ -6,6 +6,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const runtime = require('./dockerRuntime');
 const store = require('./store');
+const instanceParams = require('./instanceParams');
 const hwAccel = require('./hwAccel');
 const nvencAccel = require('./nvencAccel');
 const venus3dAccel = require('./venus3dAccel');
@@ -680,7 +681,42 @@ const action = {
     kind: 'call', method: 'POST', path: `/instances/${encodeURIComponent(inst.id)}/restart`,
     label: 'doctor.action.restartInstance', params: { name: inst.name }, confirm: 'doctor.action.restartInstanceConfirm',
   }),
+  // #75: require a knock on every knock-eligible interface this instance exposes (kept together with
+  // whatever it already requires), so its ADB port stays closed until an authenticated user opens it.
+  requireKnock: (inst, hosts) => ({
+    kind: 'call', method: 'PUT', path: `/instances/${encodeURIComponent(inst.id)}/knock-hosts`,
+    body: { knockRequiredHosts: hosts },
+    label: 'doctor.action.requireKnock', params: { name: inst.name }, confirm: 'doctor.action.requireKnockConfirm',
+  }),
 };
+
+// #75: instances whose ADB port is reachable beyond localhost on an interface with NO knock. redroid
+// has no access control of its own, and while an instance is privileged, ADB there is root on the
+// host -- this is always a strong finding, never silenced. An interface that already requires a knock
+// is fine and not listed.
+function checkAdbExposedWithoutKnock({ list = () => store.readAll() } = {}) {
+  const id = 'adb-exposed-knock';
+  const label = 'ADB ports exposed without a knock';
+  const rows = [];
+  for (const inst of list()) {
+    const { withoutKnock, knockable } = instanceParams.exposedInterfaces(inst);
+    if (withoutKnock.length) rows.push({ inst, withoutKnock, knockable });
+  }
+  if (rows.length === 0) {
+    return [{ id, label, status: 'ok', detail: 'No instance exposes its ADB port beyond localhost without a knock.' }];
+  }
+  const detail = `${rows.length} instance(s) publish ADB beyond localhost with no knock: `
+    + `${rows.map((r) => `"${r.inst.name}" (${r.withoutKnock.join(', ')})`).join('; ')}. `
+    + 'redroid has no access control of its own -- anyone who can reach one of those addresses gets an '
+    + 'ADB shell, and while instances are privileged that is root on the host. Require a knock, or bind '
+    + 'ADB to localhost only.';
+  // One "require a knock" action per instance that has a knock-eligible interface (the wildcard
+  // 0.0.0.0 cannot be gated, so such an instance is listed but has no one-click fix).
+  const actions = rows
+    .filter((r) => r.knockable.length)
+    .map((r) => action.requireKnock(r.inst, [...new Set([...(r.inst.knockRequiredHosts || []), ...r.knockable])]));
+  return [{ id, label, status: 'fail', detail, ...(actions.length ? { actions } : {}) }];
+}
 
 // Google blocks GApps on uncertified instances if their Android ID (GSF) is not
 // registered by hand at https://www.google.com/android/uncertified within 48
@@ -1169,6 +1205,7 @@ async function runAll() {
     ...imagePresence,
     ...grallocFix,
     ...checkAndroidIdRegistration(),
+    ...checkAdbExposedWithoutKnock(),
   ];
 
   return checks;
@@ -1203,4 +1240,4 @@ async function runForUser(instances, { all = runAll } = {}) {
 
 module.exports = {
   checkInstanceOwners,
-  checkLoopbackTrust, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances };
+  checkLoopbackTrust, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances, checkAdbExposedWithoutKnock };
