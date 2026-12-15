@@ -34,22 +34,43 @@ const { ensureConnected } = require('./scrcpy/forward');
 // confirmed in forward.js's own comment), so calling it every tick is cheap and self-healing
 // (e.g. the device transiently drops off the adb server's list) rather than a one-time setup
 // step that can't recover from that.
-async function captureScreenshot(host, adbPort) {
-  await ensureConnected(host, adbPort);
+// #81: a healthy screencap returns in well under a second. A WEDGED instance (Android hung, a
+// system_server binder thread stuck) can leave `adb exec-out screencap` blocked with no 'close'
+// event -- forever. Without a timeout this Promise never settles and the adb client lingers (seen
+// live: one hung 3+ hours from the host). With one open viewer per WebSocket (captureHub), each
+// hung child is one more leak, and the still-running client keeps a doomed binder transaction
+// alive. So every screencap gets a hard timeout that SIGKILLs the client and rejects, letting the
+// loop recover instead of stalling. Cleaning the DEVICE-side stuck process is the watchdog's job
+// (same issue); this just stops the host side from piling up. Split out so the spawn/timeout/kill
+// logic is unit-testable with a fake spawn, without a real adb or device.
+const SCREENCAP_TIMEOUT_MS = 15000;
+
+function runScreencap(spawnFn, args, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const child = spawn('adb', ['-s', `${host}:${adbPort}`, 'exec-out', 'screencap', '-p']);
+    const child = spawnFn('adb', args);
     const chunks = [];
     let stderr = '';
+    let settled = false;
+    const finish = (fn, arg) => { if (settled) return; settled = true; clearTimeout(timer); fn(arg); };
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      finish(reject, new Error(`screencap timed out after ${timeoutMs}ms -- instance unresponsive; adb client killed`));
+    }, timeoutMs);
     child.stdout.on('data', (c) => chunks.push(c));
     child.stderr.on('data', (c) => { stderr += c.toString('utf-8'); });
-    child.on('error', reject);
+    child.on('error', (e) => finish(reject, e));
     child.on('close', (code) => {
-      if (code !== 0) { reject(new Error(`screencap exited ${code}: ${stderr.trim()}`)); return; }
+      if (code !== 0) { finish(reject, new Error(`screencap exited ${code}: ${stderr.trim()}`)); return; }
       const png = Buffer.concat(chunks);
-      if (png.length === 0) { reject(new Error('screencap produced no data')); return; }
-      resolve(png);
+      if (png.length === 0) { finish(reject, new Error('screencap produced no data')); return; }
+      finish(resolve, png);
     });
   });
+}
+
+async function captureScreenshot(host, adbPort, { timeoutMs = SCREENCAP_TIMEOUT_MS } = {}) {
+  await ensureConnected(host, adbPort);
+  return runScreencap(spawn, ['-s', `${host}:${adbPort}`, 'exec-out', 'screencap', '-p'], timeoutMs);
 }
 
 // `screencap` itself has no scale-down option -- it always returns the device's full native
@@ -133,4 +154,4 @@ function startLoop(host, adbPort, intervalMs, initialSize, onFrame, onError) {
   };
 }
 
-module.exports = { captureScreenshot, shrinkForPreview, startLoop, clampSize, PREVIEW_DEFAULT_SIZE };
+module.exports = { captureScreenshot, runScreencap, shrinkForPreview, startLoop, clampSize, PREVIEW_DEFAULT_SIZE, SCREENCAP_TIMEOUT_MS };
