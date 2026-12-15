@@ -487,6 +487,56 @@ function buildAndroidRestartedChip(inst) {
   return chip;
 }
 
+// #81: the instance health watchdog's verdict (backend lib/instanceHealthWatch.js). Wedged =
+// container Up but Android dead (danger); a healthy instance with a hung host-side helper is the
+// calmer warn. Nothing shown when clean.
+function buildHealthChip(inst) {
+  const h = inst.health;
+  if (!h) return null;
+  const chip = document.createElement('span');
+  if (h.status === 'wedged') {
+    chip.className = 'resource-chip resource-chip-danger';
+    chip.textContent = t('instances.health.wedged');
+    const reasons = h.reasons && h.reasons.length ? h.reasons.join('\n') : t('instances.health.wedgedHint');
+    chip.title = `${reasons}\n\n${t('instances.health.levelLine', { level: t(`instances.health.level.${h.level || 'alert'}`) })}`;
+    return chip;
+  }
+  if (h.actions && h.actions.indexOf('kill-hung-helpers') !== -1) {
+    chip.className = 'resource-chip resource-chip-warn';
+    chip.textContent = t('instances.health.hungHelper');
+    chip.title = t('instances.health.hungHelperHint');
+    return chip;
+  }
+  return null;
+}
+
+// #81: the per-instance watchdog escalation level. alert (detect only) | semi (auto-reap helpers) |
+// full (auto-recover). Only configurers see the control; the backend enforces it too.
+function buildWatchdogLevelControl(inst) {
+  if (!AuthUi.can('configure')) return null;
+  const wrap = document.createElement('label');
+  wrap.className = 'resource-chip';
+  wrap.title = t('instances.health.levelHint');
+  wrap.appendChild(document.createTextNode(`${t('instances.health.levelLabel')} `));
+  const sel = document.createElement('select');
+  for (const lv of ['alert', 'semi', 'full']) {
+    const opt = document.createElement('option');
+    opt.value = lv;
+    opt.textContent = t(`instances.health.level.${lv}`);
+    if ((inst.watchdogLevel || 'alert') === lv) opt.selected = true;
+    sel.appendChild(opt);
+  }
+  sel.addEventListener('change', async () => {
+    sel.disabled = true;
+    try {
+      await api(`/instances/${encodeURIComponent(inst.id)}/watchdog-level`, { method: 'PUT', body: JSON.stringify({ level: sel.value }) });
+      await loadInstances({ silent: true });
+    } catch (e) { alert(e.message); sel.disabled = false; }
+  });
+  wrap.appendChild(sel);
+  return wrap;
+}
+
 // #70 cartel: the root-equivalent warning. The backend only sends inst.securityNotice to an admin
 // (privilegedNoticeFor in routes/instances.js), so operator/viewer never get this chip -- the
 // "oscuridad" the policy asks for. Rendered straight from the notice, no role check needed here.
@@ -2598,7 +2648,7 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
       info.append(
         infoLine('instances.info.system', imageChip, buildDeviceProfileChip(inst), buildPrivilegedChip(inst), buildSupportCell(inst), inst.hasGapps ? androidIdSpan : null),
         infoLine('instances.info.display', buildDisplayChip(inst), buildCodecChips(inst)),
-        infoLine('instances.info.resources', buildResourcesChips(inst), buildRestartSuggestedChip(inst), buildAndroidRestartedChip(inst)),
+        infoLine('instances.info.resources', buildResourcesChips(inst), buildRestartSuggestedChip(inst), buildAndroidRestartedChip(inst), buildHealthChip(inst), buildWatchdogLevelControl(inst)),
         infoLine('instances.info.network', buildNetworkChip(inst), buildWifiInternoChip(inst)),
         infoLine('instances.info.modules', buildModulesCell(inst)),
       );

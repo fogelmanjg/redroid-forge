@@ -1185,6 +1185,27 @@ router.put('/:id/scrcpy-profile', (req, res) => {
   }
 });
 
+// #81: the per-instance health-watchdog escalation level (alert | semi | full). Just a stored
+// field the health watch reads; no docker action. 'alert' (the default) means detect + alert only.
+// Setting it to the global default removes the per-instance override so the instance follows the
+// forge-wide default again.
+router.put('/:id/watchdog-level', (req, res) => {
+  const instance = store.get(req.params.id);
+  if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
+  try {
+    permissions.assertCan(req.user, 'configure', instance);
+    const level = instanceHealthWatch.normalizeLevel(req.body && req.body.level);
+    const globalDefault = settings.get().watchdogLevel || instanceHealthWatch.DEFAULT_LEVEL;
+    const next = { ...store.get(instance.id) };
+    if (level === globalDefault) delete next.watchdogLevel; // follow the global default
+    else next.watchdogLevel = level;
+    store.upsert(next);
+    res.json({ level, following: level === globalDefault });
+  } catch (e) {
+    sendError(res, e);
+  }
+});
+
 // Live update of CPU/RAM limits -- unlike width/height/dpi/fps (baked into the kernel cmdline
 // at create time, a real recreate), Docker's own Update API supports changing Memory/CpusetCpus
 // on a container that already exists. Only the fields given are touched: {} changes nothing
@@ -2102,8 +2123,10 @@ function startInstanceHealthWatch() {
       const r = await forgeHelper.instanceHealthSnapshot(instance.containerId, instance.adbPort);
       return r.snapshot;
     },
-    // Per-instance watchdog level (piece 3b/5 will make it settable; default is detect-only).
-    getLevel: (instance) => instance.watchdogLevel || instanceHealthWatch.DEFAULT_LEVEL,
+    // Per-instance watchdog level, else the forge-wide default from settings (both default to
+    // 'alert' = detect-only). Read fresh each tick so a change takes effect without a restart.
+    getLevel: (instance) => instanceHealthWatch.normalizeLevel(
+      instance.watchdogLevel || settings.get().watchdogLevel || instanceHealthWatch.DEFAULT_LEVEL),
     // Persist (or clear) the health field the UI shows.
     onDiagnosis(instance, d) {
       const current = store.get(instance.id);

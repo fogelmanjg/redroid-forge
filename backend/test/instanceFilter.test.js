@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { apply, group, isProblem } = require('../../frontend/instanceFilter');
+const { apply, group, isProblem, instanceInTrouble } = require('../../frontend/instanceFilter');
 
 const I = (name, status, extra = {}) => ({ id: name, name, status, ...extra });
 const names = (r) => r.visible.map((i) => i.name);
@@ -52,6 +52,22 @@ test('hideLocked leaves out the locked ones, unless they are in trouble', () => 
   assert.ok(!names(apply(fleet, { hideLocked: true })).includes('anti'));
   const dead = [I('anti', 'dead', { locked: {} })];
   assert.deepStrictEqual(names(apply(dead, { hideLocked: true })), ['anti']);
+});
+
+test('#81: a wedged instance (status running) counts as in trouble -- pinned and ranked with trouble', () => {
+  const wedged = I('rush', 'running', { health: { status: 'wedged', reasons: ['x'] } });
+  const healthy = I('ok', 'running');
+  assert.ok(instanceInTrouble(wedged));
+  assert.ok(!instanceInTrouble(healthy));
+  assert.ok(!instanceInTrouble(I('h', 'running', { health: { status: 'healthy' } })));
+  // The 'stopped' filter still shows a wedged (running) instance, because it is pinned.
+  assert.ok(names(apply([wedged], { filter: 'stopped' })).includes('rush'));
+  // A locked wedged instance is not hidden by hideLocked.
+  const lockedWedged = [I('rush', 'running', { locked: {}, health: { status: 'wedged' } })];
+  assert.deepStrictEqual(names(apply(lockedWedged, { hideLocked: true })), ['rush']);
+  // It ranks in the trouble group (1), ahead of a healthy stopped instance (2).
+  const mixed = apply([I('z-stopped', 'exited'), wedged], {});
+  assert.deepStrictEqual(mixed.visible.map((i) => i.name), ['rush', 'z-stopped']);
 });
 
 test('an unknown filter value falls back to all; empty input is fine', () => {

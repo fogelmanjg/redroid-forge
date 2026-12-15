@@ -23,7 +23,14 @@ const instanceHealth = require('./instanceHealth');
 
 const POLL_MS = 90 * 1000;     // 1.5 min -- between the issue's 1-2 min
 const CONFIRM_CHECKS = 2;      // consecutive wedged polls before alerting (ride out boot/restart races)
-const DEFAULT_LEVEL = 'alert'; // 'alert' (detect only) | 'semi' | 'full' -- actions are piece 4
+// Per-instance escalation level (the user's chosen model: conservative default, opt in per instance):
+//   alert = detect + alert only, never act (the default for everyone)
+//   semi  = auto-reap hung helpers (reversible, low-risk); alert for the real wedge, do not act
+//   full  = full auto escalation (reap -> soft-restart system_server -> restart container)
+// Piece 3 only ever alerts; the actions these gate are piece 4.
+const LEVELS = ['alert', 'semi', 'full'];
+const DEFAULT_LEVEL = 'alert';
+function normalizeLevel(v) { return LEVELS.includes(v) ? v : DEFAULT_LEVEL; }
 
 function createHealthWatch({
   listRunning,                 // async () => [{ instance, startedAt }]
@@ -114,4 +121,4 @@ function createHealthWatch({
   };
 }
 
-module.exports = { createHealthWatch, POLL_MS, CONFIRM_CHECKS, DEFAULT_LEVEL };
+module.exports = { createHealthWatch, POLL_MS, CONFIRM_CHECKS, LEVELS, DEFAULT_LEVEL, normalizeLevel };

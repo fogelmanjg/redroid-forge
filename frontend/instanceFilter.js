@@ -27,9 +27,15 @@
     return !ACTIVE.has(status) && !KNOWN_QUIET.has(status);
   }
 
+  // #81: a wedged instance has container status 'running' (so isProblem(status) is false), but it is
+  // very much in trouble -- it must be pinned/ranked as such so a wedge cannot hide behind a filter.
+  function instanceInTrouble(inst) {
+    return isProblem(inst.status) || !!(inst.health && inst.health.status === 'wedged');
+  }
+
   function rank(inst) {
+    if (instanceInTrouble(inst)) return 1; // trouble (dead, missing, OR wedged) groups together
     if (ACTIVE.has(inst.status)) return 0;
-    if (isProblem(inst.status)) return 1;
     return 2;
   }
 
@@ -43,7 +49,7 @@
   function apply(instances, { filter = 'all', query = '', hideLocked = false, busyIds = new Set() } = {}) {
     const state = FILTERS.includes(filter) ? filter : 'all';
     const q = String(query || '').trim().toLowerCase();
-    const pinned = (inst) => isProblem(inst.status) || busyIds.has(inst.id);
+    const pinned = (inst) => instanceInTrouble(inst) || busyIds.has(inst.id);
     const base = (instances || []).filter((inst) => {
       if (q && !String(inst.name || '').toLowerCase().includes(q)) return false;
       if (hideLocked && inst.locked && !pinned(inst)) return false;
@@ -57,7 +63,7 @@
     return { visible, counts };
   }
 
-  const api = { apply, group, isProblem, FILTERS };
+  const api = { apply, group, isProblem, instanceInTrouble, FILTERS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.InstanceFilter = api;
 }(typeof window !== 'undefined' ? window : globalThis));

@@ -100,6 +100,11 @@ const DEFAULTS = {
   // On a host that already runs fwknopd for something else (SSH), Doctor recommends 'none' (or
   // plenum-fwknop) instead of a colliding builtin -- see doctor.js checkFwknop.
   knockProvider: null,
+  // #81: the forge-wide default escalation level for the instance health watchdog. An instance with
+  // no watchdogLevel of its own inherits this. 'alert' (detect + alert, never act) is the
+  // conservative default the operator chose; 'semi'/'full' opt into acting and are normally set per
+  // instance, not globally. See lib/instanceHealthWatch.js (LEVELS).
+  watchdogLevel: 'alert',
 };
 
 function get(file = settingsFile()) {
