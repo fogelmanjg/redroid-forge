@@ -6,6 +6,7 @@ const meminfoFix = require('../lib/meminfoFix');
 const cpuFix = require('../lib/cpuFix');
 const psiFix = require('../lib/psiFix');
 const androidRestartWatch = require('../lib/androidRestartWatch');
+const instanceHealthWatch = require('../lib/instanceHealthWatch');
 const crashLogs = require('../lib/crashLogs');
 const videoSessions = require('../lib/videoSessions');
 const appMemory = require('../lib/appMemory');
@@ -2068,6 +2069,56 @@ function startAndroidRestartWatch() {
   return watch;
 }
 
+// #81 piece 3: the host-side health watch -- detect + alert on a wedged instance (container Up but
+// Android dead), the gap the androidRestartWatch above cannot see because it only probes through
+// exec. Default behaviour, no actions: it records the diagnosis on the instance (`health`) and logs.
+// Started once from server.js.
+function startInstanceHealthWatch() {
+  const watch = instanceHealthWatch.createHealthWatch({
+    async listRunning() {
+      const out = [];
+      for (const instance of store.readAll()) {
+        if (!instance.containerId || instance.locked) continue;
+        try {
+          const info = await runtime.inspect(instance.containerId);
+          if (info.State.Status === 'running') out.push({ instance, startedAt: info.State.StartedAt });
+        } catch { /* gone */ }
+      }
+      return out;
+    },
+    // The timed getprop probe -- the one fact that must come from inside the container. A hard
+    // timeout means a wedged instance's hung exec cannot stall the watch.
+    async probe(instance) {
+      try {
+        const out = await runtime.exec(instance.containerId, ['getprop', 'sys.boot_completed'], 10000);
+        return { probeAnswered: true, bootCompleted: String(out).trim().startsWith('1') };
+      } catch {
+        return { probeAnswered: false, bootCompleted: false };
+      }
+    },
+    // The host-side snapshot, from the privileged helper. If the helper is not reachable it throws
+    // HELPER_UNAVAILABLE and the watch skips the instance this tick (never guesses a wedge blind).
+    async snapshot(instance) {
+      const r = await forgeHelper.instanceHealthSnapshot(instance.containerId, instance.adbPort);
+      return r.snapshot;
+    },
+    // Per-instance watchdog level (piece 3b/5 will make it settable; default is detect-only).
+    getLevel: (instance) => instance.watchdogLevel || instanceHealthWatch.DEFAULT_LEVEL,
+    // Persist (or clear) the health field the UI shows.
+    onDiagnosis(instance, d) {
+      const current = store.get(instance.id);
+      if (!current) return;
+      if (d === null) {
+        if (current.health) { const next = { ...current }; delete next.health; store.upsert(next); }
+        return;
+      }
+      store.upsert({ ...current, health: { status: d.status, reasons: d.reasons, actions: d.actions, level: d.level, at: d.at } });
+    },
+  });
+  watch.start();
+  return watch;
+}
+
 // #54: every instance with a memory limit gets the video-session headroom on top of it, live
 // (Docker's Update API, no restart). At startup -- instances created before 1.1.0 -- and after
 // the headroom setting changes. Returns how many containers were changed.
@@ -2113,4 +2164,5 @@ module.exports.applyVideoHeadroom = applyVideoHeadroom;
 module.exports.requiredModuleIdsFor = requiredModuleIdsFor;
 module.exports.reattachRunningInstances = reattachRunningInstances;
 module.exports.startAndroidRestartWatch = startAndroidRestartWatch;
+module.exports.startInstanceHealthWatch = startInstanceHealthWatch;
 module.exports.handleExternalStart = handleExternalStart;

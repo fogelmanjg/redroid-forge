@@ -146,6 +146,7 @@ require('./lib/externalStartWatcher').start(require('./routes/instances').handle
 // An Android that restarts on its own inside a running container (system_server died) gets the
 // whole instance restarted, so everything set up at start comes back (lib/androidRestartWatch.js).
 require('./routes/instances').startAndroidRestartWatch();
+require('./routes/instances').startInstanceHealthWatch();
 require('./routes/instances').startVideoSessionTracker();
 require('./routes/instances').applyVideoHeadroom().catch((e) => console.warn(`[videoMemory] ${e.message}`));
 
