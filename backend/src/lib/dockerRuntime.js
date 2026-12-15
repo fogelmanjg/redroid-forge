@@ -164,10 +164,43 @@ async function stop(containerId, { graceSeconds } = {}) {
   });
 }
 
+// #80: restarting a WEDGED instance (container Up but Android hung -- SIGTERM ignored) makes the
+// daemon SIGKILL it and can report a leftover/zombie process, yet the restart itself succeeds: the
+// container comes back up. That transient teardown noise must NOT surface as an error -- on a wedged
+// instance a clean recovery is exactly what the user wants to see. So: if restart() throws but the
+// container ends up running (or a follow-up start brings it up), treat it as a forced-but-successful
+// restart; only a container that genuinely fails to come back is a real error. Takes a container
+// object (like readLogs) so the end-state logic is unit-testable without a real daemon.
+async function restartContainer(container, { onForced } = {}) {
+  try {
+    await container.restart();
+    return { forced: false };
+  } catch (e) {
+    // The restart threw. Did the container come back up anyway?
+    let running = false;
+    try {
+      const info = await container.inspect();
+      running = !!(info && info.State && info.State.Running);
+    } catch { /* inspect failed too -> fall through to the start attempt / real error */ }
+    if (!running) {
+      // The stop half may have succeeded and the start half not -- try to start it once.
+      try { await container.start(); running = true; }
+      catch (startErr) { if (startErr.statusCode === 304) running = true; /* else: genuinely down */ }
+    }
+    if (!running) throw e; // it really failed to come back -- a real error
+    if (onForced) { try { onForced(e); } catch { /* best effort */ } }
+    return { forced: true, reason: e.message };
+  }
+}
+
 async function restart(containerId) {
   expectStart(containerId);
   try {
-    await docker.getContainer(containerId).restart();
+    return await restartContainer(docker.getContainer(containerId), {
+      onForced: (e) => console.warn(
+        `[dockerRuntime] forced restart of ${containerId} (Android unresponsive); the container is back up. ` +
+        `Transient teardown error ignored: ${e.message}`),
+    });
   } catch (e) {
     expectedStarts.delete(String(containerId));
     throw e;
@@ -349,7 +382,7 @@ async function runEphemeral(image, cmd, binds, timeoutMs = 30000) {
 }
 
 module.exports = {
-  docker, listLocalImageTags, create, start, stop, restart, remove, removeVolume, rename,
+  docker, listLocalImageTags, create, start, stop, restart, restartContainer, remove, removeVolume, rename,
   inspect, inspectVolume, getImageDigest, getPid, getBridgeIp, exec, runEphemeral,
   readLogs, readFile, writeFile, updateResources, expectStart, consumeExpectedStart,
 };
