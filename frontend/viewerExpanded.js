@@ -11,8 +11,8 @@
 // plan's own "acción explícita, independiente del toggle de la live preview"), never something that
 // should come back on its own after a reload.
 const ViewerExpanded = (() => {
-  let state = null; // { instanceId, ws, overlay, canvas, ctx, videoDecoder, audioDecoder,
-  // audioCtx, nextAudioStartTime, pendingConfigPayload, activePointerId, textInput }
+  let state = null; // { instanceId, ws, overlay, canvas, ctx, videoDec, audioDecoder,
+  // audioCtx, nextAudioStartTime, activePointerId, textInput }
 
   // Android keycodes (frameworks/base/core/java/android/view/KeyEvent.java) this bar needs --
   // not re-deriving them from anywhere else, they are fixed OS constants.
@@ -26,100 +26,29 @@ const ViewerExpanded = (() => {
     return `${proto}://${location.host}/api/instances/${encodeURIComponent(instanceId)}/viewer/full`;
   }
 
-  // Finds the first NAL unit of a given type in an Annex B byte stream (start codes
-  // 00 00 01 / 00 00 00 01 between units) and returns its payload (header byte included, so
-  // byte 0 of the result is the NAL header -- callers that need profile/level skip past it
-  // themselves). Only used once, at VideoDecoder.configure() time, to build a real codec string
-  // instead of guessing one -- see buildAvcCodecString below.
-  function findNal(buf, nalType) {
-    let i = 0;
-    while (i < buf.length - 3) {
-      if (buf[i] === 0 && buf[i + 1] === 0 && (buf[i + 2] === 1 || (buf[i + 2] === 0 && buf[i + 3] === 1))) {
-        const start = i + (buf[i + 2] === 1 ? 3 : 4);
-        let end = buf.length;
-        for (let j = start; j < buf.length - 3; j++) {
-          if (buf[j] === 0 && buf[j + 1] === 0 && (buf[j + 2] === 1 || (buf[j + 2] === 0 && buf[j + 3] === 1))) { end = j; break; }
-        }
-        if (start < buf.length && (buf[start] & 0x1f) === nalType) return buf.subarray(start, end);
-        i = end;
-      } else {
-        i += 1;
-      }
-    }
-    return null;
-  }
-
-  // avc1.PPCCLL (profile_idc, constraint flags, level_idc -- all hex), read straight off the real
-  // SPS this device sent, not assumed: per the plan, "no asumir un valor fijo". Falls back to a
-  // common Baseline/4.1 string (what this project's own test instance negotiates, confirmed live)
-  // only if no SPS is found at all, which should not happen given scrcpy always sends one.
-  function buildAvcCodecString(configPayload) {
-    const sps = findNal(configPayload, 7);
-    if (!sps || sps.length < 4) return 'avc1.42C029';
-    const hex = (b) => b.toString(16).padStart(2, '0').toUpperCase();
-    return `avc1.${hex(sps[1])}${hex(sps[2])}${hex(sps[3])}`;
-  }
-
-  function configureVideoDecoder(st, firstPayload) {
-    const codec = buildAvcCodecString(firstPayload);
-    st.videoDecoder = new VideoDecoder({
-      output: (frame) => {
+  // The H.264 decode state machine (configure, config-packet buffering, keyframe replay, and the
+  // #82 hardware->software fallback) lives in videoDecoderManager.js, DOM-free and unit-tested. The
+  // only DOM it needs is drawing a decoded frame to the canvas, handed in here as onFrame; the
+  // manager closes the frame afterwards. Created lazily on the first video packet so it has the
+  // session's canvas.
+  function ensureVideoDecoder(st) {
+    if (st.videoDec) return st.videoDec;
+    st.videoDec = VideoDecoderManager.createVideoDecoderManager({
+      onFrame: (frame) => {
         if (st.canvas.width !== frame.displayWidth || st.canvas.height !== frame.displayHeight) {
           st.canvas.width = frame.displayWidth;
           st.canvas.height = frame.displayHeight;
         }
         st.ctx.drawImage(frame, 0, 0);
-        frame.close();
       },
-      error: (e) => console.error('ViewerExpanded video decode error:', e),
     });
-    try {
-      st.videoDecoder.configure({ codec, avc: { format: 'annexb' }, optimizeForLatency: true });
-    } catch (e) {
-      console.error('ViewerExpanded: VideoDecoder.configure failed', e);
-    }
+    return st.videoDec;
   }
 
-  // scrcpy-server sends the SPS/PPS as a separate, non-keyframe "config" packet (flags bit1, set
-  // by backend/src/routes/viewerExpanded.js from protocol.js's own isConfig), and never repeats
-  // it before the IDR frame that follows (confirmed live, Paso A probe: packet #1 isConfig
-  // size=32, packet #2 the real 15KB keyframe) -- so a config packet is buffered rather than
-  // decoded on its own, and prepended to the NEXT packet's payload instead, giving the decoder
-  // one self-contained Annex B access unit (SPS+PPS immediately followed by the frame data)
-  // exactly the way `avc: {format:'annexb'}` expects to see one. Handled generically (not just
-  // for the very first packet) -- scrcpy-server can send a fresh config packet later too (e.g. a
-  // resolution change).
   function handleVideoPacket(st, flags, pts, payload) {
     const isKeyFrame = !!(flags & 0x01);
     const isConfig = !!(flags & 0x02);
-    if (isConfig) {
-      // A config packet AFTER the decoder exists means the stream restarted with new parameters --
-      // a rotation (1.0.0-beta.2's rotate button) restarts it at the swapped size. The decoder
-      // was configured with the old SPS's codec string; rather than trust every browser to follow
-      // an in-band resolution change, close it and configure a fresh one from this config.
-      if (st.videoDecoderConfigured) {
-        try { st.videoDecoder.close(); } catch (e) { /* already closed/errored */ }
-        st.videoDecoder = null;
-        st.videoDecoderConfigured = false;
-      }
-      st.pendingConfigPayload = st.pendingConfigPayload
-        ? new Uint8Array([...st.pendingConfigPayload, ...payload]) : payload;
-      return;
-    }
-    let data = payload;
-    if (st.pendingConfigPayload) {
-      data = new Uint8Array(st.pendingConfigPayload.length + payload.length);
-      data.set(st.pendingConfigPayload, 0);
-      data.set(payload, st.pendingConfigPayload.length);
-      st.pendingConfigPayload = null;
-    }
-    if (!st.videoDecoderConfigured) {
-      configureVideoDecoder(st, data);
-      st.videoDecoderConfigured = true;
-    }
-    try {
-      st.videoDecoder.decode(new EncodedVideoChunk({ type: isKeyFrame ? 'key' : 'delta', timestamp: pts, data }));
-    } catch (e) { console.error('ViewerExpanded: video decode() threw', e); }
+    ensureVideoDecoder(st).handlePacket(isKeyFrame, isConfig, pts, payload);
   }
 
   function configureAudioDecoder(st) {
@@ -446,9 +375,7 @@ const ViewerExpanded = (() => {
     if (typeof window.VideoDecoder !== 'function') { openUnsupported(instanceId); return; }
 
     const st = buildOverlay(instanceId);
-    st.pendingConfigPayload = null;
-    st.videoDecoder = null;
-    st.videoDecoderConfigured = false;
+    st.videoDec = null;
     st.audioDecoder = null;
     st.audioDecoderReady = false;
     st.audioDecoderConfiguring = false;
@@ -482,7 +409,7 @@ const ViewerExpanded = (() => {
     state = null;
     if (st.onBlur) { st.onBlur(); window.removeEventListener('blur', st.onBlur); } // no key left held down
     try { st.ws?.close(); } catch (e) { /* already closing/closed */ }
-    try { st.videoDecoder?.close(); } catch (e) { /* already closed/errored */ }
+    try { st.videoDec?.close(); } catch (e) { /* already closed/errored */ }
     try { st.audioDecoder?.close(); } catch (e) { /* already closed/errored */ }
     try { st.audioCtx?.close(); } catch (e) { /* best effort */ }
     if (document.fullscreenElement === st.overlay) document.exitFullscreen().catch(() => {});
