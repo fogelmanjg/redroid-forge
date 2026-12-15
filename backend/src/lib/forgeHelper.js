@@ -99,10 +99,18 @@ async function launcherFwSweep(opts = {}) { return request({ op: 'launcher-fw-sw
 // #71 piece 4 (mover 2): existence + world-accessibility of host legacy binder nodes.
 async function binderCheckNodes(paths, opts = {}) { return request({ op: 'binder-check-nodes', paths }, opts); }
 
+// #81 piece 2: the host-side health snapshot for one instance (system_server state/binder-D, stuck
+// <pre-initialized>, hung adb/screencap/dumpsys clients for its adb port). Read-only; the forge
+// merges it with its own timed getprop probe and runs instanceHealth.diagnose().
+async function instanceHealthSnapshot(container, adbPort, opts = {}) {
+  return request({ op: 'instance-health-snapshot', container, adbPort }, opts);
+}
+
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning,
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
   hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes,
+  instanceHealthSnapshot,
 };

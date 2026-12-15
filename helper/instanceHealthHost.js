@@ -1,0 +1,136 @@
+'use strict';
+
+// #81 piece 2 -- the HOST-side gatherer for the instance health watchdog, on the privileged helper
+// (not in the forge). The forge's own container is unprivileged (#71) and cannot read the host's
+// /proc or another container's process tree; this helper can, as root, behind a closed op list --
+// the same split as apply-limits / load-apparmor. It never ACTS here: it only observes and returns a
+// snapshot. The forge adds the one fact that must come through Docker (the timed `getprop
+// sys.boot_completed` probe) and runs the pure instanceHealth.diagnose() on the merged snapshot. The
+// escalation itself (kill/restart) is a later, separately-gated op.
+//
+// Why from the host: a wedged instance's Android stops answering `docker exec`, so anything that
+// probes through exec cannot even tell it is wedged. system_server's state, a stuck binder thread,
+// and the forge's own hung screencap/adb/dumpsys clients are all visible from the host and nowhere
+// else once Android is dead.
+//
+// Observed, per instance:
+//   - system_server: present?, main state, and whether any of its THREADS is stuck in D
+//     (uninterruptible sleep -- a system_server thread in D while getprop hangs is the binder-wedge
+//     signature; proving the stack is binder needs deeper inspection, so D-on-a-thread is the flag).
+//   - apps stuck <pre-initialized>: zygote children that never finished starting.
+//   - hung host-side helpers: the forge's own `adb`/`screencap`/`dumpsys` clients for this instance's
+//     adb port, by elapsed time -- a 3-hour screencap is the thing that leaked in the real incident.
+// CPU share is intentionally left out of this piece (a single sample is meaningless; "sustained high
+// %sys" is the caller's job across polls) -- diagnose() treats cpu as optional.
+
+const { execFile } = require('child_process');
+const fs = require('fs');
+
+const CONTAINER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/; // a docker name/id -- nothing that is an arg/path
+const PORT_RE = /^\d{1,5}$/;
+
+function bad(message) { const e = new Error(message); e.code = 'IH_BAD_REQUEST'; return e; }
+
+// `docker top <c> -eo pid,stat,etimes,args` -> [{ pid, stat, ageMs, args }]. The first line is the
+// header; each row is pid, stat, etimes (elapsed SECONDS, integer) then args (which may contain
+// spaces, so it is the whole rest of the line).
+function parseDockerTop(output) {
+  const lines = String(output || '').split('\n').map((l) => l.trimEnd()).filter((l) => l.trim());
+  if (lines.length <= 1) return [];
+  const rows = [];
+  for (const line of lines.slice(1)) { // drop the header
+    const m = /^\s*(\d+)\s+(\S+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!m) continue;
+    rows.push({ pid: Number(m[1]), stat: m[2], ageMs: Number(m[3]) * 1000, args: m[4] });
+  }
+  return rows;
+}
+
+function findSystemServer(rows) {
+  // Android's system_server runs as `system_server` (exact arg) -- not zygote, not an app process.
+  return rows.find((r) => / system_server\b/.test(` ${r.args}`)) || null;
+}
+
+function findPreInitialized(rows) {
+  // A zygote child that never got a real process name is still `<pre-initialized>`.
+  return rows.filter((r) => r.args.includes('<pre-initialized>')).map((r) => ({ ageMs: r.ageMs }));
+}
+
+// `ps -eo pid,etimes,args --no-headers` (host) -> the forge's hung clients FOR THIS INSTANCE. A host
+// adb client for this instance names its `host:port` in argv; screencap/dumpsys ride on top of that
+// (`adb -s 127.0.0.1:5700 exec-out screencap -p`). Match the port AND an adb-ish verb so an
+// unrelated process that merely contains the number is not swept in. Ages are returned raw; the age
+// threshold ("older than this is stuck") is diagnose()'s to apply.
+function findHungHelpers(psOutput, adbPort) {
+  const port = String(adbPort);
+  const verb = /\b(screencap|dumpsys|exec-out|exec-in|shell)\b/;
+  const out = [];
+  for (const line of String(psOutput || '').split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!m) continue;
+    const args = m[3];
+    if (!/\badb\b/.test(args)) continue;             // an adb client...
+    if (!args.includes(`:${port}`)) continue;         // ...for THIS instance's adb endpoint...
+    if (!verb.test(args)) continue;                   // ...doing a known adb op.
+    out.push({ cmd: args, ageMs: Number(m[2]) * 1000 });
+  }
+  return out;
+}
+
+function createInstanceHealthHost({
+  run = (file, args) => new Promise((resolve, reject) => {
+    execFile(file, args, { maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(String(stdout))));
+  }),
+  // States of all threads of a host pid (reads /proc/<pid>/task/<tid>/stat, field 3). Injectable.
+  readThreadStates = async (pid) => {
+    const tids = await fs.promises.readdir(`/proc/${pid}/task`);
+    const states = [];
+    for (const tid of tids) {
+      try {
+        const stat = await fs.promises.readFile(`/proc/${pid}/task/${tid}/stat`, 'utf8');
+        // stat: "pid (comm) STATE ..." -- comm may contain spaces/parens, so split after the last ')'.
+        const after = stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/);
+        if (after[0]) states.push(after[0]);
+      } catch { /* the thread went away mid-read -- ignore */ }
+    }
+    return states;
+  },
+} = {}) {
+  async function snapshot({ containerId, adbPort } = {}) {
+    if (!containerId || !CONTAINER_RE.test(containerId)) throw bad(`invalid containerId ${JSON.stringify(containerId)}`);
+    if (adbPort != null && !PORT_RE.test(String(adbPort))) throw bad('invalid adbPort');
+
+    let rows;
+    try {
+      rows = parseDockerTop(await run('docker', ['top', containerId, '-eo', 'pid,stat,etimes,args']));
+    } catch {
+      // `docker top` fails if the container is not running -- then there is nothing to diagnose as
+      // wedged (a stopped instance is not wedged). Report an empty process view.
+      return { systemServer: null, preInitialized: [], hungHelpers: [], containerRunning: false };
+    }
+
+    const ssRow = findSystemServer(rows);
+    let systemServer = null;
+    if (ssRow) {
+      let binderDState = /^D/.test(ssRow.stat); // the main process already in D
+      if (!binderDState) {
+        try { binderDState = (await readThreadStates(ssRow.pid)).includes('D'); } catch { /* best effort */ }
+      }
+      systemServer = { present: true, state: ssRow.stat[0], binderDState, ageMs: ssRow.ageMs };
+    } else {
+      systemServer = { present: false };
+    }
+
+    let hungHelpers = [];
+    if (adbPort != null) {
+      try { hungHelpers = findHungHelpers(await run('ps', ['-eo', 'pid,etimes,args', '--no-headers']), adbPort); }
+      catch { /* ps missing/failed -- just omit helper detection */ }
+    }
+
+    return { systemServer, preInitialized: findPreInitialized(rows), hungHelpers, containerRunning: true };
+  }
+
+  return { snapshot };
+}
+
+module.exports = { createInstanceHealthHost, parseDockerTop, findSystemServer, findPreInitialized, findHungHelpers, CONTAINER_RE };
