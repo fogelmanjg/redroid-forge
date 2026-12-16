@@ -89,6 +89,15 @@ test('snapshot: container not running (docker top fails) -> empty view, not wedg
   assert.deepStrictEqual(snap, { systemServer: null, preInitialized: [], hungHelpers: [], containerRunning: false });
 });
 
+test('snapshot: docker top returns nothing (flaky) -> observed:false, NOT a wedge', async () => {
+  // A running container always has init/zygote/dozens of procs; zero rows = observation failure.
+  for (const out of ['', 'PID                 STAT                ELAPSED             COMMAND']) {
+    const host = createInstanceHealthHost({ run: async () => out, readThreadStates: async () => [] });
+    const snap = await host.snapshot({ containerId: 'c', adbPort: 5700 });
+    assert.deepStrictEqual(snap, { observed: false });
+  }
+});
+
 test('snapshot: missing system_server -> present:false', async () => {
   const top = 'PID STAT ELAPSED COMMAND\n1 Ss 10 /init\n2 S 9 zygote64';
   const host = createInstanceHealthHost({ run: async () => top, readThreadStates: async () => [] });

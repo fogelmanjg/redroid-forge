@@ -85,6 +85,24 @@ test('helper unavailable: skips, never guesses a wedge from the probe alone', as
   assert.strictEqual(h.diagnoses.length, 0);
 });
 
+test('observed:false (docker top glitched) is skipped, state preserved, never a false wedge', async () => {
+  let obs = false; // first return "not observed", then a real wedge
+  const h = harness({
+    probe: async () => WEDGED_PROBE,
+    snapshot: async () => (obs ? WEDGED_SNAP : { observed: false }),
+  });
+  await h.watch.tick(); // observed:false -> skip, no streak
+  await h.watch.tick(); // observed:false -> skip
+  assert.strictEqual(h.alerts.length, 0, 'a glitch never raises an alert');
+  assert.strictEqual(h.diagnoses.length, 0);
+  // now real wedge: still needs CONFIRM_CHECKS consecutive REAL polls (the skips did not count)
+  obs = true;
+  await h.watch.tick(); // streak 1
+  assert.strictEqual(h.alerts.length, 0, 'the earlier skips did not pre-load the streak');
+  await h.watch.tick(); // streak 2 -> confirmed
+  assert.strictEqual(h.alerts.length, 1);
+});
+
 test('stopped container (not running) is not wedged', async () => {
   const h = harness({
     probe: async () => WEDGED_PROBE,

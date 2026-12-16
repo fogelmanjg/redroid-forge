@@ -116,6 +116,12 @@ function createInstanceHealthHost({
       // wedged (a stopped instance is not wedged). Report an empty process view.
       return { systemServer: null, preInitialized: [], hungHelpers: [], containerRunning: false };
     }
+    // `docker top` is flaky: it intermittently returns an EMPTY list (or "Couldn't find PID field in
+    // ps output") even for a healthy container (seen live, 15/12/2026). A genuinely running container
+    // -- even a WEDGED one -- always has init/zygote and dozens of processes; only system_server is
+    // gone on a wedge. So zero rows means we could not observe this tick, NOT that Android is dead.
+    // Signal that so the caller skips, instead of mistaking a glitch for a missing system_server.
+    if (!rows.length) return { observed: false };
 
     const ssRow = findSystemServer(rows);
     let systemServer = null;

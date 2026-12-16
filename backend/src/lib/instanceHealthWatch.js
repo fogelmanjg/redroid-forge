@@ -105,6 +105,9 @@ function createHealthWatch({
         if (e && e.code === 'HELPER_UNAVAILABLE') return;
         return;
       }
+      // Could not observe this tick (docker top glitched -- it is flaky, returns empty at random):
+      // skip without touching state, so a transient glitch is never mistaken for a wedge.
+      if (snap && snap.observed === false) return;
       // A stopped container is not wedged; nothing to diagnose.
       if (snap && snap.containerRunning === false) { clear(instance); return; }
 
