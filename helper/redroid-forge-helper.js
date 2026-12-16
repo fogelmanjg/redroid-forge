@@ -331,6 +331,16 @@ async function instanceHealthSnapshot(req, deps = {}) {
   const rt = deps.runtime || instanceHealth();
   return { snapshot: await rt.snapshot({ containerId: req.container, adbPort: req.adbPort }) };
 }
+// #81 piece 4 (actions): reap the instance's hung adb helpers / soft-restart its system_server. The
+// helper re-derives the targets host-side (never a PID from the forge) and re-validates every field.
+async function instanceKillHelpers(req, deps = {}) {
+  const rt = deps.runtime || instanceHealth();
+  return rt.killHelpers({ containerId: req.container, adbPort: req.adbPort, minAgeMs: req.minAgeMs });
+}
+async function instanceRestartSystemServer(req, deps = {}) {
+  const rt = deps.runtime || instanceHealth();
+  return rt.restartSystemServer({ containerId: req.container });
+}
 
 const OPS = {
   ping: async () => ({ version: VERSION }),
@@ -361,6 +371,8 @@ const OPS = {
   'launcher-fw-sweep': launcherFwSweep,
   'binder-check-nodes': binderCheckNodes,
   'instance-health-snapshot': instanceHealthSnapshot,
+  'instance-kill-helpers': instanceKillHelpers,
+  'instance-restart-system-server': instanceRestartSystemServer,
 };
 
 async function handle(reqRaw) {

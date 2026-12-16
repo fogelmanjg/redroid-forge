@@ -2127,6 +2127,15 @@ function startInstanceHealthWatch() {
     // 'alert' = detect-only). Read fresh each tick so a change takes effect without a restart.
     getLevel: (instance) => instanceHealthWatch.normalizeLevel(
       instance.watchdogLevel || settings.get().watchdogLevel || instanceHealthWatch.DEFAULT_LEVEL),
+    // #81 piece 4: the recovery actions, gated by the level above. Dormant by default -- with every
+    // instance at 'alert' none of these ever runs. killHelpers/restartSystemServer go through the
+    // privileged helper (root, host-side, re-derived targets); restartContainer is the forge's own
+    // full restart (the same one androidRestartWatch uses).
+    actions: {
+      killHelpers: (instance) => forgeHelper.instanceKillHelpers(instance.containerId, instance.adbPort),
+      restartSystemServer: (instance) => forgeHelper.instanceRestartSystemServer(instance.containerId),
+      restartContainer: (instance) => restartInstanceRuntime(store.get(instance.id) || instance),
+    },
     // Persist (or clear) the health field the UI shows.
     onDiagnosis(instance, d) {
       const current = store.get(instance.id);

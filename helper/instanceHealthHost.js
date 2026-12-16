@@ -72,15 +72,23 @@ function findHungHelpers(psOutput, adbPort) {
     if (!/\badb\b/.test(args)) continue;             // an adb client...
     if (!args.includes(`:${port}`)) continue;         // ...for THIS instance's adb endpoint...
     if (!verb.test(args)) continue;                   // ...doing a known adb op.
-    out.push({ cmd: args, ageMs: Number(m[2]) * 1000 });
+    out.push({ pid: Number(m[1]), cmd: args, ageMs: Number(m[2]) * 1000 });
   }
   return out;
 }
+
+// The floor under any caller-requested "kill helpers older than" age -- so the forge can never ask
+// this helper to kill a fresh, legitimately-running screencap. 60s is already far above a healthy
+// capture (sub-second).
+const KILL_HELPER_MIN_AGE_MS = 60 * 1000;
 
 function createInstanceHealthHost({
   run = (file, args) => new Promise((resolve, reject) => {
     execFile(file, args, { maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(String(stdout))));
   }),
+  // Send a signal to a host pid. Injectable for tests. The helper runs as root, so it can signal the
+  // forge's adb clients and the container's system_server alike.
+  kill = (pid, signal) => process.kill(pid, signal),
   // States of all threads of a host pid (reads /proc/<pid>/task/<tid>/stat, field 3). Injectable.
   readThreadStates = async (pid) => {
     const tids = await fs.promises.readdir(`/proc/${pid}/task`);
@@ -130,7 +138,38 @@ function createInstanceHealthHost({
     return { systemServer, preInitialized: findPreInitialized(rows), hungHelpers, containerRunning: true };
   }
 
-  return { snapshot };
+  // #81 piece 4 (action): reap the forge's own hung adb/screencap/dumpsys clients for this instance.
+  // The targets are RE-DERIVED here from the live `ps` (never trusting a PID from the forge), and
+  // only those older than max(minAgeMs, the floor) are killed -- a fresh capture is never touched.
+  async function killHelpers({ containerId, adbPort, minAgeMs } = {}) {
+    if (!containerId || !CONTAINER_RE.test(containerId)) throw bad(`invalid containerId ${JSON.stringify(containerId)}`);
+    if (adbPort == null || !PORT_RE.test(String(adbPort))) throw bad('invalid adbPort');
+    const floor = Math.max(KILL_HELPER_MIN_AGE_MS, Number.isFinite(minAgeMs) ? minAgeMs : 0);
+    const helpers = findHungHelpers(await run('ps', ['-eo', 'pid,etimes,args', '--no-headers']), adbPort)
+      .filter((h) => h.ageMs >= floor);
+    const killed = [];
+    for (const h of helpers) {
+      try { kill(h.pid, 'SIGKILL'); killed.push(h.pid); } catch { /* already gone */ }
+    }
+    return { killed };
+  }
+
+  // #81 piece 4 (action): the surgical soft restart -- kill the container's system_server (re-derived
+  // from the live `docker top`, never a PID from the forge) so Android's init respawns it. This is
+  // what recovered the real wedge without tearing down the container. A container restart (the last
+  // resort) is the forge's own job (it already owns runtime.restart), not this helper's.
+  async function restartSystemServer({ containerId } = {}) {
+    if (!containerId || !CONTAINER_RE.test(containerId)) throw bad(`invalid containerId ${JSON.stringify(containerId)}`);
+    let rows;
+    try { rows = parseDockerTop(await run('docker', ['top', containerId, '-eo', 'pid,stat,etimes,args'])); }
+    catch { throw bad('container not running'); }
+    const ss = findSystemServer(rows);
+    if (!ss) return { killed: null, note: 'no system_server to restart' };
+    try { kill(ss.pid, 'SIGKILL'); return { killed: ss.pid }; }
+    catch (e) { throw bad(`could not signal system_server (pid ${ss.pid}): ${e.message}`); }
+  }
+
+  return { snapshot, killHelpers, restartSystemServer };
 }
 
 module.exports = { createInstanceHealthHost, parseDockerTop, findSystemServer, findPreInitialized, findHungHelpers, CONTAINER_RE };

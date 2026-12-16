@@ -32,6 +32,9 @@ const LEVELS = ['alert', 'semi', 'full'];
 const DEFAULT_LEVEL = 'alert';
 function normalizeLevel(v) { return LEVELS.includes(v) ? v : DEFAULT_LEVEL; }
 
+const ACTIONS = instanceHealth.ACTIONS;
+const RESTART_SETTLE_MS = 2 * POLL_MS; // after a system_server restart, wait before escalating to a container restart
+
 function createHealthWatch({
   listRunning,                 // async () => [{ instance, startedAt }]
   probe,                       // async (instance) => { probeAnswered, bootCompleted }
@@ -39,13 +42,51 @@ function createHealthWatch({
   getLevel = () => DEFAULT_LEVEL, // (instance) => the instance's watchdog level
   onDiagnosis = () => {},      // (instance, diagnosis|null) => persist the health field (null = clear)
   onAlert = () => {},          // (instance, diagnosis) => first time it is confirmed wedged
+  // #81 piece 4: the recovery actions, gated by level. Default no-ops so the watch is inert unless
+  // an instance is set to 'semi'/'full' AND real actions are wired in. killHelpers/restartSystemServer
+  // go through the privileged helper; restartContainer is the forge's own runtime.restart.
+  actions = {},
   diagnoseFn = instanceHealth.diagnose,
   now = () => Date.now(),
+  restartSettleMs = RESTART_SETTLE_MS,
   log = (m) => console.log(`[instanceHealthWatch] ${m}`),
 } = {}) {
-  // instance id -> { wedgedStreak, alerted } -- sustained-state tracking across polls.
+  const killHelpers = actions.killHelpers || (async () => {});
+  const restartSystemServer = actions.restartSystemServer || (async () => {});
+  const restartContainer = actions.restartContainer || (async () => {});
+
+  // instance id -> { wedgedStreak, alerted, reaped, ssRestarted, ssAt, containerRestarted } --
+  // sustained-state + per-episode escalation tracking across polls.
   const seen = new Map();
   const busy = new Set();
+
+  async function runAction(name, instance, fn) {
+    log(`"${instance.name}": watchdog action -> ${name}`);
+    try { await fn(); } catch (e) { log(`"${instance.name}": action ${name} failed: ${e.message}`); }
+  }
+
+  // One escalation step per confirmed-wedge tick, least-invasive first, bounded by the level. Mutates
+  // the episode record `ep` to remember what has already been tried this episode.
+  async function escalate(instance, diagnosis, level, ep) {
+    const applies = (a) => (diagnosis.actions || []).includes(a);
+    // semi + full: reap hung host-side helpers (cheap, reversible). Once per episode.
+    if ((level === 'semi' || level === 'full') && applies(ACTIONS.KILL_HUNG_HELPERS) && !ep.reaped) {
+      ep.reaped = true;
+      await runAction(ACTIONS.KILL_HUNG_HELPERS, instance, () => killHelpers(instance));
+      return;
+    }
+    if (level !== 'full') return; // 'semi' never restarts system_server or the container -- it alerts
+    // full: soft-restart system_server, then (after a settle, if still wedged) restart the container.
+    if (!ep.ssRestarted) {
+      ep.ssRestarted = true; ep.ssAt = now();
+      await runAction(ACTIONS.RESTART_SYSTEM_SERVER, instance, () => restartSystemServer(instance));
+      return;
+    }
+    if (!ep.containerRestarted && now() - ep.ssAt >= restartSettleMs) {
+      ep.containerRestarted = true;
+      await runAction(ACTIONS.RESTART_CONTAINER, instance, () => restartContainer(instance));
+    }
+  }
 
   async function checkOne({ instance, startedAt }) {
     if (busy.has(instance.id)) return;
@@ -74,23 +115,27 @@ function createHealthWatch({
 
       const prev = seen.get(instance.id) || { wedgedStreak: 0, alerted: false };
       if (diagnosis.status === 'wedged') {
-        const wedgedStreak = prev.wedgedStreak + 1;
-        if (wedgedStreak >= CONFIRM_CHECKS) {
+        const ep = { ...prev, wedgedStreak: prev.wedgedStreak + 1 };
+        if (ep.wedgedStreak >= CONFIRM_CHECKS) {
           onDiagnosis(instance, enriched); // surface it (UI badge) every confirmed poll
-          if (!prev.alerted) {
-            log(`"${instance.name}": wedged -- ${diagnosis.reasons.join('; ')} (level=${level}, detect+alert only)`);
+          if (!ep.alerted) {
+            log(`"${instance.name}": wedged -- ${diagnosis.reasons.join('; ')} (level=${level})`);
             try { onAlert(instance, enriched); } catch { /* alerting never throws into the loop */ }
+            ep.alerted = true;
           }
-          seen.set(instance.id, { wedgedStreak, alerted: true });
-        } else {
-          // Not yet confirmed -- hold, do not surface a possibly-transient wedge.
-          seen.set(instance.id, { wedgedStreak, alerted: false });
+          await escalate(instance, diagnosis, level, ep); // no-op at 'alert'
         }
+        // else: not yet confirmed -- hold, do not surface a possibly-transient wedge.
+        seen.set(instance.id, ep);
       } else {
-        // healthy or booting: clear any prior alert state. Hung helpers on an otherwise-healthy
-        // instance are still worth surfacing (they are a real, if minor, condition).
-        if (diagnosis.actions && diagnosis.actions.length) onDiagnosis(instance, enriched);
-        else if (prev.alerted || prev.wedgedStreak) onDiagnosis(instance, null);
+        // healthy or booting. A hung host-side helper on an otherwise-healthy instance is still worth
+        // surfacing, and worth reaping at semi/full (killHelpers is age-gated + idempotent).
+        if (diagnosis.actions && diagnosis.actions.includes(ACTIONS.KILL_HUNG_HELPERS)) {
+          onDiagnosis(instance, enriched);
+          if (level === 'semi' || level === 'full') await runAction(ACTIONS.KILL_HUNG_HELPERS, instance, () => killHelpers(instance));
+        } else if (prev.alerted || prev.wedgedStreak) {
+          onDiagnosis(instance, null);
+        }
         seen.set(instance.id, { wedgedStreak: 0, alerted: false });
       }
     } finally {
@@ -121,4 +166,4 @@ function createHealthWatch({
   };
 }
 
-module.exports = { createHealthWatch, POLL_MS, CONFIRM_CHECKS, LEVELS, DEFAULT_LEVEL, normalizeLevel };
+module.exports = { createHealthWatch, POLL_MS, CONFIRM_CHECKS, LEVELS, DEFAULT_LEVEL, normalizeLevel, RESTART_SETTLE_MS };

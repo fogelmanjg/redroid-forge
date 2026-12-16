@@ -115,3 +115,108 @@ test('the per-instance level is carried on the diagnosis', async () => {
   await h.watch.tick();
   assert.strictEqual(h.alerts[0].d.level, 'full');
 });
+
+// ---- #81 piece 4: escalation gated by level ----
+
+const WEDGED_SNAP_HELPERS = {
+  systemServer: { present: false }, preInitialized: [],
+  hungHelpers: [{ cmd: 'adb ... screencap', ageMs: 3 * 60 * 60 * 1000 }], containerRunning: true,
+};
+
+function actionHarness({ level, snapshot, now } = {}) {
+  const calls = [];
+  const clock = { t: now || 1_000_000 };
+  const watch = createHealthWatch({
+    listRunning: async () => [{ instance: INSTANCE, startedAt: new Date(clock.t - 60 * 60 * 1000).toISOString() }],
+    probe: async () => WEDGED_PROBE,
+    snapshot: snapshot || (async () => WEDGED_SNAP),
+    getLevel: () => level,
+    onDiagnosis: () => {},
+    onAlert: () => {},
+    actions: {
+      killHelpers: async () => calls.push('kill-hung-helpers'),
+      restartSystemServer: async () => calls.push('restart-system-server'),
+      restartContainer: async () => calls.push('restart-container'),
+    },
+    now: () => clock.t,
+    restartSettleMs: 1000,
+    log: () => {},
+  });
+  return { watch, calls, clock };
+}
+
+test("level 'alert' never acts, even when wedged", async () => {
+  const h = actionHarness({ level: 'alert' });
+  for (let i = 0; i < 5; i++) await h.watch.tick();
+  assert.deepStrictEqual(h.calls, []);
+});
+
+test("level 'semi' reaps hung helpers but never restarts", async () => {
+  const h = actionHarness({ level: 'semi', snapshot: async () => WEDGED_SNAP_HELPERS });
+  for (let i = 0; i < 5; i++) await h.watch.tick();
+  assert.deepStrictEqual([...new Set(h.calls)], ['kill-hung-helpers']);
+  assert.ok(!h.calls.includes('restart-system-server'));
+  assert.ok(!h.calls.includes('restart-container'));
+});
+
+test("level 'semi' with no reapable helper does nothing (alerts only)", async () => {
+  const h = actionHarness({ level: 'semi', snapshot: async () => WEDGED_SNAP });
+  for (let i = 0; i < 5; i++) await h.watch.tick();
+  assert.deepStrictEqual(h.calls, []);
+});
+
+test("level 'full' escalates one step per tick: system_server then, after settle, container", async () => {
+  const h = actionHarness({ level: 'full', snapshot: async () => WEDGED_SNAP });
+  await h.watch.tick(); // streak 1, not confirmed
+  await h.watch.tick(); // confirmed -> restart-system-server
+  assert.deepStrictEqual(h.calls, ['restart-system-server']);
+  await h.watch.tick(); // still wedged, but settle (1000ms) not elapsed -> nothing new
+  assert.deepStrictEqual(h.calls, ['restart-system-server']);
+  h.clock.t += 2000; // past the settle
+  await h.watch.tick(); // -> restart-container
+  assert.deepStrictEqual(h.calls, ['restart-system-server', 'restart-container']);
+  // and it does not loop restarting the container forever
+  h.clock.t += 2000;
+  await h.watch.tick();
+  assert.deepStrictEqual(h.calls, ['restart-system-server', 'restart-container']);
+});
+
+test("level 'full' reaps helpers first, then escalates to system_server", async () => {
+  const h = actionHarness({ level: 'full', snapshot: async () => WEDGED_SNAP_HELPERS });
+  await h.watch.tick(); // streak 1
+  await h.watch.tick(); // confirmed -> kill-hung-helpers (cheapest first)
+  assert.deepStrictEqual(h.calls, ['kill-hung-helpers']);
+  await h.watch.tick(); // -> restart-system-server
+  assert.deepStrictEqual(h.calls, ['kill-hung-helpers', 'restart-system-server']);
+});
+
+test('healthy instance with a hung helper: reaped at semi/full, left alone at alert', async () => {
+  const healthyHelper = {
+    systemServer: { present: true, state: 'S', binderDState: false },
+    preInitialized: [], hungHelpers: [{ cmd: 'adb ... screencap', ageMs: 5 * 60 * 1000 }], containerRunning: true,
+  };
+  const semi = actionHarness({ level: 'semi', snapshot: async () => healthyHelper });
+  // override the probe to healthy
+  const semiWatch = createHealthWatch({
+    listRunning: async () => [{ instance: INSTANCE, startedAt: new Date(Date.now() - 3600000).toISOString() }],
+    probe: async () => ({ probeAnswered: true, bootCompleted: true }),
+    snapshot: async () => healthyHelper,
+    getLevel: () => 'semi',
+    actions: { killHelpers: async () => semi.calls.push('kill-hung-helpers') },
+    log: () => {},
+  });
+  await semiWatch.tick();
+  assert.ok(semi.calls.includes('kill-hung-helpers'));
+
+  const alertCalls = [];
+  const alertWatch = createHealthWatch({
+    listRunning: async () => [{ instance: INSTANCE, startedAt: new Date(Date.now() - 3600000).toISOString() }],
+    probe: async () => ({ probeAnswered: true, bootCompleted: true }),
+    snapshot: async () => healthyHelper,
+    getLevel: () => 'alert',
+    actions: { killHelpers: async () => alertCalls.push('kill-hung-helpers') },
+    log: () => {},
+  });
+  await alertWatch.tick();
+  assert.deepStrictEqual(alertCalls, []);
+});

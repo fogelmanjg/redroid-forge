@@ -105,6 +105,14 @@ async function binderCheckNodes(paths, opts = {}) { return request({ op: 'binder
 async function instanceHealthSnapshot(container, adbPort, opts = {}) {
   return request({ op: 'instance-health-snapshot', container, adbPort }, opts);
 }
+// #81 piece 4 (actions): reap hung helpers / soft-restart system_server, both re-derived host-side
+// by the helper. The container restart (last resort) is the forge's own runtime.restart, not here.
+async function instanceKillHelpers(container, adbPort, minAgeMs, opts = {}) {
+  return request({ op: 'instance-kill-helpers', container, adbPort, minAgeMs }, opts);
+}
+async function instanceRestartSystemServer(container, opts = {}) {
+  return request({ op: 'instance-restart-system-server', container }, opts);
+}
 
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
@@ -112,5 +120,5 @@ module.exports = {
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning,
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
   hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes,
-  instanceHealthSnapshot,
+  instanceHealthSnapshot, instanceKillHelpers, instanceRestartSystemServer,
 };

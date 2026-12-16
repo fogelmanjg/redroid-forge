@@ -101,3 +101,70 @@ test('snapshot: rejects a bad container id and a bad port', async () => {
   await assert.rejects(() => host.snapshot({ containerId: 'bad name;rm -rf' }), /invalid containerId/);
   await assert.rejects(() => host.snapshot({ containerId: 'ok', adbPort: 'nope' }), /invalid adbPort/);
 });
+
+// ---- #81 piece 4: actions ----
+
+const PS_WITH_HUNG = [
+  ' 4321 11000 adb -s 127.0.0.1:5700 exec-out screencap -p', // stuck ~3h
+  ' 4400   10 adb -s 127.0.0.1:5700 exec-out screencap -p',  // fresh (10s)
+  ' 4500 9000 adb -s 127.0.0.1:5999 shell dumpsys',          // another instance
+].join('\n');
+
+test('killHelpers: kills only the stuck helper for this port, never a fresh one', async () => {
+  const killed = [];
+  const host = createInstanceHealthHost({
+    run: async (file) => (file === 'ps' ? PS_WITH_HUNG : ''),
+    kill: (pid, sig) => { assert.strictEqual(sig, 'SIGKILL'); killed.push(pid); },
+    readThreadStates: async () => [],
+  });
+  const r = await host.killHelpers({ containerId: 'redroid-x', adbPort: 5700 });
+  assert.deepStrictEqual(killed, [4321]);         // 4400 is under the 60s floor; 4500 is another port
+  assert.deepStrictEqual(r.killed, [4321]);
+});
+
+test('killHelpers: the min-age floor cannot be lowered below 60s by the caller', async () => {
+  const killed = [];
+  const host = createInstanceHealthHost({
+    run: async (file) => (file === 'ps' ? PS_WITH_HUNG : ''),
+    kill: (pid) => killed.push(pid),
+    readThreadStates: async () => [],
+  });
+  await host.killHelpers({ containerId: 'x', adbPort: 5700, minAgeMs: 0 }); // tries to lower the floor
+  assert.deepStrictEqual(killed, [4321]); // 4400 (10s) still spared
+});
+
+test('killHelpers: rejects a bad container/port', async () => {
+  const host = createInstanceHealthHost({ run: async () => '', kill: () => {}, readThreadStates: async () => [] });
+  await assert.rejects(() => host.killHelpers({ containerId: 'x', adbPort: 'no' }), /invalid adbPort/);
+  await assert.rejects(() => host.killHelpers({ containerId: 'bad;rm', adbPort: 5700 }), /invalid containerId/);
+});
+
+test('restartSystemServer: kills the re-derived system_server pid', async () => {
+  const killed = [];
+  const host = createInstanceHealthHost({
+    run: async (file) => (file === 'docker' ? DOCKER_TOP : ''),
+    kill: (pid, sig) => { assert.strictEqual(sig, 'SIGKILL'); killed.push(pid); },
+    readThreadStates: async () => [],
+  });
+  const r = await host.restartSystemServer({ containerId: 'redroid-cifi' });
+  assert.deepStrictEqual(killed, [12120]);
+  assert.strictEqual(r.killed, 12120);
+});
+
+test('restartSystemServer: no system_server -> nothing killed, reported', async () => {
+  const host = createInstanceHealthHost({
+    run: async () => 'PID STAT ELAPSED COMMAND\n1 Ss 10 /init',
+    kill: () => { throw new Error('should not kill'); },
+    readThreadStates: async () => [],
+  });
+  const r = await host.restartSystemServer({ containerId: 'x' });
+  assert.strictEqual(r.killed, null);
+});
+
+test('restartSystemServer: container not running -> rejects', async () => {
+  const host = createInstanceHealthHost({
+    run: async () => { throw new Error('No such container'); },
+    kill: () => {}, readThreadStates: async () => [],
+  });
+  await assert.rejects(() => host.restartSystemServer({ containerId: 'x' }), /not running/);
+});
