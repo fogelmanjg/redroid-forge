@@ -18,6 +18,13 @@ test('limitValues maps memory (with video headroom) and cpuset; swap is swap-onl
   assert.equal(v['cpuset.cpus'], '4,5,12,13');
 });
 
+test('#81 limitValues maps cpus to cpu.max ("<quota> <period>")', () => {
+  assert.equal(cg.limitValues({ cpus: 2 })['cpu.max'], '200000 100000');
+  assert.equal(cg.limitValues({ cpus: 0.5 })['cpu.max'], '50000 100000');
+  assert.equal(cg.limitValues({ cpus: 1.25 })['cpu.max'], '125000 100000');
+  assert.ok(!('cpu.max' in cg.limitValues({ cpusetCpus: '0' }))); // no cpus -> no cpu.max
+});
+
 test('limitValues with no memory omits memory files; no cpuset omits cpuset', () => {
   assert.deepEqual(cg.limitValues({ cpusetCpus: '0' }), { 'cpuset.cpus': '0' });
   assert.deepEqual(cg.limitValues({}), {});

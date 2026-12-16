@@ -8,6 +8,20 @@ const {
   parseAdbPort,
 } = require('../src/lib/instanceParams');
 
+test('#81 parseResources: cpus (CPU quota, cores) accepts a number or decimal string in range', () => {
+  assert.deepEqual(parseResources({ cpus: 2 }), { cpus: 2 });
+  assert.deepEqual(parseResources({ cpus: '0.5' }), { cpus: 0.5 });
+  assert.deepEqual(parseResources({ cpus: 1.25 }), { cpus: 1.25 });
+  assert.deepEqual(parseResources({ cpus: '' }), {}); // blank = not given
+});
+
+test('#81 parseResources: cpus rejects out-of-range / malformed', () => {
+  assert.throws(() => parseResources({ cpus: 0 }), /cpus.*between/);
+  assert.throws(() => parseResources({ cpus: 0.05 }), /cpus.*between/);
+  assert.throws(() => parseResources({ cpus: 100 }), /cpus.*between/);
+  assert.throws(() => parseResources({ cpus: '2; rm' }), /cpus.*between/);
+});
+
 test('parseResources: empty body -> no limit at all, same behavior as before this existed', () => {
   assert.deepEqual(parseResources({}), {});
   assert.deepEqual(parseResources(), {});

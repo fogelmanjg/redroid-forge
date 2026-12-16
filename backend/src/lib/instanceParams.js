@@ -83,6 +83,18 @@ function parseResources(body = {}) {
     }
     out.swapMb = n;
   }
+  // #81: a real CPU quota (how MUCH CPU), in cores, applied as Docker NanoCpus / cgroup cpu.max --
+  // separate from cpusetCpus (WHICH cores). Without it a cpuset only pins an instance to cores it can
+  // still saturate. A float: 0.5 = half a core, 2 = two cores' worth. Up to two decimals.
+  if (body.cpus !== undefined && body.cpus !== null && body.cpus !== '') {
+    const raw = body.cpus;
+    const ok = (typeof raw === 'number') || (typeof raw === 'string' && /^\d{1,3}(\.\d{1,2})?$/.test(raw));
+    const n = ok ? Number(raw) : NaN;
+    if (!(Number.isFinite(n) && n >= 0.1 && n <= 64)) {
+      throw httpError('"cpus" must be a number between 0.1 and 64 (cores)', 400);
+    }
+    out.cpus = Math.round(n * 100) / 100;
+  }
   return out;
 }
 

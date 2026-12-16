@@ -178,11 +178,12 @@ async function applyDeviceProfile(instanceId, profileValue) {
 // resource limits (HostConfig.Memory/CpusetCpus), the same thing any container orchestrator
 // does -- nothing third-party, nothing touching the host beyond what Docker itself already
 // does for every container, nothing worth a "read and accept" step.
-async function applyResources(instanceId, { memoryMb, swapMb, cpusetCpus }) {
+async function applyResources(instanceId, { memoryMb, swapMb, cpusetCpus, cpus }) {
   const body = {};
   if (memoryMb !== undefined) body.memoryMb = memoryMb;
   if (swapMb !== undefined) body.swapMb = swapMb;
   if (cpusetCpus !== undefined) body.cpusetCpus = cpusetCpus;
+  if (cpus !== undefined) body.cpus = cpus;
   return api(`/instances/${instanceId}/resources`, { method: 'POST', body: JSON.stringify(body) });
 }
 
@@ -557,7 +558,10 @@ function buildResourcesChips(inst) {
     chip.textContent = text;
     return chip;
   };
-  frag.appendChild(mk(`cpu: ${inst.cpusetCpus || t('instances.resources.noLimit')}`));
+  const cpuChip = mk(`cpu: ${inst.cpusetCpus || t('instances.resources.noLimit')}`);
+  // #81: the CPU quota (how much), shown next to the cpuset (which cores).
+  if (inst.cpus) { cpuChip.textContent += ` (${t('instances.resources.maxCores', { n: inst.cpus })})`; cpuChip.title = t('instances.resources.maxCoresHint'); }
+  frag.appendChild(cpuChip);
   const ram = mk(`ram: ${inst.memoryMb ? `${inst.memoryMb}MB` : t('instances.resources.noLimit')}`);
   // #54: the memory added for video sessions, apart from the limit the user chose.
   if (inst.memoryMb && inst.videoMemoryMb) {
@@ -865,6 +869,26 @@ function buildResourcesEditRow(inst, allInstances) {
     panel.appendChild(ramHint);
   }
 
+  // #81: the CPU quota (how much CPU), separate from the cpuset above (which cores). Blank = no cap.
+  const cpuQuotaHeader = document.createElement('div');
+  cpuQuotaHeader.className = 'resources-edit-header';
+  cpuQuotaHeader.textContent = t('instances.resources.cpuQuotaHeader');
+  panel.appendChild(cpuQuotaHeader);
+  const cpuQuotaInput = document.createElement('input');
+  cpuQuotaInput.type = 'number';
+  cpuQuotaInput.min = '0.1';
+  cpuQuotaInput.max = '64';
+  cpuQuotaInput.step = '0.1';
+  cpuQuotaInput.placeholder = t('instances.resources.noLimit');
+  cpuQuotaInput.value = inst.cpus || '';
+  cpuQuotaInput.title = t('instances.resources.cpuQuotaHint');
+  panel.appendChild(cpuQuotaInput);
+  panel.appendChild(document.createTextNode(` ${t('instances.resources.coresUnit')}`));
+  const cpuQuotaHint = document.createElement('div');
+  cpuQuotaHint.className = 'resources-hint';
+  cpuQuotaHint.textContent = t('instances.resources.cpuQuotaHint');
+  panel.appendChild(cpuQuotaHint);
+
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
   applyBtn.className = 'secondary';
@@ -873,16 +897,17 @@ function buildResourcesEditRow(inst, allInstances) {
     if (selected.size === 0) return;
     const memoryMb = ramInput.value === '' ? undefined : Number(ramInput.value);
     const swapMb = swapInput.value === '' ? 0 : Number(swapInput.value);
+    const cpus = cpuQuotaInput.value === '' ? undefined : Number(cpuQuotaInput.value);
     const lowering = memoryMb !== undefined && !!inst.memoryMb && memoryMb < inst.memoryMb;
     if (lowering && inst.status === 'running' && !confirm(t('instances.resources.ramLowerConfirm'))) return;
     applyBtn.disabled = true;
     try {
       if (lowering && inst.status === 'running') {
         await api(`/instances/${inst.id}/stop`, { method: 'POST' });
-        await applyResources(inst.id, { cpusetCpus: coreSetToCpuset(selected), memoryMb, swapMb });
+        await applyResources(inst.id, { cpusetCpus: coreSetToCpuset(selected), memoryMb, swapMb, cpus });
         await api(`/instances/${inst.id}/start`, { method: 'POST' });
       } else {
-        const result = await applyResources(inst.id, { cpusetCpus: coreSetToCpuset(selected), memoryMb, swapMb });
+        const result = await applyResources(inst.id, { cpusetCpus: coreSetToCpuset(selected), memoryMb, swapMb, cpus });
         // 1.0.0-rc.5: the new CPUs normally reach Android on the spot. Only an instance booted
         // without the CPU fix needs a restart for Android to count them; the limit itself is
         // already in force either way, so declining just leaves the count for the next start.

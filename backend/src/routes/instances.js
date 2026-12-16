@@ -471,7 +471,7 @@ router.post('/', async (req, res) => {
       // boot-window section so two instances cannot race for the same lowest-free host loop minors.
       const { containerId, injectIds } = await bootUnprivileged({
         name, sandboxId, volumeName, img, display,
-        resources: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus },
+        resources: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus, cpus: resources.cpus },
         cmd, binds, adbPort, bindHosts, requiredModuleIds,
         removeVolumeOnFail: true, // brand-new volume: safe to drop if integrate fails before first boot
       });
@@ -497,6 +497,7 @@ router.post('/', async (req, res) => {
         memoryMb: resources.memoryMb || null,
         swapMb: resources.swapMb || 0,
         cpusetCpus: resources.cpusetCpus || null,
+        cpus: resources.cpus || null,
         bindHosts,
         ownerId: req.user && req.user.id ? [req.user.id] : [],
         createdId: (req.user && req.user.id) || null,
@@ -571,6 +572,7 @@ router.post('/', async (req, res) => {
       memoryMb: resources.memoryMb || null,
       swapMb: resources.swapMb || 0,
       cpusetCpus: resources.cpusetCpus || null,
+      cpus: resources.cpus || null,
       bindHosts,
       // A request with no account behind it (the loopback admin, auth "none") has no id: it used to
       // be stored as [null], and adding an owner later from the UI then failed with '"ownerIds"
@@ -790,7 +792,7 @@ async function bootUnprivileged({
   }
 
   const containerId = await unprivilegedLifecycle.withBootWindow(
-    { sandboxId, label: `boot ${name}`, limits: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus } },
+    { sandboxId, label: `boot ${name}`, limits: { memoryMb: resources.memoryMb, swapMb: resources.swapMb, cpusetCpus: resources.cpusetCpus, cpus: resources.cpus } },
     async (loopRules) => {
       const cid = await runtime.create({
         name: `redroid-${name}`,
@@ -896,7 +898,7 @@ async function recreateUnprivilegedRuntime(instance) {
     volumeName: instance.volumeName,
     img,
     display,
-    resources: { memoryMb: instance.memoryMb, swapMb: instance.swapMb || 0, cpusetCpus: instance.cpusetCpus },
+    resources: { memoryMb: instance.memoryMb, swapMb: instance.swapMb || 0, cpusetCpus: instance.cpusetCpus, cpus: instance.cpus },
     cmd,
     binds,
     adbPort,
@@ -943,7 +945,7 @@ async function recreatePrivilegedRuntime(instance) {
   const requiredModuleIds = requiredModuleIdsFor(instance);
   const bindHosts = instance.bindHosts || instanceParams.DEFAULT_BIND_HOSTS;
   const { adbPort, display } = instance;
-  const resources = { memoryMb: instance.memoryMb, swapMb: instance.swapMb || 0, cpusetCpus: instance.cpusetCpus };
+  const resources = { memoryMb: instance.memoryMb, swapMb: instance.swapMb || 0, cpusetCpus: instance.cpusetCpus, cpus: instance.cpus };
 
   await moduleRunner.ensureHostInfraReady(requiredModuleIds);
 
@@ -1242,6 +1244,8 @@ router.post('/:id/resources', async (req, res) => {
     // Memory and swap always go to Docker together (MemorySwap = memory + swap, #39).
     const dockerUpdate = { cpusetCpus: resources.cpusetCpus };
     if (resources.memoryMb !== undefined || resources.swapMb !== undefined) Object.assign(dockerUpdate, { memoryMb, swapMb });
+    // #81: the CPU quota, applied live by the Update API (NanoCpus) just like cpuset/memory.
+    if (resources.cpus !== undefined) dockerUpdate.cpus = resources.cpus;
     await runtime.updateResources(instance.containerId, dockerUpdate);
     let restartSuggestedAt = instance.restartSuggestedAt || null;
     if (resources.cpusetCpus !== undefined) {
@@ -1255,6 +1259,7 @@ router.post('/:id/resources', async (req, res) => {
       memoryMb,
       swapMb,
       cpusetCpus: resources.cpusetCpus !== undefined ? resources.cpusetCpus : instance.cpusetCpus,
+      cpus: resources.cpus !== undefined ? resources.cpus : instance.cpus,
     });
     const withStatus = await withRuntimeStatus(updated, req.user);
     // 1.0.0-rc.5: the CPU count Android sees follows a live cpuset change right away (cpuFix.applyLive).
@@ -1476,6 +1481,7 @@ router.post('/:id/display', async (req, res) => {
       memoryMb: instance.memoryMb,
       swapMb: instance.swapMb || 0,
       cpusetCpus: instance.cpusetCpus,
+      cpus: instance.cpus,
     });
 
     try {

@@ -153,10 +153,23 @@ async function applyLimits(req, deps = {}) {
     }
     limits.cpusetCpus = req.cpusetCpus;
   }
+  // #81: a real CPU quota on the slice (cgroup v2 cpu.max). A number of cores; the helper re-checks
+  // the range itself and never trusts a value from the forge.
+  if (req.cpus != null) {
+    if (typeof req.cpus !== 'number' || !(req.cpus >= 0.1 && req.cpus <= 64)) {
+      throw new BadRequest('"cpus" must be a number between 0.1 and 64');
+    }
+    limits.cpus = req.cpus;
+  }
   // instanceCgroup owns the slice path + the cgroup-v2 values (same code the forge/tests use);
-  // this writer adds the numeric-value guard and does the real write, as root, on the host.
+  // this writer adds the value guards and does the real write, as root, on the host.
   const write = async (abs, value) => {
-    if (!abs.endsWith('cpuset.cpus')) assertNumericCgroupValue(value, abs);
+    // cpuset.cpus is a list; cpu.max is "<quota> <period>" -- both validated by shape, not numeric.
+    if (abs.endsWith('cpu.max')) {
+      if (!/^\d+ \d+$/.test(value)) throw new BadRequest(`refusing malformed cpu.max value ${JSON.stringify(value)}`);
+    } else if (!abs.endsWith('cpuset.cpus')) {
+      assertNumericCgroupValue(value, abs);
+    }
     await writeFile(abs, value);
   };
   const { slicePath, applied } = await instanceCgroup.applyLimits(sandboxId, limits, { write });

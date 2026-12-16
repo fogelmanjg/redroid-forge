@@ -39,7 +39,7 @@ function memorySwapBytes(memoryMb, swapMb) {
 }
 
 async function create({
-  name, image, cmd, binds, adbPort, memoryMb, swapMb, cpusetCpus, bindHosts = ['127.0.0.1'],
+  name, image, cmd, binds, adbPort, memoryMb, swapMb, cpusetCpus, cpus, bindHosts = ['127.0.0.1'],
   // #70: when set, build an UNPRIVILEGED container instead. `instanceId` names the parent cgroup
   // slice that holds the real limits (instanceCgroup.js sets them after start, NOT here -- a scope
   // limit could be raised from inside); `loopRules`/`renderNode`/`payloadDir` come from the caller
@@ -89,6 +89,8 @@ async function create({
         // #39: plus the swap the user chose for the instance, if any (a bounded amount, never -1).
         ...(memoryMb ? { Memory: limitBytes(memoryMb), MemorySwap: memorySwapBytes(memoryMb, swapMb) } : {}),
         ...(cpusetCpus ? { CpusetCpus: cpusetCpus } : {}),
+        // #81: a real CPU quota (cores), separate from the cpuset's "which cores".
+        ...(cpus ? { NanoCpus: Math.round(cpus * 1e9) } : {}),
       },
       ExposedPorts: { '5555/tcp': {} },
     };
@@ -103,7 +105,7 @@ async function create({
 // CpusetCpus on a container that already exists, no stop/recreate needed.
 // #39: `swapMb` is the instance's swap (0 = none); give it whenever memoryMb is given, since
 // MemorySwap is always rewritten together with Memory.
-async function updateResources(containerId, { memoryMb, swapMb, cpusetCpus }) {
+async function updateResources(containerId, { memoryMb, swapMb, cpusetCpus, cpus }) {
   const update = {};
   if (memoryMb) {
     update.Memory = limitBytes(memoryMb);
@@ -118,6 +120,10 @@ async function updateResources(containerId, { memoryMb, swapMb, cpusetCpus }) {
     update.MemorySwap = memorySwapBytes(memoryMb, swapMb);
   }
   if (cpusetCpus) update.CpusetCpus = cpusetCpus;
+  // #81: NanoCpus is a real CPU quota (cores * 1e9), applicable live by the Update API -- a cpuset
+  // only pins WHICH cores, this caps HOW MUCH. For an unprivileged (#70) instance this is written on
+  // the parent slice by the helper instead (see instanceCgroup), same as Memory/CpusetCpus.
+  if (cpus) update.NanoCpus = Math.round(cpus * 1e9);
   if (Object.keys(update).length === 0) return;
   await docker.getContainer(containerId).update(update);
 }

@@ -34,13 +34,16 @@ function slicePath(instanceId) {
 // Pure: cgroup-v2 control file -> value. memory.max uses the same headroom as the old scope limit
 // (videoMemory). memory.swap.max in cgroup v2 is SWAP ONLY (0 = none), unlike Docker's MemorySwap
 // which was memory+swap. cpuset.cpus mirrors the instance's pinned cores. A null skips that file.
-function limitValues({ memoryMb, swapMb = 0, cpusetCpus } = {}) {
+function limitValues({ memoryMb, swapMb = 0, cpusetCpus, cpus } = {}) {
   const out = {};
   if (memoryMb) {
     out['memory.max'] = String(videoMemory.containerLimitMb(memoryMb) * 1024 * 1024);
     out['memory.swap.max'] = String((swapMb || 0) * 1024 * 1024);
   }
   if (cpusetCpus) out['cpuset.cpus'] = cpusetCpus;
+  // #81: a real CPU quota on the slice -- cgroup v2 cpu.max is "<quota_us> <period_us>"; N cores =
+  // N*period per period. The Docker-side equivalent (NanoCpus) is used for privileged instances.
+  if (cpus) out['cpu.max'] = `${Math.round(cpus * 100000)} 100000`;
   return out;
 }
 

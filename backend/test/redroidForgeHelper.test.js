@@ -47,6 +47,21 @@ test('apply-limits writes the right cgroup-v2 files on the right slice', async (
   assert.equal(writes[`${base}/cpuset.cpus`], '4,5');
 });
 
+test('#81 apply-limits writes cpu.max from cpus, and validates its shape', async () => {
+  const writes = {};
+  const res = await helper.applyLimits(
+    { sandboxId: 'cab6963b', cpus: 2 },
+    { writeFile: async (p, v) => { writes[p] = v; } },
+  );
+  assert.equal(writes[`${res.slicePath}/cpu.max`], '200000 100000');
+});
+
+test('#81 apply-limits rejects an out-of-range cpus', async () => {
+  await assert.rejects(helper.applyLimits({ sandboxId: 'cab6963b', cpus: 0 }, { writeFile: async () => {} }), /cpus/);
+  await assert.rejects(helper.applyLimits({ sandboxId: 'cab6963b', cpus: 999 }, { writeFile: async () => {} }), /cpus/);
+  await assert.rejects(helper.applyLimits({ sandboxId: 'cab6963b', cpus: '2' }, { writeFile: async () => {} }), /cpus/); // must be a number, not a string
+});
+
 test('load-apparmor runs apparmor_parser -r on the profile file and reports both profiles', async () => {
   const calls = [];
   const res = await helper.loadApparmor({}, { run: async (file, args) => { calls.push([file, args]); } });
