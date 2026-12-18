@@ -20,14 +20,31 @@ loaded. Nothing else is accepted.
 
 ## Install
 
+`redroid-forge-helper.service` is a **template**. Before copying it, set the three deployment-specific
+values it documents at the top:
+
+- **`<REPO>`** — the absolute path to this checkout on the host (the two `/opt/redroid-forge` paths in
+  the unit). The helper and the forge share the same checkout.
+- **node** — `ExecStart` needs an absolute node path. Distro node is `/usr/bin/node`; an nvm install
+  is e.g. `/home/<user>/.nvm/versions/node/<ver>/bin/node` (`command -v node`).
+- **`ProtectHome`** — if the checkout lives **under `/home`** (dev checkouts usually do),
+  `ProtectHome=true` would hide it and the helper would fail to start. The template ships
+  `ProtectHome=read-only` + a `ReadWritePaths` for `helper/state` (the only dir the helper writes
+  under the repo). Point `ReadWritePaths` at `<REPO>/helper/state`.
+
 ```sh
-# 1. The helper + the forge share this repo on the host (Node must be installed on the host).
-#    Adjust the paths in the unit to where the repo lives.
+# Node must be installed on the host; the helper and the forge share this repo.
 sudo cp helper/redroid-forge-helper.service /etc/systemd/system/
+# ...edit the copy's <REPO>/node/ReadWritePaths values...
 sudo systemctl daemon-reload
 sudo systemctl enable --now redroid-forge-helper
 systemctl status redroid-forge-helper      # should be "listening on /run/redroid-forge/helper.sock"
 ```
+
+Without the unit the helper does not start at boot; after a host reboot the socket is unserved until
+it is started. Installing this unit is a required step of the 1.4.0 → prod rollout (issue #84): prod
+on the unprivileged + helper model depends on the helper for `apply-limits`, the #81 health snapshot,
+AppArmor loading and the per-instance CPU quota.
 
 The forge container reaches the socket through a bind of its directory
 (`/run/redroid-forge:/run/redroid-forge`, already in `docker-compose.yml`). No socket → the forge
