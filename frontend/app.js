@@ -502,6 +502,15 @@ function buildHealthChip(inst) {
     chip.title = `${reasons}\n\n${t('instances.health.levelLine', { level: t(`instances.health.level.${h.level || 'alert'}`) })}`;
     return chip;
   }
+  // #83: Android is healthy but the app on top is burning CPU or looping on OOM. Danger, but a
+  // different problem from a wedge (the remedy is to force-stop the app, not touch the instance).
+  if (h.status === 'app-runaway') {
+    chip.className = 'resource-chip resource-chip-danger';
+    chip.textContent = t('instances.health.appRunaway');
+    const reasons = h.reasons && h.reasons.length ? h.reasons.join('\n') : t('instances.health.appRunawayHint');
+    chip.title = `${reasons}\n\n${t('instances.health.levelLine', { level: t(`instances.health.level.${h.level || 'alert'}`) })}`;
+    return chip;
+  }
   if (h.actions && h.actions.indexOf('kill-hung-helpers') !== -1) {
     chip.className = 'resource-chip resource-chip-warn';
     chip.textContent = t('instances.health.hungHelper');

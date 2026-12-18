@@ -21,6 +21,7 @@ const ACTIONS = Object.freeze({
   KILL_HUNG_HELPERS: 'kill-hung-helpers',      // reap stuck host-side screencap/adb/dumpsys
   RESTART_SYSTEM_SERVER: 'restart-system-server', // soft restart -- what fixed the real case
   RESTART_CONTAINER: 'restart-container',       // last resort
+  FORCE_STOP_APP: 'force-stop-app',             // #83: stop a runaway app, leaving the instance alone
 });
 
 // Defaults, overridable per call. Ages are "how long is too long" for a thing that should be quick.
@@ -29,6 +30,9 @@ const DEFAULTS = Object.freeze({
   preInitializedAgeMs: 10 * 60 * 1000, // an app stuck <pre-initialized> this long never started
   bootGraceMs: 2 * 60 * 1000,       // right after a start, "not booted yet" is booting, not wedged
   highSysPct: 80,                   // sustained high kernel-CPU is a binder spin (sustained = caller's job)
+  // #83 (app-runaway, with Android healthy). Both are confirmed SUSTAINED by the caller across polls.
+  appRunawayCpuPct: 140,            // one app process pegging ~1.4 cores (horderush ran ~146%)
+  oomLoopMinKills: 1,               // >=1 cgroup-OOM kill since the last poll; a real loop repeats
 });
 
 // snapshot (all host-observed, so valid even when exec is dead):
@@ -39,8 +43,11 @@ const DEFAULTS = Object.freeze({
 //   hungHelpers     : [{ cmd, ageMs }]      host-side helpers (screencap/adb/dumpsys) and their age
 //   preInitialized  : [{ ageMs }]           zygote children stuck <pre-initialized>
 //   cpu             : { sysPct }             container cgroup/host-measured kernel-CPU share
+//   appCpu          : { name, pct } | null   top third-party app process and its current %CPU (#83)
+//   oomKillDelta    : number                 cgroup-OOM kills since the last poll (caller-computed rate, #83)
 //
-// returns { status: 'healthy'|'booting'|'wedged', reasons: [string], actions: [ACTIONS...] }
+// returns { status: 'healthy'|'booting'|'wedged'|'app-runaway', reasons: [string], actions: [ACTIONS...],
+//           offender?: string (app-runaway only: the package to force-stop, when known) }
 function diagnose(snapshot = {}, opts = {}) {
   const cfg = { ...DEFAULTS, ...opts };
   const reasons = [];
@@ -85,6 +92,25 @@ function diagnose(snapshot = {}, opts = {}) {
     actions.push(ACTIONS.RESTART_SYSTEM_SERVER);
     actions.push(ACTIONS.RESTART_CONTAINER);
     return { status: 'wedged', reasons, actions };
+  }
+
+  // #83: Android's process layer is healthy (every wedge check above is green), but the app ON TOP
+  // may be pathological -- a busy-loop burning CPU, or an app looping against its memory cap (a
+  // cgroup-OOM storm, the pvz2-juan case that helped lock the host). That is "app-runaway", a
+  // DISTINCT failure from a wedge. Both signals are confirmed SUSTAINED by the caller across polls
+  // (a game spikes while loading; one OOM kill is normal lmkd) -- this just classifies the snapshot.
+  const app = snapshot.appCpu;
+  const cpuRunaway = !!(app && Number.isFinite(app.pct) && app.pct >= cfg.appRunawayCpuPct);
+  const oomLooping = (snapshot.oomKillDelta || 0) >= cfg.oomLoopMinKills;
+  if (cpuRunaway || oomLooping) {
+    if (cpuRunaway) reasons.push(`app "${app.name}" sustaining ~${Math.round(app.pct)}% CPU while Android is healthy`);
+    if (oomLooping) reasons.push(`instance looping against its memory cap (${snapshot.oomKillDelta} cgroup-OOM kill(s) since the last check)`);
+    // The remedy is to force-stop the OFFENDING APP, not to touch the instance -- a normal close
+    // leaves the instance clean (validated live). We can only target it when we know which app it is
+    // (the CPU case names the top process; a bare OOM loop may not), so the action needs an offender.
+    const offender = cpuRunaway && app ? app.name : null;
+    if (offender) actions.push(ACTIONS.FORCE_STOP_APP);
+    return { status: 'app-runaway', reasons, actions, offender };
   }
 
   // Healthy Android. There may still be hung helpers to reap (actions already set above).

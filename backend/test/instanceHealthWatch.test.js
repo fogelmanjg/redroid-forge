@@ -238,3 +238,71 @@ test('healthy instance with a hung helper: reaped at semi/full, left alone at al
   await alertWatch.tick();
   assert.deepStrictEqual(alertCalls, []);
 });
+
+// ---- #83: app-runaway (Android healthy, the app on top is pathological) ----
+
+const RUNAWAY_SNAP = {
+  systemServer: { present: true, state: 'S', binderDState: false },
+  preInitialized: [], hungHelpers: [], containerRunning: true,
+  appCpu: { name: 'com.lavalabs.horderush', pct: 160 },
+};
+
+test('app-runaway: an app pegging CPU for CONFIRM_CHECKS polls alerts once, names the offender', async () => {
+  const h = harness({ snapshot: async () => RUNAWAY_SNAP });
+  await h.watch.tick(); // streak 1
+  assert.strictEqual(h.alerts.length, 0, 'one poll is held');
+  await h.watch.tick(); // streak 2 -> confirmed
+  assert.strictEqual(h.alerts.length, 1);
+  assert.strictEqual(h.alerts[0].d.status, 'app-runaway');
+  assert.strictEqual(h.alerts[0].d.offender, 'com.lavalabs.horderush');
+  await h.watch.tick();
+  assert.strictEqual(h.alerts.length, 1, 'alerts once per episode');
+});
+
+test('app-runaway: a climbing cgroup-OOM counter (a loop) is detected via the per-poll delta', async () => {
+  let kills = 100;
+  const snapOom = () => ({
+    systemServer: { present: true, state: 'S', binderDState: false },
+    preInitialized: [], hungHelpers: [], containerRunning: true, mem: { oomKills: kills },
+  });
+  const h = harness({ snapshot: async () => snapOom() });
+  await h.watch.tick();              // baseline (no prior counter -> delta 0 -> healthy)
+  assert.strictEqual(h.alerts.length, 0);
+  kills += 5; await h.watch.tick();  // delta 5 -> app-runaway streak 1
+  assert.strictEqual(h.alerts.length, 0);
+  kills += 5; await h.watch.tick();  // delta 5 -> streak 2 -> confirmed
+  assert.strictEqual(h.alerts.length, 1);
+  assert.strictEqual(h.alerts[0].d.status, 'app-runaway');
+});
+
+test('a single OOM burst that then stops is not a loop -> never alerts', async () => {
+  let kills = 100;
+  const h = harness({ snapshot: async () => ({
+    systemServer: { present: true, state: 'S', binderDState: false },
+    preInitialized: [], hungHelpers: [], containerRunning: true, mem: { oomKills: kills },
+  }) });
+  await h.watch.tick();              // baseline 100
+  kills = 105; await h.watch.tick(); // delta 5 -> streak 1 (held)
+  await h.watch.tick();              // steady -> delta 0 -> healthy, episode resets
+  await h.watch.tick();
+  assert.strictEqual(h.alerts.length, 0);
+});
+
+test("app-runaway: 'full' force-stops the offender once per episode; 'alert' never acts", async () => {
+  const calls = [];
+  const mk = (level) => createHealthWatch({
+    listRunning: async () => [{ instance: INSTANCE, startedAt: new Date(Date.now() - 3600000).toISOString() }],
+    probe: async () => ({ probeAnswered: true, bootCompleted: true }),
+    snapshot: async () => RUNAWAY_SNAP,
+    getLevel: () => level,
+    actions: { forceStopApp: async (instance, d) => calls.push(`${level}:${d.offender}`) },
+    log: () => {},
+  });
+  const full = mk('full');
+  await full.tick(); await full.tick(); await full.tick();
+  assert.deepStrictEqual(calls, ['full:com.lavalabs.horderush']);
+  calls.length = 0;
+  const alert = mk('alert');
+  await alert.tick(); await alert.tick(); await alert.tick();
+  assert.deepStrictEqual(calls, []);
+});

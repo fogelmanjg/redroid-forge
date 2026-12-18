@@ -30,7 +30,7 @@
   // #81: a wedged instance has container status 'running' (so isProblem(status) is false), but it is
   // very much in trouble -- it must be pinned/ranked as such so a wedge cannot hide behind a filter.
   function instanceInTrouble(inst) {
-    return isProblem(inst.status) || !!(inst.health && inst.health.status === 'wedged');
+    return isProblem(inst.status) || !!(inst.health && (inst.health.status === 'wedged' || inst.health.status === 'app-runaway'));
   }
 
   function rank(inst) {

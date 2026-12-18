@@ -54,9 +54,13 @@ function createHealthWatch({
   const killHelpers = actions.killHelpers || (async () => {});
   const restartSystemServer = actions.restartSystemServer || (async () => {});
   const restartContainer = actions.restartContainer || (async () => {});
+  const forceStopApp = actions.forceStopApp || (async () => {}); // #83: stop a runaway app (full only)
 
-  // instance id -> { wedgedStreak, alerted, reaped, ssRestarted, ssAt, containerRestarted } --
-  // sustained-state + per-episode escalation tracking across polls.
+  // instance id -> { status, streak, alerted, lastOomKills, reaped, appStopped, ssRestarted, ssAt,
+  // containerRestarted } -- sustained-state + per-episode escalation tracking across polls. `streak`
+  // counts consecutive polls in the SAME non-healthy status (wedged or app-runaway); it resets when
+  // the status changes or the instance goes healthy. `lastOomKills` carries the cgroup OOM counter
+  // between polls so the watch can derive the kill RATE (#83).
   const seen = new Map();
   const busy = new Set();
 
@@ -75,14 +79,22 @@ function createHealthWatch({
       await runAction(ACTIONS.KILL_HUNG_HELPERS, instance, () => killHelpers(instance));
       return;
     }
-    if (level !== 'full') return; // 'semi' never restarts system_server or the container -- it alerts
-    // full: soft-restart system_server, then (after a settle, if still wedged) restart the container.
-    if (!ep.ssRestarted) {
+    if (level !== 'full') return; // 'semi' never restarts/force-stops -- it alerts
+    // #83 full: a runaway app with Android healthy -> force-stop the offending app. This touches only
+    // the app, not the instance (the least-invasive remedy for this class), so it is its own step.
+    if (applies(ACTIONS.FORCE_STOP_APP) && !ep.appStopped) {
+      ep.appStopped = true;
+      await runAction(ACTIONS.FORCE_STOP_APP, instance, () => forceStopApp(instance, diagnosis));
+      return;
+    }
+    // full wedge recovery: soft-restart system_server, then (after a settle, if still wedged) the
+    // container. Guarded by `applies` so an app-runaway episode never reaches these.
+    if (applies(ACTIONS.RESTART_SYSTEM_SERVER) && !ep.ssRestarted) {
       ep.ssRestarted = true; ep.ssAt = now();
       await runAction(ACTIONS.RESTART_SYSTEM_SERVER, instance, () => restartSystemServer(instance));
       return;
     }
-    if (!ep.containerRestarted && now() - ep.ssAt >= restartSettleMs) {
+    if (applies(ACTIONS.RESTART_CONTAINER) && !ep.containerRestarted && now() - ep.ssAt >= restartSettleMs) {
       ep.containerRestarted = true;
       await runAction(ACTIONS.RESTART_CONTAINER, instance, () => restartContainer(instance));
     }
@@ -111,24 +123,39 @@ function createHealthWatch({
       // A stopped container is not wedged; nothing to diagnose.
       if (snap && snap.containerRunning === false) { clear(instance); return; }
 
-      const merged = { ...snap, ageSinceStartMs, probeAnswered: probed.probeAnswered, bootCompleted: probed.bootCompleted };
+      const prev = seen.get(instance.id) || { status: null, streak: 0, alerted: false, lastOomKills: null };
+
+      // #83: the memory-runaway signal is a RATE -- cgroup-OOM kills SINCE THE LAST POLL. A single
+      // kill is normal (lmkd); a loop keeps producing them, which CONFIRM_CHECKS then requires. The
+      // first poll with a counter has no baseline, so its delta is 0 (never flag the historical total).
+      const curOom = (snap.mem && Number.isFinite(snap.mem.oomKills)) ? snap.mem.oomKills : null;
+      const oomKillDelta = (curOom != null && prev.lastOomKills != null) ? Math.max(0, curOom - prev.lastOomKills) : 0;
+
+      const merged = { ...snap, ageSinceStartMs, probeAnswered: probed.probeAnswered, bootCompleted: probed.bootCompleted, oomKillDelta };
       const diagnosis = diagnoseFn(merged);
       const level = getLevel(instance) || DEFAULT_LEVEL;
       const enriched = { ...diagnosis, level, at: new Date(now()).toISOString() };
 
-      const prev = seen.get(instance.id) || { wedgedStreak: 0, alerted: false };
-      if (diagnosis.status === 'wedged') {
-        const ep = { ...prev, wedgedStreak: prev.wedgedStreak + 1 };
-        if (ep.wedgedStreak >= CONFIRM_CHECKS) {
+      // A wedge OR an app-runaway must persist CONFIRM_CHECKS consecutive polls in the SAME status
+      // before it is surfaced (mid-boot/mid-restart, or a one-off OOM kill, must not raise a false
+      // alert). A change of status starts a fresh episode.
+      const confirmable = diagnosis.status === 'wedged' || diagnosis.status === 'app-runaway';
+      if (confirmable) {
+        const sameEpisode = prev.status === diagnosis.status;
+        const ep = sameEpisode
+          ? { ...prev, streak: prev.streak + 1, lastOomKills: curOom != null ? curOom : prev.lastOomKills }
+          : { status: diagnosis.status, streak: 1, alerted: false, lastOomKills: curOom != null ? curOom : prev.lastOomKills };
+        ep.status = diagnosis.status;
+        if (ep.streak >= CONFIRM_CHECKS) {
           onDiagnosis(instance, enriched); // surface it (UI badge) every confirmed poll
           if (!ep.alerted) {
-            log(`"${instance.name}": wedged -- ${diagnosis.reasons.join('; ')} (level=${level})`);
+            log(`"${instance.name}": ${diagnosis.status} -- ${diagnosis.reasons.join('; ')} (level=${level})`);
             try { onAlert(instance, enriched); } catch { /* alerting never throws into the loop */ }
             ep.alerted = true;
           }
           await escalate(instance, diagnosis, level, ep); // no-op at 'alert'
         }
-        // else: not yet confirmed -- hold, do not surface a possibly-transient wedge.
+        // else: not yet confirmed -- hold, do not surface a possibly-transient state.
         seen.set(instance.id, ep);
       } else {
         // healthy or booting. A hung host-side helper on an otherwise-healthy instance is still worth
@@ -136,10 +163,10 @@ function createHealthWatch({
         if (diagnosis.actions && diagnosis.actions.includes(ACTIONS.KILL_HUNG_HELPERS)) {
           onDiagnosis(instance, enriched);
           if (level === 'semi' || level === 'full') await runAction(ACTIONS.KILL_HUNG_HELPERS, instance, () => killHelpers(instance));
-        } else if (prev.alerted || prev.wedgedStreak) {
+        } else if (prev.alerted || prev.streak) {
           onDiagnosis(instance, null);
         }
-        seen.set(instance.id, { wedgedStreak: 0, alerted: false });
+        seen.set(instance.id, { status: diagnosis.status, streak: 0, alerted: false, lastOomKills: curOom != null ? curOom : prev.lastOomKills });
       }
     } finally {
       busy.delete(instance.id);
@@ -148,8 +175,8 @@ function createHealthWatch({
 
   function clear(instance) {
     const prev = seen.get(instance.id);
-    if (prev && (prev.alerted || prev.wedgedStreak)) onDiagnosis(instance, null);
-    seen.set(instance.id, { wedgedStreak: 0, alerted: false });
+    if (prev && (prev.alerted || prev.streak)) onDiagnosis(instance, null);
+    seen.set(instance.id, { status: null, streak: 0, alerted: false, lastOomKills: prev ? prev.lastOomKills : null });
   }
 
   async function tick() {

@@ -31,17 +31,17 @@ const PORT_RE = /^\d{1,5}$/;
 
 function bad(message) { const e = new Error(message); e.code = 'IH_BAD_REQUEST'; return e; }
 
-// `docker top <c> -eo pid,stat,etimes,args` -> [{ pid, stat, ageMs, args }]. The first line is the
-// header; each row is pid, stat, etimes (elapsed SECONDS, integer) then args (which may contain
-// spaces, so it is the whole rest of the line).
+// `docker top <c> -eo pid,stat,pcpu,etimes,args` -> [{ pid, stat, pcpu, ageMs, args }]. The first
+// line is the header; each row is pid, stat, pcpu (%CPU, may have a decimal), etimes (elapsed
+// SECONDS, integer) then args (which may contain spaces, so it is the whole rest of the line).
 function parseDockerTop(output) {
   const lines = String(output || '').split('\n').map((l) => l.trimEnd()).filter((l) => l.trim());
   if (lines.length <= 1) return [];
   const rows = [];
   for (const line of lines.slice(1)) { // drop the header
-    const m = /^\s*(\d+)\s+(\S+)\s+(\d+)\s+(.*)$/.exec(line);
+    const m = /^\s*(\d+)\s+(\S+)\s+([\d.]+)\s+(\d+)\s+(.*)$/.exec(line);
     if (!m) continue;
-    rows.push({ pid: Number(m[1]), stat: m[2], ageMs: Number(m[3]) * 1000, args: m[4] });
+    rows.push({ pid: Number(m[1]), stat: m[2], pcpu: Number(m[3]), ageMs: Number(m[4]) * 1000, args: m[5] });
   }
   return rows;
 }
@@ -54,6 +54,25 @@ function findSystemServer(rows) {
 function findPreInitialized(rows) {
   // A zygote child that never got a real process name is still `<pre-initialized>`.
   return rows.filter((r) => r.args.includes('<pre-initialized>')).map((r) => ({ ageMs: r.ageMs }));
+}
+
+// #83 (app-runaway): the highest-%CPU THIRD-PARTY app process. Android app processes are named by
+// their package (`com.lavalabs.horderush`), so the top app is the top package-named process once
+// Android's own layer is excluded -- system_server/surfaceflinger/zygote, /system/bin/*, and the
+// framework/GMS (com.android.* / com.google.android.gms...). A busy framework process is not what
+// "an app is running away" means. A SINGLE sample is noisy (a game spikes while loading); deciding
+// "sustained" is the caller's job across polls, same as %sys -- this just reports the current top.
+const SYSTEM_PROC_RE = /^(system_server|surfaceflinger|zygote(64)?|init|ueventd|webview_zygote|\/|\[|android\.|com\.android\.|com\.google\.android\.|com\.google\.process\.)/;
+function findTopApp(rows) {
+  let best = null;
+  for (const r of rows) {
+    const name = String(r.args || '').trim().split(/\s+/)[0];
+    if (!name || SYSTEM_PROC_RE.test(name)) continue;
+    if (!/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/i.test(name)) continue; // a reverse-DNS package name only
+    if (!Number.isFinite(r.pcpu)) continue;
+    if (!best || r.pcpu > best.pct) best = { name, pct: r.pcpu };
+  }
+  return best;
 }
 
 // `ps -eo pid,etimes,args --no-headers` (host) -> the forge's hung clients FOR THIS INSTANCE. A host
@@ -103,14 +122,33 @@ function createInstanceHealthHost({
     }
     return states;
   },
+  // Read a host file as utf8 (/proc/<pid>/cgroup, /sys/fs/cgroup/.../memory.events). Injectable.
+  readFile = (p) => fs.promises.readFile(p, 'utf8'),
 } = {}) {
+  // #83 (memory-runaway): the instance's cumulative cgroup-OOM-kill count. The instance's own cgroup
+  // path comes from its init pid (`docker inspect` -> /proc/<pid>/cgroup, the v2 `0::<path>` line);
+  // `<path>/memory.events` has `oom_kill <n>`. Cumulative -- the RATE (a loop) is the caller's job
+  // across polls. Best-effort: any failure (older kernel, path moved, not privileged) returns null.
+  async function readOomKills(containerId) {
+    try {
+      const pid = String(await run('docker', ['inspect', '-f', '{{.State.Pid}}', containerId])).trim();
+      if (!/^\d+$/.test(pid) || pid === '0') return null;
+      const cg = await readFile(`/proc/${pid}/cgroup`);
+      const rel = (String(cg).split('\n').find((l) => l.startsWith('0::')) || '').slice(3).trim();
+      if (!rel.startsWith('/')) return null;
+      const ev = await readFile(`/sys/fs/cgroup${rel}/memory.events`);
+      const m = /(^|\n)oom_kill\s+(\d+)/.exec(String(ev));
+      return m ? Number(m[2]) : null;
+    } catch { return null; }
+  }
+
   async function snapshot({ containerId, adbPort } = {}) {
     if (!containerId || !CONTAINER_RE.test(containerId)) throw bad(`invalid containerId ${JSON.stringify(containerId)}`);
     if (adbPort != null && !PORT_RE.test(String(adbPort))) throw bad('invalid adbPort');
 
     let rows;
     try {
-      rows = parseDockerTop(await run('docker', ['top', containerId, '-eo', 'pid,stat,etimes,args']));
+      rows = parseDockerTop(await run('docker', ['top', containerId, '-eo', 'pid,stat,pcpu,etimes,args']));
     } catch {
       // `docker top` fails if the container is not running -- then there is nothing to diagnose as
       // wedged (a stopped instance is not wedged). Report an empty process view.
@@ -141,7 +179,17 @@ function createInstanceHealthHost({
       catch { /* ps missing/failed -- just omit helper detection */ }
     }
 
-    return { systemServer, preInitialized: findPreInitialized(rows), hungHelpers, containerRunning: true };
+    // #83: the app-runaway inputs -- the top third-party app's %CPU now, and the cumulative cgroup
+    // OOM-kill count. Both optional: diagnose() only flags app-runaway once the caller has confirmed
+    // the CPU is SUSTAINED (across polls) or the OOM count is CLIMBING (a loop, not a one-off).
+    return {
+      systemServer,
+      preInitialized: findPreInitialized(rows),
+      hungHelpers,
+      appCpu: findTopApp(rows),
+      mem: { oomKills: await readOomKills(containerId) },
+      containerRunning: true,
+    };
   }
 
   // #81 piece 4 (action): reap the forge's own hung adb/screencap/dumpsys clients for this instance.
@@ -167,7 +215,7 @@ function createInstanceHealthHost({
   async function restartSystemServer({ containerId } = {}) {
     if (!containerId || !CONTAINER_RE.test(containerId)) throw bad(`invalid containerId ${JSON.stringify(containerId)}`);
     let rows;
-    try { rows = parseDockerTop(await run('docker', ['top', containerId, '-eo', 'pid,stat,etimes,args'])); }
+    try { rows = parseDockerTop(await run('docker', ['top', containerId, '-eo', 'pid,stat,pcpu,etimes,args'])); }
     catch { throw bad('container not running'); }
     const ss = findSystemServer(rows);
     if (!ss) return { killed: null, note: 'no system_server to restart' };
@@ -178,4 +226,4 @@ function createInstanceHealthHost({
   return { snapshot, killHelpers, restartSystemServer };
 }
 
-module.exports = { createInstanceHealthHost, parseDockerTop, findSystemServer, findPreInitialized, findHungHelpers, CONTAINER_RE };
+module.exports = { createInstanceHealthHost, parseDockerTop, findSystemServer, findPreInitialized, findTopApp, findHungHelpers, CONTAINER_RE };

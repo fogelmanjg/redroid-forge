@@ -115,3 +115,51 @@ test('thresholds are overridable', () => {
   assert.deepStrictEqual(diagnose(snap).actions, []); // 30s < 2min default
   assert.deepStrictEqual(diagnose(snap, { hungHelperAgeMs: 10 * 1000 }).actions, [ACTIONS.KILL_HUNG_HELPERS]);
 });
+
+// ---- #83: app-runaway (Android healthy, the app on top is pathological) ----
+
+const HEALTHY_BASE = {
+  ageSinceStartMs: 3 * 60 * 60 * 1000, probeAnswered: true, bootCompleted: true,
+  systemServer: { present: true, state: 'S', binderDState: false, cpuPct: 3 },
+  hungHelpers: [], preInitialized: [],
+};
+
+test('app-runaway: an app sustaining high CPU with Android healthy -> force-stop the offender', () => {
+  const d = diagnose({ ...HEALTHY_BASE, appCpu: { name: 'com.lavalabs.horderush', pct: 146 } });
+  assert.strictEqual(d.status, 'app-runaway');
+  assert.strictEqual(d.offender, 'com.lavalabs.horderush');
+  assert.deepStrictEqual(d.actions, [ACTIONS.FORCE_STOP_APP]);
+  assert.ok(d.reasons.some((r) => /146% CPU/.test(r)));
+});
+
+test('app-runaway: an OOM loop with no named app -> alert only, no force-stop action', () => {
+  const d = diagnose({ ...HEALTHY_BASE, oomKillDelta: 4 });
+  assert.strictEqual(d.status, 'app-runaway');
+  assert.strictEqual(d.offender, null);
+  assert.deepStrictEqual(d.actions, []); // cannot force-stop what we cannot name
+  assert.ok(d.reasons.some((r) => /looping against its memory cap/.test(r)));
+});
+
+test('app-runaway: CPU runaway + OOM loop reports both reasons and names the CPU offender', () => {
+  const d = diagnose({ ...HEALTHY_BASE, appCpu: { name: 'com.ea.game.pvz2_row', pct: 160 }, oomKillDelta: 3 });
+  assert.strictEqual(d.status, 'app-runaway');
+  assert.strictEqual(d.offender, 'com.ea.game.pvz2_row');
+  assert.strictEqual(d.reasons.length, 2);
+});
+
+test('app under the CPU threshold with no OOM loop is healthy (a busy game is not runaway)', () => {
+  const d = diagnose({ ...HEALTHY_BASE, appCpu: { name: 'com.ea.game.pvz2_row', pct: 90 }, oomKillDelta: 0 });
+  assert.strictEqual(d.status, 'healthy');
+  assert.deepStrictEqual(d.actions, []);
+});
+
+test('a wedge takes precedence over a high app CPU (dead Android is the bigger problem)', () => {
+  const d = diagnose({ ...HEALTHY_BASE, probeAnswered: false, systemServer: null, appCpu: { name: 'com.x.y', pct: 200 } });
+  assert.strictEqual(d.status, 'wedged');
+});
+
+test('app-runaway CPU threshold is overridable', () => {
+  const snap = { ...HEALTHY_BASE, appCpu: { name: 'com.x.y', pct: 90 } };
+  assert.strictEqual(diagnose(snap).status, 'healthy');
+  assert.strictEqual(diagnose(snap, { appRunawayCpuPct: 80 }).status, 'app-runaway');
+});

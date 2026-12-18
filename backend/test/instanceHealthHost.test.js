@@ -3,37 +3,52 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const {
-  createInstanceHealthHost, parseDockerTop, findSystemServer, findPreInitialized, findHungHelpers,
+  createInstanceHealthHost, parseDockerTop, findSystemServer, findPreInitialized, findTopApp, findHungHelpers,
 } = require('../../helper/instanceHealthHost');
 
 // #81 piece 2: the host-side gatherer on the helper. The I/O (docker top / ps / /proc) is injected
 // so the brittle parsing is tested without a real daemon, root or instance.
 
 const DOCKER_TOP = [
-  'PID                 STAT                ELAPSED             COMMAND',
-  '12001               Ss                  7200                /init',
-  '12050               S                   7100                zygote64',
-  '12120               Sl                  7050                system_server',
-  '12300               S                   30                  <pre-initialized>',
-  '12777               S                   620                 com.ea.game.pvz2_row',
+  'PID                 STAT                %CPU   ELAPSED             COMMAND',
+  '12001               Ss                  0.0    7200                /init',
+  '12050               S                   0.0    7100                zygote64',
+  '12120               Sl                  1.5    7050                system_server',
+  '12300               S                   0.0    30                  <pre-initialized>',
+  '12777               S                   150    620                 com.ea.game.pvz2_row',
 ].join('\n');
 
-test('parseDockerTop: pid, stat, age (seconds->ms) and the full args line', () => {
+test('parseDockerTop: pid, stat, pcpu, age (seconds->ms) and the full args line', () => {
   const rows = parseDockerTop(DOCKER_TOP);
   assert.strictEqual(rows.length, 5);
-  assert.deepStrictEqual(rows[2], { pid: 12120, stat: 'Sl', ageMs: 7050 * 1000, args: 'system_server' });
+  assert.deepStrictEqual(rows[2], { pid: 12120, stat: 'Sl', pcpu: 1.5, ageMs: 7050 * 1000, args: 'system_server' });
   assert.strictEqual(rows[3].args, '<pre-initialized>');
+  assert.strictEqual(rows[4].pcpu, 150);
 });
 
 test('parseDockerTop: empty / header-only input is []', () => {
   assert.deepStrictEqual(parseDockerTop(''), []);
-  assert.deepStrictEqual(parseDockerTop('PID STAT ELAPSED COMMAND'), []);
+  assert.deepStrictEqual(parseDockerTop('PID STAT %CPU ELAPSED COMMAND'), []);
 });
 
 test('findSystemServer: matches system_server, not zygote or an app', () => {
   const rows = parseDockerTop(DOCKER_TOP);
   assert.strictEqual(findSystemServer(rows).pid, 12120);
-  assert.strictEqual(findSystemServer(parseDockerTop('PID STAT ELAPSED COMMAND\n1 S 1 zygote64')), null);
+  assert.strictEqual(findSystemServer(parseDockerTop('PID STAT %CPU ELAPSED COMMAND\n1 S 0.0 1 zygote64')), null);
+});
+
+test('findTopApp: the top third-party package by %CPU, not Android/framework', () => {
+  const top = parseDockerTop([
+    'PID STAT %CPU ELAPSED COMMAND',
+    '10 Sl 1.5 100 system_server',          // excluded: Android core
+    '11 S 90 100 com.android.systemui',     // excluded: framework
+    '12 S 40 100 com.google.android.gms',   // excluded: GMS
+    '13 S 150 100 com.lavalabs.horderush',  // a third-party app, the runaway
+    '14 S 20 100 com.OctocubeGamesCompany.CIFI', // another app, lower
+    '15 S 99 100 /system/bin/surfaceflinger',    // excluded: /system path
+  ].join('\n'));
+  assert.deepStrictEqual(findTopApp(top), { name: 'com.lavalabs.horderush', pct: 150 });
+  assert.strictEqual(findTopApp(parseDockerTop('PID STAT %CPU ELAPSED COMMAND\n1 Sl 99 10 system_server')), null);
 });
 
 test('findPreInitialized: only the stuck zygote children, with age', () => {
@@ -99,10 +114,40 @@ test('snapshot: docker top returns nothing (flaky) -> observed:false, NOT a wedg
 });
 
 test('snapshot: missing system_server -> present:false', async () => {
-  const top = 'PID STAT ELAPSED COMMAND\n1 Ss 10 /init\n2 S 9 zygote64';
+  const top = 'PID STAT %CPU ELAPSED COMMAND\n1 Ss 0.0 10 /init\n2 S 0.0 9 zygote64';
   const host = createInstanceHealthHost({ run: async () => top, readThreadStates: async () => [] });
   const snap = await host.snapshot({ containerId: 'c' });
   assert.deepStrictEqual(snap.systemServer, { present: false });
+});
+
+test('snapshot: reports appCpu (top app) and mem.oomKills (from the cgroup)', async () => {
+  const host = createInstanceHealthHost({
+    run: async (file, args) => {
+      if (file === 'docker' && args[0] === 'top') return DOCKER_TOP;
+      if (file === 'docker' && args[0] === 'inspect') return '4242\n'; // container init pid
+      if (file === 'ps') return '';
+      throw new Error(`unexpected ${file} ${args}`);
+    },
+    readThreadStates: async () => ['S'],
+    readFile: async (p) => {
+      if (p === '/proc/4242/cgroup') return '0::/system.slice/docker-abc.scope\n';
+      if (p === '/sys/fs/cgroup/system.slice/docker-abc.scope/memory.events') return 'low 0\nhigh 0\nmax 12\noom 5\noom_kill 372\n';
+      throw new Error(`unexpected readFile ${p}`);
+    },
+  });
+  const snap = await host.snapshot({ containerId: 'redroid-pvz2-juan', adbPort: 5700 });
+  assert.deepStrictEqual(snap.appCpu, { name: 'com.ea.game.pvz2_row', pct: 150 });
+  assert.strictEqual(snap.mem.oomKills, 372); // oom_kill, not the 5 of `oom`
+});
+
+test('snapshot: oomKills is null (best-effort) when the cgroup cannot be read', async () => {
+  const host = createInstanceHealthHost({
+    run: async (file, args) => (file === 'docker' && args[0] === 'top' ? DOCKER_TOP : (file === 'docker' ? 'not-a-pid' : '')),
+    readThreadStates: async () => ['S'],
+    readFile: async () => { throw new Error('nope'); },
+  });
+  const snap = await host.snapshot({ containerId: 'c', adbPort: 5700 });
+  assert.strictEqual(snap.mem.oomKills, null);
 });
 
 test('snapshot: rejects a bad container id and a bad port', async () => {
@@ -162,7 +207,7 @@ test('restartSystemServer: kills the re-derived system_server pid', async () => 
 
 test('restartSystemServer: no system_server -> nothing killed, reported', async () => {
   const host = createInstanceHealthHost({
-    run: async () => 'PID STAT ELAPSED COMMAND\n1 Ss 10 /init',
+    run: async () => 'PID STAT %CPU ELAPSED COMMAND\n1 Ss 0.0 10 /init',
     kill: () => { throw new Error('should not kill'); },
     readThreadStates: async () => [],
   });

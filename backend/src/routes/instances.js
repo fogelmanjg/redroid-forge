@@ -2141,6 +2141,10 @@ function startInstanceHealthWatch() {
       killHelpers: (instance) => forgeHelper.instanceKillHelpers(instance.containerId, instance.adbPort),
       restartSystemServer: (instance) => forgeHelper.instanceRestartSystemServer(instance.containerId),
       restartContainer: (instance) => restartInstanceRuntime(store.get(instance.id) || instance),
+      // #83: force-stop the runaway app (Android is healthy, so this goes through the normal
+      // app-memory path). The offender package comes from the diagnosis; appMemory.assertPackage
+      // re-validates it. Gated at 'full' in the watch.
+      forceStopApp: (instance, diagnosis) => appMemory.forceStop(instance.containerId, diagnosis && diagnosis.offender),
     },
     // Persist (or clear) the health field the UI shows.
     onDiagnosis(instance, d) {
@@ -2150,7 +2154,7 @@ function startInstanceHealthWatch() {
         if (current.health) { const next = { ...current }; delete next.health; store.upsert(next); }
         return;
       }
-      store.upsert({ ...current, health: { status: d.status, reasons: d.reasons, actions: d.actions, level: d.level, at: d.at } });
+      store.upsert({ ...current, health: { status: d.status, reasons: d.reasons, actions: d.actions, level: d.level, at: d.at, ...(d.offender ? { offender: d.offender } : {}) } });
     },
   });
   watch.start();
