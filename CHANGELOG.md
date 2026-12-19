@@ -28,6 +28,34 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-19
+
+### Added
+- **Instance health watchdog (#81).** The forge diagnoses a wedged instance (host-side, plus a host-side health-snapshot operation on the privileged helper), alerts on it, and exposes a per-instance watchdog level in the UI. Gated auto-recovery actions exist but are dormant by default.
+- **Per-instance CPU quota (#81).** A real `--cpus` cap (how much CPU, in cores) per instance, separate from the cpuset (which cores).
+- **App-runaway detection (#83).** Flags an instance whose app is burning CPU in a busy-loop or OOM loop while Android itself is healthy.
+- **Configurable lmkd kill cooldown (#85).** `ro.lmk.kill_timeout_ms` per instance (default 2000 ms), set at creation and editable (editing recreates the container, since it is a boot-time property). It stops lmkd from cascading kills before the kernel has reclaimed a prior victim's memory -- previously it would kill a foreground app right after that app had correctly evicted a background one.
+
+### Changed
+- **Privileged helper is install-ready (#84).** The systemd unit template and its README now cover the Docker filtering proxy environment (#71 piece 4) and `RuntimeDirectoryPreserve=yes`, so deploying straight from the template no longer leaves the forge unable to reach Docker.
+- **Expanded viewer falls back to software decode (#82)** when hardware H.264 decode fails, instead of failing the session.
+
+### Fixed
+- A forced restart of a wedged instance is reported as a recovery, not an error (#80).
+- An empty `docker top` is treated as an observation failure, not a wedge (#81).
+- A hung screencap is timed out and killed so a wedged instance cannot leak adb clients (#81).
+
+## [1.3.0] - 2026-12-13
+
+Hardening release. (Detailed notes were not captured at tag time; this entry is summarized from the release tag, added retroactively on 2026-12-19.)
+
+### Added / Changed
+- The forge's own container no longer needs root-equivalent access on the host: a privileged helper performs the few root operations unprivileged instances need (#71).
+- Backups are restricted to an allowlist of folders (#72).
+- UI self-updates can require a signed release tag (#73).
+- App-only modules are installed as pieces (#74).
+- ADB exposed without a knock always warns, with a Doctor check (#75).
+
 ## [1.2.0] - 2026-12-09
 
 An Events page with the crashes and unexpected app closures of every instance, a view of the apps using
