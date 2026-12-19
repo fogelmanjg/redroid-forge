@@ -343,6 +343,7 @@ gunzip -c image.tar.gz | docker load</pre>
         <legend data-i18n="new.resources">CPU / RAM (optional -- empty = no limit)</legend>
         <label><span data-i18n="new.memoryMb">Memory (MB)</span> <input type="number" name="memoryMb" placeholder="4096" min="256" max="65536" step="256" /></label>
         <label><span data-i18n="new.swapMb">Swap (MB)</span> <input type="number" name="swapMb" placeholder="0" min="0" max="65536" step="256" data-i18n-title="new.swapHint" /></label>
+        <label><span data-i18n="new.killTimeoutMs">lmkd kill cooldown (ms)</span> <input type="number" name="killTimeoutMs" placeholder="2000" min="0" max="10000" step="100" data-i18n-title="new.killTimeoutHint" /></label>
         <label><span data-i18n="new.cpusetCpus">Cpuset</span> <input type="text" name="cpusetCpus" placeholder="0,1,8,9" pattern="[0-9,-]*" /></label>
       </fieldset>
       <label><span data-i18n="new.adbPort">ADB port (optional)</span>

@@ -1131,6 +1131,23 @@ function buildRestartEditRow(inst) {
   gpuModeNote.textContent = t('new.gpuModeNote');
   panel.appendChild(gpuModeNote);
 
+  // #85: lmkd kill cooldown -- boot-only (ro.*), so it belongs in this recreate panel, not the
+  // live-resources one. Empty = sent as the backend default (2000ms).
+  const killWrap = document.createElement('label');
+  killWrap.className = 'display-edit-field';
+  const killSpan = document.createElement('span');
+  killSpan.textContent = t('new.killTimeoutMs');
+  const killInput = document.createElement('input');
+  killInput.type = 'number';
+  killInput.min = '0';
+  killInput.max = '10000';
+  killInput.step = '100';
+  killInput.value = inst.killTimeoutMs ?? 2000;
+  killInput.title = t('new.killTimeoutHint');
+  killWrap.appendChild(killSpan);
+  killWrap.appendChild(killInput);
+  panel.appendChild(killWrap);
+
   // #70 sandbox mode -- admin-only, and applied through its OWN button (PUT /:id/sandbox-mode),
   // NOT the panel's main Apply: that Apply recreates via POST /:id/display, which is not yet
   // sandbox-aware, so the mode change rides the cross-over-capable /restart instead. Persisting the
@@ -1541,6 +1558,7 @@ function buildRestartEditRow(inst) {
         dpi: Number(inputs.dpi.value),
         fps: Number(inputs.fps.value),
         gpuMode: gpuSelect.value,
+        killTimeoutMs: killInput.value === '' ? undefined : Number(killInput.value),
         modules,
         bindHosts,
         // Empty (cleared by hand) falls back to the instance's own current port, same
@@ -5063,6 +5081,8 @@ $('#new-instance-form').addEventListener('submit', async (e) => {
   // when the user actually typed something.
   if (form.memoryMb.value) display.memoryMb = Number(form.memoryMb.value);
   if (form.swapMb.value && Number(form.swapMb.value) > 0) display.swapMb = Number(form.swapMb.value);
+  // #85: empty = the backend default (2000ms, see instanceParams.parseKillTimeoutMs).
+  if (form.killTimeoutMs.value) display.killTimeoutMs = Number(form.killTimeoutMs.value);
   if (form.cpusetCpus.value) display.cpusetCpus = form.cpusetCpus.value;
   // Empty option = the image's own default, same as never sending it (see instanceParams.parseGpuMode).
   if (form.gpuMode.value) display.gpuMode = form.gpuMode.value;

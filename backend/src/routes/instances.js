@@ -1364,6 +1364,9 @@ router.post('/:id/display', async (req, res) => {
     // instance's OWN current binding (still up at this point) is never flagged as a conflict
     // with itself when the port was not actually changed.
     const adbPort = instanceParams.parseAdbPort(req.body, instance.adbPort);
+    // #85: lmkd kill_timeout_ms is boot-only (ro.*), so it belongs to this same recreate panel,
+    // not the live-resources one. Omitted = keep the instance's current value.
+    const killTimeoutMs = instanceParams.parseKillTimeoutMs(req.body, instance.killTimeoutMs);
     if (adbPort !== instance.adbPort) {
       const portStatus = await portAllocator.portStatus(adbPort, { excludeInstanceId: instance.id });
       if (!portStatus.free) {
@@ -1410,6 +1413,7 @@ router.post('/:id/display', async (req, res) => {
         display,
         adbPort,
         bindHosts,
+        killTimeoutMs,
         gpuMode: img.gpuMode,
         requiredModuleIds,
         needsHwsimWifi: !!img.needsHwsimWifi || requiredModuleIds.includes('wifi-interno'),
@@ -1477,8 +1481,8 @@ router.post('/:id/display', async (req, res) => {
       `androidboot.redroid_gpu_mode=${img.gpuMode}`,
       // See the sibling cmd array above (the fresh-create path) for why this is here.
       'androidboot.use_redroid_c2=1',
-      // #85: preserve the instance's lmkd cooldown across a recreate (boot-only prop).
-      `ro.lmk.kill_timeout_ms=${instance.killTimeoutMs ?? instanceParams.DEFAULT_KILL_TIMEOUT_MS}`,
+      // #85: the newly-chosen (or kept) lmkd cooldown for this recreate.
+      `ro.lmk.kill_timeout_ms=${killTimeoutMs}`,
     ];
     const createReq = await moduleRunner.prepareCreate(requiredModuleIds);
     binds.push(...createReq.binds);
@@ -1521,6 +1525,7 @@ router.post('/:id/display', async (req, res) => {
       display,
       adbPort,
       bindHosts,
+      killTimeoutMs,
       gpuMode: img.gpuMode,
       requiredModuleIds,
       needsHwsimWifi: !!img.needsHwsimWifi || requiredModuleIds.includes('wifi-interno'),
