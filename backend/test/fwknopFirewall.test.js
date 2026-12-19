@@ -28,6 +28,21 @@ test('renderFwknopdConf uses the project chain and never flushes shared chains',
   assert.match(conf, /FLUSH_IPT_AT_EXIT\s+N;/);
 });
 
+test('renderFwknopdConf honours a per-helper chain name (multi-forge coexistence)', () => {
+  const conf = fw.renderFwknopdConf({ chainName: 'RF_FWKNOP_PROD' });
+  assert.ok(conf.includes('RF_FWKNOP_PROD'));
+  assert.ok(!conf.includes(fw.CHAIN_NAME)); // the default is NOT used when overridden
+});
+
+test('assertChainName accepts a valid iptables chain name, rejects bad / too-long ones', () => {
+  assert.equal(fw.assertChainName('RF_FWKNOP_PROD'), 'RF_FWKNOP_PROD');
+  assert.equal(fw.assertChainName(fw.CHAIN_NAME), fw.CHAIN_NAME);
+  assert.throws(() => fw.assertChainName('has space'), /FW_BAD_REQUEST|chain name/);
+  assert.throws(() => fw.assertChainName('a'.repeat(29)), /chain name/); // 28-char cap
+  assert.throws(() => fw.assertChainName(''), /chain name/);
+  assert.throws(() => fw.assertChainName(123), /chain name/);
+});
+
 test('rule builders: guard pair and temp rule match the container + original pre-NAT dest', () => {
   const est = fw.establishedArgs('172.18.0.5', '100.73.0.50', 5600);
   assert.deepEqual(est, [

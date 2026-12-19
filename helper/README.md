@@ -72,6 +72,8 @@ REDROID_FORGE_HELPER_APPARMOR_DIR=$PWD/backend/assets/instance-sandbox \
 |-----|---------|---------|
 | `REDROID_FORGE_HELPER_SOCK` | `/run/redroid-forge/helper.sock` | socket path (must match the forge's `REDROID_FORGE_HELPER_SOCK` and the bind mount). |
 | `REDROID_FORGE_HELPER_APPARMOR_DIR` | `<repo>/backend/assets/instance-sandbox` | where the two instance AppArmor profiles live on the host. |
+| `REDROID_FORGE_HELPER_ADB_RANGE` | `5555-5595` | the ADB port range THIS helper may gate/open. Give each helper on a multi-forge host a distinct, non-overlapping range. |
+| `REDROID_FORGE_HELPER_FWKNOP_CHAIN` | `REDROID_FORGE_FWKNOP_INPUT` | this helper's own fwknopd SPA chain (INPUT). Give each helper on a multi-forge host a DISTINCT name so two fwknopd never manage the same chain. Whole name, ≤28 chars (iptables cap). |
 | `REDROID_FORGE_RELEASE_PUBKEY` | *(unset)* | #73: path to an armored GPG public key the self-update tag must be signed by. Unset → UI updates are refused (updating by hand from the checkout still works); `rebuild`/`recreate` are unaffected. |
 | `REDROID_FORGE_DOCKER_PROXY_SOCK` | *(unset)* | #71 piece 4: path of the filtering Docker proxy socket the helper serves for the forge. Unset → proxy off (only for a legacy fully-privileged forge). |
 | `REDROID_FORGE_DOCKER_REAL_SOCK` | `/var/run/docker.sock` | the real Docker socket the proxy forwards owned, policy-checked requests to. |

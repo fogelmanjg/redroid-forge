@@ -482,7 +482,10 @@ async function checkFwknop() {
   // fwknopd now runs inside the privileged helper; isRunning() asks it over the socket. Helper
   // unreachable -> treat as not running (what a gated interface would experience); the forge-helper
   // check reports that root cause separately.
-  const alive = await fwknop.isRunning().catch(() => false);
+  const fwStat = await fwknop.status().catch(() => null);
+  const alive = !!(fwStat && fwStat.running);
+  // The chain this host's helper actually uses (may be a per-helper override on a multi-forge host).
+  const chainName = (fwStat && fwStat.chain) || fwknop.CHAIN_NAME;
 
   let base;
   if (provider !== 'builtin') {
@@ -492,7 +495,7 @@ async function checkFwknop() {
     };
   } else {
     base = alive
-      ? { status: 'ok', detail: `fwknopd running (built-in provider), using this project's own chain (${fwknop.CHAIN_NAME}).` }
+      ? { status: 'ok', detail: `fwknopd running (built-in provider), using this project's own chain (${chainName}).` }
       : {
         status: anyGated ? 'fail' : 'warn',
         detail: anyGated
@@ -508,7 +511,7 @@ async function checkFwknop() {
     if (provider === 'builtin') {
       // Scenario 2 (issue #71): a host fwknopd already exists -- guide the admin instead of fighting it.
       if (base.status === 'ok') base.status = 'warn';
-      base.fix = `${base.fix ? `${base.fix}\n\n` : ''}This host already runs its own fwknopd, so the recommended setup is NOT the built-in provider. Either: (1) set the ADB port-knock provider to "None" in Settings -- the firewall gate (DOCKER-USER) plus the forge's login still protect every ADB port, you just drop the extra SPA knock; or (2, later) run the optional plenum-fwknop broker to administer knocking for everything on the host and set the provider to "External". The built-in fwknopd uses a dedicated chain (${fwknop.CHAIN_NAME}) and its own pid file so it does not flush or clash with the other one, but on a host without pcap it still competes for the SPA UDP port -- "None" avoids that entirely.`;
+      base.fix = `${base.fix ? `${base.fix}\n\n` : ''}This host already runs its own fwknopd, so the recommended setup is NOT the built-in provider. Either: (1) set the ADB port-knock provider to "None" in Settings -- the firewall gate (DOCKER-USER) plus the forge's login still protect every ADB port, you just drop the extra SPA knock; or (2, later) run the optional plenum-fwknop broker to administer knocking for everything on the host and set the provider to "External". The built-in fwknopd uses a dedicated chain (${chainName}) and its own pid file so it does not flush or clash with the other one, but on a host without pcap it still competes for the SPA UDP port -- "None" avoids that entirely.`;
     } else {
       base.detail += ' This is expected and safe with the current provider (no built-in fwknopd runs).';
     }

@@ -86,6 +86,14 @@ function helperAdbRange() {
   return { start, end };
 }
 
+// #71: this helper's OWN fwknopd SPA chain, from its env (set on the systemd unit), never the forge.
+// Default = the shared constant (back-compatible, single-forge). A host with more than one
+// redroid-forge gives each helper a DISTINCT name so two fwknopd never manage the same chain.
+// Validated here so a bad env value fails loudly at startup, not inside a rendered config.
+function helperFwknopChain() {
+  return fw.assertChainName((process.env.REDROID_FORGE_HELPER_FWKNOP_CHAIN || fw.CHAIN_NAME).trim());
+}
+
 // This host's own IPv4 interface addresses -- the helper enumerates them itself (os), so the forge
 // cannot name a hostIp that is not really on the machine. 127.0.0.1 is always included.
 function hostIpv4s() {
@@ -103,7 +111,7 @@ class BadRequest extends Error {}
 // #71: one fwknop runtime per helper process (holds the fwknopd handle, expiry timers, open-state).
 // Lazily created so the helper starts fine on a host that never uses the firewall ops.
 let fwRuntime = null;
-function fwknop() { if (!fwRuntime) fwRuntime = fwknopDaemon.createFwknopRuntime({ adbRange: helperAdbRange() }); return fwRuntime; }
+function fwknop() { if (!fwRuntime) fwRuntime = fwknopDaemon.createFwknopRuntime({ adbRange: helperAdbRange(), chainName: helperFwknopChain() }); return fwRuntime; }
 
 // #71 piece 2: one self-update host runtime per helper process (tracks the running flag so a second
 // update is refused). Lazily created.
@@ -255,7 +263,7 @@ async function fwState(req, deps = {}) {
 // Read-only status for Doctor: is the helper's fwknopd running, and the project's chain name.
 async function fwStatus(req, deps = {}) {
   const rt = deps.runtime || fwknop();
-  return { running: rt.isRunning(), provider: rt.currentProvider(), chain: fw.CHAIN_NAME };
+  return { running: rt.isRunning(), provider: rt.currentProvider(), chain: rt.chainName ? rt.chainName() : fw.CHAIN_NAME };
 }
 
 async function fwDetectForeign(req, deps = {}) {

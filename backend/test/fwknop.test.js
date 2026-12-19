@@ -31,6 +31,18 @@ test('CHAIN_NAME is re-exported for Doctor messages', () => {
   assert.equal(fwknop.CHAIN_NAME, 'REDROID_FORGE_FWKNOP_INPUT');
 });
 
+test('status() reports the chain the helper actually uses', async () => {
+  const helper = okHelper({ fwStatus: async () => ({ ok: true, running: true, provider: 'builtin', chain: 'RF_FWKNOP_PROD' }) });
+  assert.deepEqual(await fwknop.status({ helper }), { running: true, provider: 'builtin', chain: 'RF_FWKNOP_PROD' });
+});
+
+test('status() falls back to the default chain when the helper omits it', async () => {
+  const helper = okHelper({ fwStatus: async () => ({ ok: true, running: false }) });
+  const s = await fwknop.status({ helper });
+  assert.equal(s.running, false);
+  assert.equal(s.chain, fwknop.CHAIN_NAME);
+});
+
 test('ensureGuardRules delegates to fw-require-knock', async () => {
   const helper = okHelper();
   await fwknop.ensureGuardRules('172.18.0.9', '100.73.0.50', 5560, { helper });

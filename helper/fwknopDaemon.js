@@ -44,13 +44,13 @@ function getOrGenerateKeys(dir, { fs = fsReal } = {}) {
 // Render + write the two config files (0600 -- fwknopd refuses group/world-readable config holding
 // the SPA key). `range` is the forge's ADB range for OPEN_PORTS, already clamped by the caller to
 // the helper's own allowed range.
-function ensureConfigFiles(dir, range, { fs = fsReal } = {}) {
+function ensureConfigFiles(dir, range, { fs = fsReal, chainName = fw.CHAIN_NAME } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const keys = getOrGenerateKeys(dir, { fs });
   const fwknopdConf = pathReal.join(dir, 'fwknopd.conf');
   const accessConf = pathReal.join(dir, 'access.conf');
   const pidFile = pathReal.join(dir, 'fwknopd.pid'); // our OWN pid file -> coexist with the host's fwknopd
-  fs.writeFileSync(fwknopdConf, fw.renderFwknopdConf({ pidFile }));
+  fs.writeFileSync(fwknopdConf, fw.renderFwknopdConf({ pidFile, chainName }));
   fs.chmodSync(fwknopdConf, 0o600);
   fs.writeFileSync(accessConf, fw.renderAccessConf(keys, range));
   fs.chmodSync(accessConf, 0o600);
@@ -59,8 +59,11 @@ function ensureConfigFiles(dir, range, { fs = fsReal } = {}) {
 
 // --- daemon lifecycle + iptables I/O (one instance per helper process) ---
 
-function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsReal, dir = DEFAULT_DIR, adbRange = null } = {}) {
+function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsReal, dir = DEFAULT_DIR, adbRange = null, chainName = fw.CHAIN_NAME } = {}) {
   const CHAIN = fw.DOCKER_USER_CHAIN;
+  // This fwknopd's OWN SPA chain in INPUT (configurable so two redroid-forge helpers on one host do
+  // not manage the same chain). Only the fwknopd.conf render uses it; the guard/temp rules live in
+  // DOCKER_USER_CHAIN and are confined by adbRange, above.
   // The sweep removes EXPIRED tagged temp rules. On a host where more than one redroid-forge shares
   // DOCKER-USER (e.g. a dev + a prod forge), confine the sweep to THIS helper's own ADB range so it
   // never touches another forge's rules -- even an expired one. null = no confinement (tests).
@@ -174,7 +177,7 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
       await sweepStaleTempRules().catch(() => {});
       return { provider, running: false };
     }
-    const { fwknopdConf, accessConf, keys } = ensureConfigFiles(dir, range, { fs });
+    const { fwknopdConf, accessConf, keys } = ensureConfigFiles(dir, range, { fs, chainName });
     killStale(fwknopdConf);
     daemonProcess = spawn('fwknopd', ['-f', '-c', fwknopdConf, '-a', accessConf], { stdio: ['ignore', 'pipe', 'pipe'] });
     daemonProcess.on('exit', () => { daemonProcess = null; });
@@ -212,7 +215,8 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
 
   return {
     ensureDaemon, stop, isRunning, requireKnock, unrequireKnock, openAdb, getState,
-    sweepStaleTempRules, detectForeign, detectBypassing, currentProvider: () => provider, _dir: dir,
+    sweepStaleTempRules, detectForeign, detectBypassing, currentProvider: () => provider,
+    chainName: () => chainName, _dir: dir,
   };
 }
 

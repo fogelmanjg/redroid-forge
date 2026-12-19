@@ -4,8 +4,38 @@
 // injected exec so no real iptables/fwknopd is touched.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createFwknopRuntime } = require('../../helper/fwknopDaemon');
+const { createFwknopRuntime, ensureConfigFiles } = require('../../helper/fwknopDaemon');
 const fw = require('../src/lib/fwknopFirewall');
+
+// A fake fs that records every writeFileSync (path -> content) and no-ops the rest.
+function recordingFs() {
+  const written = {};
+  return {
+    written,
+    mkdirSync() {},
+    chmodSync() {},
+    readFileSync() { return '{"rijndael":"R","hmac":"H"}'; },
+    writeFileSync(p, c) { written[p] = String(c); },
+  };
+}
+
+test('ensureConfigFiles writes the DEFAULT chain into fwknopd.conf when none is configured', () => {
+  const fs = recordingFs();
+  const { fwknopdConf } = ensureConfigFiles('/tmp/x', { start: 5555, end: 5556 }, { fs });
+  assert.ok(fs.written[fwknopdConf].includes(fw.CHAIN_NAME));
+});
+
+test('ensureConfigFiles threads a per-helper chain name into fwknopd.conf', () => {
+  const fs = recordingFs();
+  const { fwknopdConf } = ensureConfigFiles('/tmp/x', { start: 5800, end: 5810 }, { fs, chainName: 'RF_FWKNOP_PROD' });
+  assert.ok(fs.written[fwknopdConf].includes('RF_FWKNOP_PROD'));
+  assert.ok(!fs.written[fwknopdConf].includes(fw.CHAIN_NAME));
+});
+
+test('createFwknopRuntime exposes its configured chain name (fw-status reports the real one)', () => {
+  assert.equal(createFwknopRuntime({ chainName: 'RF_FWKNOP_PROD' }).chainName(), 'RF_FWKNOP_PROD');
+  assert.equal(createFwknopRuntime({}).chainName(), fw.CHAIN_NAME);
+});
 
 // A fake exec: records every call; `-C` (rule-exists check) throws by default (rule absent), `-S`
 // returns whatever canned chain dump the test set.

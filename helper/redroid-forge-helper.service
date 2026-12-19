@@ -39,6 +39,12 @@ Type=simple
 Environment=REDROID_FORGE_HELPER_SOCK=/run/redroid-forge/helper.sock
 # <REPO>/backend/assets/instance-sandbox must hold the two instance AppArmor/seccomp profiles.
 Environment=REDROID_FORGE_HELPER_APPARMOR_DIR=/opt/redroid-forge/backend/assets/instance-sandbox
+# MULTI-FORGE ON ONE HOST: give EACH helper a distinct, non-overlapping ADB range and a DISTINCT
+# fwknopd chain, so two helpers never manage the same ports or the same SPA chain. Omit both on a
+# single-forge host (defaults: 5555-5595 and REDROID_FORGE_FWKNOP_INPUT). The chain name is the WHOLE
+# name and iptables caps it at 28 chars. Example for a second (prod) forge:
+#   Environment=REDROID_FORGE_HELPER_ADB_RANGE=5800-5850
+#   Environment=REDROID_FORGE_HELPER_FWKNOP_CHAIN=RF_FWKNOP_PROD
 # #71 piece 4: the Docker filtering proxy. The forge's DOCKER_HOST points at PROXY_SOCK; the proxy
 # forwards only owned, policy-checked requests to REAL_SOCK. Omit the whole block ONLY for a legacy
 # fully-privileged forge that still talks to /var/run/docker.sock directly.

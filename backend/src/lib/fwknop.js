@@ -94,6 +94,12 @@ async function isRunning({ helper = forgeHelper } = {}) {
   const { running } = await helper.fwStatus();
   return !!running;
 }
+// Full status in one round-trip: running + the chain name the helper is ACTUALLY using (it may be a
+// per-helper override on a multi-forge host), falling back to the default for display.
+async function status({ helper = forgeHelper } = {}) {
+  const s = await helper.fwStatus();
+  return { running: !!s.running, provider: s.provider, chain: s.chain || CHAIN_NAME };
+}
 async function detectForeignFwknopd({ helper = forgeHelper } = {}) {
   const { foreign } = await helper.fwDetectForeign();
   return foreign || [];
@@ -107,5 +113,5 @@ module.exports = {
   CHAIN_NAME, knockProvider,
   start, stop, restart, ensure,
   ensureGuardRules, removeGuardRules, getState, requestAccess,
-  isRunning, detectForeignFwknopd, detectBypassingRules,
+  isRunning, status, detectForeignFwknopd, detectBypassingRules,
 };

@@ -28,6 +28,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Fixed
+- **Per-helper fwknopd chain, so two forges can share one host.** The privileged helper's SPA chain is now configurable via `REDROID_FORGE_HELPER_FWKNOP_CHAIN` (default `REDROID_FORGE_FWKNOP_INPUT`); give each helper a distinct name and a non-overlapping `REDROID_FORGE_HELPER_ADB_RANGE` and two `fwknopd` never manage the same chain or ports. Doctor now reports the chain the helper is actually using. (The per-instance guard rules in `DOCKER-USER` were already confined per ADB range; this closes the last shared-state gap for running more than one redroid-forge on a host. Auto-discovery of free ranges is out of scope -- that is a host coordinator's job.)
+
 ## [1.4.0] - 2026-12-19
 
 ### Added

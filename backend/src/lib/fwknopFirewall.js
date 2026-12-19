@@ -12,8 +12,14 @@
 // ---- constants (identical to the in-forge fwknop.js they come from; see that file's comments) ----
 
 // This project's OWN fwknopd chain, never the library default -- the host may run its own unrelated
-// fwknopd (SSH) on the default chain, and sharing it would let one flush the other's rules.
+// fwknopd (SSH) on the default chain, and sharing it would let one flush the other's rules. This is
+// the DEFAULT; a host running more than one redroid-forge gives each helper its OWN chain via
+// REDROID_FORGE_HELPER_FWKNOP_CHAIN (see the helper) so two fwknopd never manage the same chain.
+// iptables caps a chain name at 28 chars, so a custom name is the WHOLE name (not a suffix).
 const CHAIN_NAME = 'REDROID_FORGE_FWKNOP_INPUT';
+// A valid iptables chain name: letters/digits/underscore/hyphen, 1..28 chars (XT_EXTENSION_MAXNAMELEN
+// - 1). The helper re-validates whatever name it is configured with before it reaches a config file.
+const CHAIN_NAME_RE = /^[A-Za-z0-9_-]{1,28}$/;
 // Every redroid container exposes ADB on the SAME fixed internal port; the per-instance distinction
 // is the container's bridge IP + the original pre-NAT destination, not this port.
 const CONTAINER_ADB_PORT = 5555;
@@ -58,11 +64,11 @@ function renderAccessConf(keys, { start, end }) {
 // (SSH) makes this one refuse to start ("An instance of fwknopd is already running") -- the pid-file
 // check fires before anything else. A dedicated pid file lets the builtin provider coexist. Only
 // rendered when given (the builtin provider passes it; tests may omit it).
-function renderFwknopdConf({ pidFile } = {}) {
+function renderFwknopdConf({ pidFile, chainName = CHAIN_NAME } = {}) {
   return [
     'PCAP_INTF           lo;',
     'ENABLE_SPA_OVER_HTTP N;',
-    `IPT_INPUT_ACCESS    ACCEPT, filter, INPUT, 1, ${CHAIN_NAME}, 1;`,
+    `IPT_INPUT_ACCESS    ACCEPT, filter, INPUT, 1, ${chainName}, 1;`,
     ...(pidFile ? [`PID_FILE            ${pidFile};`] : []),
     // Never flush any chain this fwknopd did not create fresh (shared-netns host, see fwknop.js).
     'FLUSH_IPT_AT_INIT   N;',
@@ -157,10 +163,20 @@ function assertSeconds(seconds, cap = MAX_FW_TIMEOUT_SECONDS) {
   return seconds;
 }
 
+// A per-helper fwknopd chain name (REDROID_FORGE_HELPER_FWKNOP_CHAIN). The helper re-validates it
+// before it is ever rendered into a config file, so a bad env value fails loudly, never silently
+// produces a malformed fwknopd.conf.
+function assertChainName(name) {
+  if (typeof name !== 'string' || !CHAIN_NAME_RE.test(name)) {
+    throw fwError(`chain name must match ${CHAIN_NAME_RE} (<=28 chars; got ${JSON.stringify(name)})`);
+  }
+  return name;
+}
+
 module.exports = {
-  CHAIN_NAME, CONTAINER_ADB_PORT, DOCKER_USER_CHAIN, TEMP_TAG,
+  CHAIN_NAME, CHAIN_NAME_RE, CONTAINER_ADB_PORT, DOCKER_USER_CHAIN, TEMP_TAG,
   DEFAULT_KNOCK_SECONDS, MAX_FW_TIMEOUT_SECONDS, KNOCK_PROVIDERS,
   buildOpenPortsList, renderAccessConf, renderFwknopdConf,
   matchArgs, establishedArgs, dropArgs, tempArgs, parseTempRuleLine,
-  IPV4_RE, fwError, assertIpv4, assertAdbPort, assertHostIp, assertSeconds,
+  IPV4_RE, fwError, assertIpv4, assertAdbPort, assertHostIp, assertSeconds, assertChainName,
 };
