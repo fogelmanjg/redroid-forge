@@ -1,10 +1,12 @@
 # redroid-forge privileged helper (#71). Runs on the HOST as root, so the forge's own container can
 # stop being root-equivalent (see SECURITY.md and issue #71). It listens on a unix socket and does
 # only a closed, self-validating set of root operations an unprivileged instance (#70) needs:
-# writing its cgroup slice ceiling, loading its AppArmor profiles, and the #81 health snapshot.
+# writing its cgroup slice ceiling, loading its AppArmor profiles, the #81 health snapshot, AND
+# (#71 piece 4) running the Docker filtering proxy the forge talks to instead of the raw Docker
+# socket -- so the forge never holds root-equivalent Docker access.
 #
-# This file is a TEMPLATE. Copy it and adjust the three deployment-specific values marked below
-# (<REPO>, the node binary, and the two Environment paths), then:
+# This file is a TEMPLATE. Copy it and adjust the deployment-specific values marked below
+# (<REPO>, the node binary, the Environment paths, and the Docker-proxy block), then:
 #   sudo cp helper/redroid-forge-helper.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now redroid-forge-helper
 #   systemctl status redroid-forge-helper      # -> "listening on /run/redroid-forge/helper.sock"
@@ -17,9 +19,17 @@
 #             it and the helper would fail to start. This template uses ProtectHome=read-only plus a
 #             ReadWritePaths for the one dir the helper writes under the repo (helper/state). If the
 #             repo is outside /home you may set ProtectHome=true instead.
+#   * Docker proxy (the REDROID_FORGE_DOCKER_PROXY_* block): REQUIRED whenever the forge runs
+#             unprivileged (#70). Without it the helper only opens helper.sock and the forge cannot
+#             reach Docker at all (ENOENT on docker-proxy.sock). Set:
+#               - OWNER_ID: the forge's configured owner id (dev vs prod deployment). The proxy
+#                 scopes every Docker op to containers it owns.
+#               - BIND_PREFIXES: the only host paths a legit instance binds -- /dev plus your <REPO>
+#                 (whose data dir holds the per-instance volumes/meminfo files). Deny-all otherwise.
+#             A fully privileged forge (legacy) does not use the proxy, but setting it is harmless.
 
 [Unit]
-Description=redroid-forge privileged helper (cgroup slice limits + AppArmor + health snapshot for instances)
+Description=redroid-forge privileged helper (cgroup slice limits + AppArmor + health snapshot + Docker proxy for instances)
 Documentation=https://github.com/fogelmanjg/redroid-forge/blob/main/helper/README.md
 After=local-fs.target docker.service
 Wants=docker.service
@@ -29,6 +39,15 @@ Type=simple
 Environment=REDROID_FORGE_HELPER_SOCK=/run/redroid-forge/helper.sock
 # <REPO>/backend/assets/instance-sandbox must hold the two instance AppArmor/seccomp profiles.
 Environment=REDROID_FORGE_HELPER_APPARMOR_DIR=/opt/redroid-forge/backend/assets/instance-sandbox
+# #71 piece 4: the Docker filtering proxy. The forge's DOCKER_HOST points at PROXY_SOCK; the proxy
+# forwards only owned, policy-checked requests to REAL_SOCK. Omit the whole block ONLY for a legacy
+# fully-privileged forge that still talks to /var/run/docker.sock directly.
+Environment=REDROID_FORGE_DOCKER_PROXY_SOCK=/run/redroid-forge/docker-proxy.sock
+Environment=REDROID_FORGE_DOCKER_REAL_SOCK=/var/run/docker.sock
+Environment=REDROID_FORGE_DOCKER_PROXY_OWNER_ID=dev
+Environment=REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES=redroid-,redroid-forge-
+Environment=REDROID_FORGE_DOCKER_PROXY_BIND_PREFIXES=/dev,/opt/redroid-forge
+Environment=REDROID_FORGE_DOCKER_PROXY_VOLUME_PREFIXES=redroid-forge-
 # Absolute node path (see note above) + the helper entrypoint under <REPO>.
 ExecStart=/usr/bin/node /opt/redroid-forge/helper/redroid-forge-helper.js
 Restart=on-failure
@@ -38,8 +57,13 @@ RestartSec=2
 User=root
 RuntimeDirectory=redroid-forge
 RuntimeDirectoryMode=0750
+# Without this, systemd deletes+recreates /run/redroid-forge on every restart (new inode), which
+# breaks the forge container's bind mount of that dir -- it keeps seeing the old, now-empty inode
+# and gets ENOENT on docker-proxy.sock until the forge is itself restarted. Preserve keeps the dir.
+RuntimeDirectoryPreserve=yes
 # Hardening: it never needs the network or new privileges. It DOES need to read the repo and write
 # its own state dir under it, plus /sys/fs/cgroup (ProtectControlGroups=false keeps that writable).
+# PrivateNetwork=true is fine: the helper and its Docker proxy speak only AF_UNIX sockets.
 NoNewPrivileges=true
 PrivateNetwork=true
 ProtectHome=read-only

@@ -251,8 +251,34 @@ function parseAdbPort(body = {}, fallback = undefined) {
   return n;
 }
 
+// #85 (18/12/2026): lmkd's post-kill cooldown (ro.lmk.kill_timeout_ms). Left unset, Android's
+// default (~100ms) is too short: after lmkd SIGKILLs a victim the kernel has not finished
+// reclaiming its pages yet, so lmkd re-reads /proc/meminfo (here, the faked one), still sees the
+// watermark breached, and cascades -- killing innocents. Confirmed live with the memstress APK: an
+// assertive foreground app that correctly evicted a background one was itself killed ~150ms later;
+// raising this to 2000ms fixed it (only the background died, the foreground survived with its full
+// RAM). A longer cooldown lets the freed RAM actually come back before the next kill decision.
+// Boot-only prop (ro.*) -> changing it needs a real recreate, same family as gpuMode/display.
+// Default 2000ms for every new instance; 0 restores Android's own (aggressive) behavior.
+const KILL_TIMEOUT_MS_LIMITS = [0, 10000];
+const DEFAULT_KILL_TIMEOUT_MS = 2000;
+
+// `fallback`: DEFAULT_KILL_TIMEOUT_MS at creation; an existing instance's own `killTimeoutMs` when
+// recreating one (so it is not silently reset). -> integer milliseconds. Throws 400.
+function parseKillTimeoutMs(body = {}, fallback = DEFAULT_KILL_TIMEOUT_MS) {
+  const raw = body.killTimeoutMs;
+  if (raw === undefined || raw === null || raw === '') return fallback ?? DEFAULT_KILL_TIMEOUT_MS;
+  const ok = (typeof raw === 'number' && Number.isInteger(raw)) || (typeof raw === 'string' && /^\d{1,5}$/.test(raw));
+  const n = ok ? Number(raw) : NaN;
+  const [min, max] = KILL_TIMEOUT_MS_LIMITS;
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw httpError(`"killTimeoutMs" must be an integer between ${min} and ${max}`, 400);
+  }
+  return n;
+}
+
 module.exports = {
   parseDisplay, DEFAULTS, LIMITS, parseResources, MEMORY_MB_LIMITS, SWAP_MB_LIMITS, assertSwapHasLimit, CPUSET_RE, parseGpuMode, GPU_MODES,
   parseBindHosts, DEFAULT_BIND_HOSTS, IP_SHAPE_RE, countCpus, parseKnockRequiredHosts, parseAdbPort,
-  exposedInterfaces,
+  exposedInterfaces, parseKillTimeoutMs, KILL_TIMEOUT_MS_LIMITS, DEFAULT_KILL_TIMEOUT_MS,
 };

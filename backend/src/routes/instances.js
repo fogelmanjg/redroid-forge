@@ -369,6 +369,8 @@ router.post('/', async (req, res) => {
     instanceParams.assertSwapHasLimit(resources.memoryMb, resources.swapMb);
     const gpuModeChoice = instanceParams.parseGpuMode(req.body);
     const bindHosts = instanceParams.parseBindHosts(req.body);
+    // #85: lmkd post-kill cooldown, baked into the boot cmdline below. Defaults to 2000ms.
+    const killTimeoutMs = instanceParams.parseKillTimeoutMs(req.body);
     // #70: per-instance sandbox choice, a self-documenting tri-state (parseMode throws 400 on a
     // bare boolean or any other value). 'privileged'/'unprivileged' PIN it; 'default' defers to the
     // forge-wide default (env, dev != prod). Resolved HERE to pick the create path, and re-resolved
@@ -450,6 +452,9 @@ router.post('/', async (req, res) => {
       // `--audio-codec=aac` (see CHANGELOG v0.7.1). Made a default here instead of staying
       // module-gated.
       'androidboot.use_redroid_c2=1',
+      // #85: lmkd post-kill cooldown (ro.lmk.kill_timeout_ms). Default 2000ms stops lmkd from
+      // cascading kills before the kernel has reclaimed a prior victim's RAM. See instanceParams.
+      `ro.lmk.kill_timeout_ms=${killTimeoutMs}`,
     ];
 
     // Stage 3 (moduleRunner.js): every required module that declares "etapa"/
@@ -499,6 +504,7 @@ router.post('/', async (req, res) => {
         cpusetCpus: resources.cpusetCpus || null,
         cpus: resources.cpus || null,
         bindHosts,
+        killTimeoutMs,
         ownerId: req.user && req.user.id ? [req.user.id] : [],
         createdId: (req.user && req.user.id) || null,
         androidId: null,
@@ -574,6 +580,7 @@ router.post('/', async (req, res) => {
       cpusetCpus: resources.cpusetCpus || null,
       cpus: resources.cpus || null,
       bindHosts,
+      killTimeoutMs,
       // A request with no account behind it (the loopback admin, auth "none") has no id: it used to
       // be stored as [null], and adding an owner later from the UI then failed with '"ownerIds"
       // must be a non-empty array of ids' (1.0.0-rc.3). No owner at all instead -- admins see it.
@@ -887,6 +894,8 @@ async function recreateUnprivilegedRuntime(instance) {
     `androidboot.redroid_fps=${display.fps}`,
     `androidboot.redroid_gpu_mode=${img.gpuMode}`,
     'androidboot.use_redroid_c2=1',
+    // #85: preserve the instance's lmkd cooldown across a recreate (boot-only prop).
+    `ro.lmk.kill_timeout_ms=${instance.killTimeoutMs ?? instanceParams.DEFAULT_KILL_TIMEOUT_MS}`,
   ];
   const createReq = await moduleRunner.prepareCreate(requiredModuleIds);
   binds.push(...createReq.binds);
@@ -982,6 +991,8 @@ async function recreatePrivilegedRuntime(instance) {
     `androidboot.redroid_fps=${display.fps}`,
     `androidboot.redroid_gpu_mode=${img.gpuMode}`,
     'androidboot.use_redroid_c2=1',
+    // #85: preserve the instance's lmkd cooldown across a recreate (boot-only prop).
+    `ro.lmk.kill_timeout_ms=${instance.killTimeoutMs ?? instanceParams.DEFAULT_KILL_TIMEOUT_MS}`,
   ];
   const createReq = await moduleRunner.prepareCreate(requiredModuleIds);
   binds.push(...createReq.binds);
@@ -1466,6 +1477,8 @@ router.post('/:id/display', async (req, res) => {
       `androidboot.redroid_gpu_mode=${img.gpuMode}`,
       // See the sibling cmd array above (the fresh-create path) for why this is here.
       'androidboot.use_redroid_c2=1',
+      // #85: preserve the instance's lmkd cooldown across a recreate (boot-only prop).
+      `ro.lmk.kill_timeout_ms=${instance.killTimeoutMs ?? instanceParams.DEFAULT_KILL_TIMEOUT_MS}`,
     ];
     const createReq = await moduleRunner.prepareCreate(requiredModuleIds);
     binds.push(...createReq.binds);

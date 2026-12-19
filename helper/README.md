@@ -51,6 +51,14 @@ The forge container reaches the socket through a bind of its directory
 degrades gracefully: unprivileged instances still boot, but **without** their enforced slice cap, and
 Doctor's "Privileged helper" check turns `warn` (or `fail` if an unprivileged instance exists).
 
+**Docker proxy (#71 piece 4).** When the forge runs unprivileged it does NOT get the raw Docker
+socket; it talks to `docker-proxy.sock`, which the helper also serves (gated by the
+`REDROID_FORGE_DOCKER_PROXY_*` env in the unit). Omitting that block leaves the forge unable to reach
+Docker at all (ENOENT on `docker-proxy.sock`) — set it whenever the forge is unprivileged.
+`RuntimeDirectoryPreserve=yes` in the unit is **required**: without it systemd recreates
+`/run/redroid-forge` (new inode) on every helper restart, breaking the forge's bind mount of that dir
+until the forge container is itself restarted.
+
 ## Run by hand (dev)
 
 ```sh
@@ -65,10 +73,17 @@ REDROID_FORGE_HELPER_APPARMOR_DIR=$PWD/backend/assets/instance-sandbox \
 | `REDROID_FORGE_HELPER_SOCK` | `/run/redroid-forge/helper.sock` | socket path (must match the forge's `REDROID_FORGE_HELPER_SOCK` and the bind mount). |
 | `REDROID_FORGE_HELPER_APPARMOR_DIR` | `<repo>/backend/assets/instance-sandbox` | where the two instance AppArmor profiles live on the host. |
 | `REDROID_FORGE_RELEASE_PUBKEY` | *(unset)* | #73: path to an armored GPG public key the self-update tag must be signed by. Unset → UI updates are refused (updating by hand from the checkout still works); `rebuild`/`recreate` are unaffected. |
+| `REDROID_FORGE_DOCKER_PROXY_SOCK` | *(unset)* | #71 piece 4: path of the filtering Docker proxy socket the helper serves for the forge. Unset → proxy off (only for a legacy fully-privileged forge). |
+| `REDROID_FORGE_DOCKER_REAL_SOCK` | `/var/run/docker.sock` | the real Docker socket the proxy forwards owned, policy-checked requests to. |
+| `REDROID_FORGE_DOCKER_PROXY_OWNER_ID` | *(unset)* | the forge's owner id (dev/prod); the proxy scopes every op to containers it owns. |
+| `REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES` | *(unset)* | comma-separated container-name prefixes the proxy allows (e.g. `redroid-,redroid-forge-`). |
+| `REDROID_FORGE_DOCKER_PROXY_BIND_PREFIXES` | *(empty = deny-all)* | comma-separated host-path prefixes a create may bind (e.g. `/dev,<repo>`). |
+| `REDROID_FORGE_DOCKER_PROXY_VOLUME_PREFIXES` | *(unset)* | comma-separated named-volume prefixes the proxy allows (e.g. `redroid-forge-`). |
 
 ## Not in scope here
 
 Creating/removing containers, touching any slice whose name is not `redroid-forge-<hex>`, any
-AppArmor profile other than the two fixed ones, or any path the caller names directly. The other
-root operations #71 splits out (the Docker filter, the fwknop/firewall piece, kernel modules /
-netns) are separate pieces.
+AppArmor profile other than the two fixed ones, or any path the caller names directly. The Docker
+filter (#71 piece 4) now IS part of this helper (see `dockerProxy.js` and the proxy env above). The
+remaining root operations #71 splits out (the fwknop/firewall piece, kernel modules / netns) are
+separate pieces.
