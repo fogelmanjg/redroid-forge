@@ -98,6 +98,10 @@ async function launcherFwClose(port, sources, opts = {}) { return request({ op: 
 async function launcherFwSweep(opts = {}) { return request({ op: 'launcher-fw-sweep' }, opts); }
 // #71 piece 4 (mover 2): existence + world-accessibility of host legacy binder nodes.
 async function binderCheckNodes(paths, opts = {}) { return request({ op: 'binder-check-nodes', paths }, opts); }
+// #71/#70: CREATE binderfs device nodes on the host (BINDER_CTL_ADD ioctl). An unprivileged forge
+// cannot do that ioctl itself, so it delegates here. `names` are bare binderfs node names
+// (binderN/hwbinderN/vndbinderN); the helper re-validates each + the slot against its own range.
+async function binderEnsureNodes(names, opts = {}) { return request({ op: 'binder-ensure-nodes', names }, opts); }
 
 // #81 piece 2: the host-side health snapshot for one instance (system_server state/binder-D, stuck
 // <pre-initialized>, hung adb/screencap/dumpsys clients for its adb port). Read-only; the forge
@@ -119,6 +123,6 @@ module.exports = {
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning,
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
-  hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes,
+  hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes, binderEnsureNodes,
   instanceHealthSnapshot, instanceKillHelpers, instanceRestartSystemServer,
 };

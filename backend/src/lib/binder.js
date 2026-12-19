@@ -4,10 +4,11 @@ const store = require('./store');
 
 const BINDERFS_ROOT = '/dev/binderfs';
 
-// Ports ensureBinderDevice() from host-resource-allocator.service.ts. It runs
-// as root inside the privileged --pid=host container, so sudo is not needed
-// (unlike the original in plenum-redroid).
-function ensureBinderDevice(name) {
+// Create ONE binderfs node with the BINDER_CTL_ADD ioctl, LOCALLY. Ports ensureBinderDevice() from
+// host-resource-allocator.service.ts; works when the forge container is privileged (today's prod).
+// Throws (EPERM) on an UNPRIVILEGED forge -- ensureBinderNodes() catches that and delegates to the
+// helper. `name` is a bare binderfs node name built from an integer slot, no injection surface.
+function ensureBinderDeviceLocal(name) {
   const devPath = `${BINDERFS_ROOT}/${name}`;
   if (fs.existsSync(devPath)) return;
 
@@ -25,6 +26,32 @@ function ensureBinderDevice(name) {
 
   execFileSync('python3', ['-c', script]);
   fs.chmodSync(devPath, 0o666);
+}
+
+// Ensure the binderfs nodes for a slot exist. #70/#71: a privileged forge creates them itself
+// (local ioctl); an UNPRIVILEGED forge cannot do that ioctl, so when the local path fails it
+// delegates to the privileged helper (which re-validates each name + slot and does the ioctl on the
+// host). Local-first keeps a privileged forge -- including today's prod, which runs with the helper
+// deliberately unreachable -- byte-for-byte as before: the helper is only consulted if the local
+// ioctl actually fails. Idempotent (existing nodes are skipped on both paths).
+async function ensureBinderNodes(names, {
+  helper = require('./forgeHelper'), existsSync = fs.existsSync, createLocal = ensureBinderDeviceLocal,
+} = {}) {
+  const missing = names.filter((n) => !existsSync(`${BINDERFS_ROOT}/${n}`));
+  if (!missing.length) return { created: [], delegated: [] };
+  try {
+    missing.forEach((n) => createLocal(n));
+    return { created: missing, delegated: [] };
+  } catch (localErr) {
+    // Unprivileged forge (or otherwise no local permission): hand the whole missing set to the
+    // helper. If the helper is unreachable too, surface that -- an instance cannot boot without it.
+    try {
+      await helper.binderEnsureNodes(missing);
+      return { created: [], delegated: missing };
+    } catch (helperErr) {
+      throw new Error(`could not create binder nodes ${missing.join(', ')}: local ioctl failed (${localErr.message}) and the privileged helper could not do it either (${helperErr.message})`);
+    }
+  }
 }
 
 // REDROID_FORGE_BINDER_RESERVED="1,2,3,50": slots already used by ANOTHER orchestrator on the same host (e.g. the
@@ -217,7 +244,7 @@ function useLegacyBinder(exists = fs.existsSync) {
 // Returns the Docker binds "/dev/binderfs/binderN:/dev/binder" (and hwbinder/vndbinder)
 // for a given slot, creating the devices if needed. In legacy mode the source is
 // "/dev/binderN" and it must already exist.
-function binderBinds(slot, { legacy = useLegacyBinder(), exists = hostExistsSync, accessible = hostWorldAccessible } = {}) {
+async function binderBinds(slot, { legacy = useLegacyBinder(), exists = hostExistsSync, accessible = hostWorldAccessible, helper, existsSync, createLocal } = {}) {
   const targets = ['/dev/binder', '/dev/hwbinder', '/dev/vndbinder'];
   if (legacy) {
     const names = legacyNodeNames(slot);
@@ -238,10 +265,10 @@ function binderBinds(slot, { legacy = useLegacyBinder(), exists = hostExistsSync
     return names.map((n, i) => `/dev/${n}:${targets[i]}`);
   }
   const names = [`binder${slot}`, `hwbinder${slot}`, `vndbinder${slot}`];
-  names.forEach(ensureBinderDevice);
+  await ensureBinderNodes(names, { helper, existsSync, createLocal });
   return names.map((n, i) => `${BINDERFS_ROOT}/${n}:${targets[i]}`);
 }
 
 module.exports = {
-  nextFreeSlot, slotsFromBinds, slotsInUseOnHost, slotHolders, runningHolder, assertSlotFreeToStart, binderBinds, useLegacyBinder, reservedSlots, legacyDevicesParam, legacyNodeNames, restrictedNodes, worldAccessible, hostExistsSync, hostWorldAccessible, loadHostNodes, _setHostNodeSnapshotForTests, BINDERFS_ROOT,
+  nextFreeSlot, slotsFromBinds, slotsInUseOnHost, slotHolders, runningHolder, assertSlotFreeToStart, binderBinds, ensureBinderNodes, useLegacyBinder, reservedSlots, legacyDevicesParam, legacyNodeNames, restrictedNodes, worldAccessible, hostExistsSync, hostWorldAccessible, loadHostNodes, _setHostNodeSnapshotForTests, BINDERFS_ROOT,
 };

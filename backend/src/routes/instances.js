@@ -429,7 +429,7 @@ router.post('/', async (req, res) => {
     await binder.loadHostNodes(); // #71 piece 4: refresh the host legacy-binder snapshot (helper; no-op on binderfs)
     const slot = binder.nextFreeSlot({ inUse: await binder.slotsInUseOnHost(runtime.docker).catch(() => []) });
     const volumeName = `redroid-forge-${name}`;
-    const binds = [...binder.binderBinds(slot), `${volumeName}:/data`, ...meminfoFix.prepareBinds(volumeName, resources.memoryMb)];
+    const binds = [...(await binder.binderBinds(slot)), `${volumeName}:/data`, ...meminfoFix.prepareBinds(volumeName, resources.memoryMb)];
 
     const cmd = [
       `androidboot.redroid_width=${display.width}`,
@@ -883,7 +883,7 @@ async function recreateUnprivilegedRuntime(instance) {
   }
 
   const binds = [
-    ...binder.binderBinds(instance.binderSlot),
+    ...(await binder.binderBinds(instance.binderSlot)),
     `${instance.volumeName}:/data`,
     ...meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb),
   ];
@@ -980,7 +980,7 @@ async function recreatePrivilegedRuntime(instance) {
   }
 
   const binds = [
-    ...binder.binderBinds(instance.binderSlot),
+    ...(await binder.binderBinds(instance.binderSlot)),
     `${instance.volumeName}:/data`,
     ...meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb),
   ];
@@ -1469,7 +1469,7 @@ router.post('/:id/display', async (req, res) => {
       store.upsert({ ...instance });
     }
     const binds = [
-      ...binder.binderBinds(instance.binderSlot),
+      ...(await binder.binderBinds(instance.binderSlot)),
       `${instance.volumeName}:/data`,
       ...meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb),
     ];

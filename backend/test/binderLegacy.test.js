@@ -8,8 +8,8 @@ test('useLegacyBinder: legacy when binder-control does not exist', () => {
   assert.strictEqual(useLegacyBinder(() => true), false);
 });
 
-test('binderBinds legacy: uses the host\'s /dev/binderN', () => {
-  const binds = binderBinds(1, { legacy: true, exists: () => true });
+test('binderBinds legacy: uses the host\'s /dev/binderN', async () => {
+  const binds = await binderBinds(1, { legacy: true, exists: () => true });
   assert.deepStrictEqual(binds, [
     '/dev/binder1:/dev/binder',
     '/dev/hwbinder1:/dev/hwbinder',
@@ -17,12 +17,12 @@ test('binderBinds legacy: uses the host\'s /dev/binderN', () => {
   ]);
 });
 
-test('binderBinds legacy: a clear error if the slot is not in devices=', () => {
-  assert.throws(() => binderBinds(3, { legacy: true, exists: () => false }), /\/dev\/binder3.* missing/);
+test('binderBinds legacy: a clear error if the slot is not in devices=', async () => {
+  await assert.rejects(binderBinds(3, { legacy: true, exists: () => false }), /\/dev\/binder3.* missing/);
 });
 
-test('binderBinds legacy: slot 0 uses the nodes without a suffix', () => {
-  assert.deepStrictEqual(binderBinds(0, { legacy: true, exists: () => true }), [
+test('binderBinds legacy: slot 0 uses the nodes without a suffix', async () => {
+  assert.deepStrictEqual(await binderBinds(0, { legacy: true, exists: () => true }), [
     '/dev/binder:/dev/binder',
     '/dev/hwbinder:/dev/hwbinder',
     '/dev/vndbinder:/dev/vndbinder',
@@ -198,11 +198,11 @@ test('nextFreeSlot: when the only free slots are root-only it says how to fix it
   );
 });
 
-test('binderBinds refuses a slot with root-only nodes (the instance would die after a few seconds)', () => {
+test('binderBinds refuses a slot with root-only nodes (the instance would die after a few seconds)', async () => {
   const { binderBinds } = require('../src/lib/binder');
   const exists = () => true;
-  assert.throws(() => binderBinds(0, { legacy: true, exists, accessible: () => false }), /not world-accessible[\s\S]*servicemanager/);
-  assert.deepStrictEqual(binderBinds(0, { legacy: true, exists, accessible: () => true }), [
+  await assert.rejects(binderBinds(0, { legacy: true, exists, accessible: () => false }), /not world-accessible[\s\S]*servicemanager/);
+  assert.deepStrictEqual(await binderBinds(0, { legacy: true, exists, accessible: () => true }), [
     '/dev/binder:/dev/binder', '/dev/hwbinder:/dev/hwbinder', '/dev/vndbinder:/dev/vndbinder',
   ]);
 });

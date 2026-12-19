@@ -94,6 +94,18 @@ function helperFwknopChain() {
   return fw.assertChainName((process.env.REDROID_FORGE_HELPER_FWKNOP_CHAIN || fw.CHAIN_NAME).trim());
 }
 
+// #70/#71: the binderfs slot range this helper is ALLOWED to create nodes in, from its OWN env
+// (REDROID_FORGE_HELPER_BINDER_SLOTS="4-7"), never the forge. Unset = no restriction (single-forge
+// default). On a multi-forge host each helper gets a disjoint range so it can never be asked to
+// create a node in another forge's slot. null = allow all.
+function helperBinderSlots() {
+  const raw = (process.env.REDROID_FORGE_HELPER_BINDER_SLOTS || '').trim();
+  if (!raw) return null;
+  const m = /^(\d+)-(\d+)$/.exec(raw);
+  if (!m) return null;
+  return { start: Number(m[1]), end: Number(m[2]) };
+}
+
 // This host's own IPv4 interface addresses -- the helper enumerates them itself (os), so the forge
 // cannot name a hostIp that is not really on the machine. 127.0.0.1 is always included.
 function hostIpv4s() {
@@ -128,7 +140,7 @@ function launcherFw() { if (!launcherFwRuntime) launcherFwRuntime = launcherFire
 
 // #71 piece 4 (mover 2): one binder host reader per helper process.
 let binderRuntime = null;
-function binderHostRt() { if (!binderRuntime) binderRuntime = binderHost.createBinderHost(); return binderRuntime; }
+function binderHostRt() { if (!binderRuntime) binderRuntime = binderHost.createBinderHost({ slotRange: helperBinderSlots() }); return binderRuntime; }
 
 // #81 piece 2: one instance-health host reader per helper process. Lazily created.
 let healthRuntime = null;
@@ -347,6 +359,12 @@ async function binderCheckNodes(req, deps = {}) {
   const rt = deps.runtime || binderHostRt();
   return rt.check({ paths: req.paths });
 }
+// #70/#71: CREATE binderfs nodes host-side for an unprivileged forge (BINDER_CTL_ADD ioctl). The
+// runtime re-validates every name + slot range; a bad one throws BINDER_BAD_REQUEST (clean 4xx).
+async function binderEnsureNodes(req, deps = {}) {
+  const rt = deps.runtime || binderHostRt();
+  return rt.ensureNodes({ names: req.names });
+}
 // #81 piece 2: read-only health snapshot. instanceHealthHost re-validates container/adbPort.
 async function instanceHealthSnapshot(req, deps = {}) {
   const rt = deps.runtime || instanceHealth();
@@ -391,6 +409,7 @@ const OPS = {
   'launcher-fw-close': launcherFwClose,
   'launcher-fw-sweep': launcherFwSweep,
   'binder-check-nodes': binderCheckNodes,
+  'binder-ensure-nodes': binderEnsureNodes,
   'instance-health-snapshot': instanceHealthSnapshot,
   'instance-kill-helpers': instanceKillHelpers,
   'instance-restart-system-server': instanceRestartSystemServer,
