@@ -78,7 +78,11 @@ RuntimeDirectoryPreserve=yes
 NoNewPrivileges=true
 PrivateNetwork=false
 ProtectHome=read-only
-ReadWritePaths=/opt/redroid-forge/helper/state
+# The helper writes its own generated config to helper/state (the ports override from
+# forge-republish, #71 piece 4) and self-update's log/result to backend/data/self-update
+# (selfUpdate.sh). Everything else under the repo stays read-only. Adjust both paths if <REPO> is
+# not /opt/redroid-forge (a dev checkout under /home uses its own absolute paths here).
+ReadWritePaths=/opt/redroid-forge/helper/state /opt/redroid-forge/backend/data/self-update
 ProtectControlGroups=false
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 

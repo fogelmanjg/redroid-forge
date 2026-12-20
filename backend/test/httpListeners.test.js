@@ -92,6 +92,32 @@ test('computeBindHosts(): 0.0.0.0 collapses everything else, loopback included',
   });
 });
 
+test('computeBindHosts(): REDROID_FORGE_PUBLISH=docker binds only 0.0.0.0, ignoring appBindHosts', () => {
+  const file = tmpFile();
+  const prev = process.env.REDROID_FORGE_PUBLISH;
+  process.env.REDROID_FORGE_PUBLISH = 'docker';
+  return withSettingsFile(file, () => {
+    // host IPs that a bridge container cannot bind -- in docker mode they are publish targets, not
+    // an internal bind list, so the internal bind stays 0.0.0.0 and never crashes.
+    settings.update({ appBindHosts: ['192.168.1.50', '100.73.0.50'] }, file);
+    assert.deepStrictEqual(httpListeners.computeBindHosts(), ['0.0.0.0']);
+    assert.strictEqual(httpListeners.publishMode(), 'docker');
+  }).finally(() => {
+    if (prev === undefined) delete process.env.REDROID_FORGE_PUBLISH;
+    else process.env.REDROID_FORGE_PUBLISH = prev;
+  });
+});
+
+test('publishMode(): defaults to direct when unset or any non-"docker" value', () => {
+  const prev = process.env.REDROID_FORGE_PUBLISH;
+  delete process.env.REDROID_FORGE_PUBLISH;
+  assert.strictEqual(httpListeners.publishMode(), 'direct');
+  process.env.REDROID_FORGE_PUBLISH = 'host';
+  assert.strictEqual(httpListeners.publishMode(), 'direct');
+  if (prev === undefined) delete process.env.REDROID_FORGE_PUBLISH;
+  else process.env.REDROID_FORGE_PUBLISH = prev;
+});
+
 test('listen() then restart(): the app follows appBindHosts to a new address without dropping loopback', async () => {
   const file = tmpFile();
   await withSettingsFile(file, async () => {

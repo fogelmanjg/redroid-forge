@@ -24,11 +24,26 @@ let upgradeHandlers = [];
 // an http.Server only ever binds the one address it is given, so "pick one" quietly meant "give
 // up the other one too", which nobody actually wants.
 //
+// #71 piece 4 -- two ways a forge is reachable on a host address, by REDROID_FORGE_PUBLISH:
+//   * 'direct' (default, a host-network forge): the app binds the chosen host addresses itself,
+//     exactly as below. This is today's behaviour and what a privileged/host-net deployment uses.
+//   * 'docker' (a bridge-network / unprivileged forge): the app ALWAYS binds 0.0.0.0 INSIDE the
+//     container, and which host IPs it is actually reachable on is decided by Docker port-publishing
+//     -- the helper recreates the container with the right `ports:` when appBindHosts changes (the
+//     republish op). appBindHosts is NOT bound here in that mode: a bridge container's netns does
+//     not even have the host's LAN/VPN addresses, so binding them is the EADDRNOTAVAIL crash-loop
+//     this avoids (prod cutover, 19/12). appBindHosts there is the publish target set, read by the
+//     republish op, not an internal bind list.
+function publishMode() {
+  return process.env.REDROID_FORGE_PUBLISH === 'docker' ? 'docker' : 'direct';
+}
+
 // Settings' `appBindHosts` (set from the Settings tab's "App network" section) is ADDED to
 // localhost once an admin has actually chosen at least one through the UI; REDROID_FORGE_BIND_HOST
 // stays as the env-var escape hatch for before that UI has ever been touched (first boot,
 // headless setups), ignored once appBindHosts is non-empty.
 function computeBindHosts() {
+  if (publishMode() === 'docker') return ['0.0.0.0'];
   const configuredHosts = settings.get().appBindHosts;
   const extraHosts = configuredHosts.length ? configuredHosts : (
     process.env.REDROID_FORGE_BIND_HOST && process.env.REDROID_FORGE_BIND_HOST !== '127.0.0.1'
@@ -112,4 +127,4 @@ function onUpgrade(handler) {
   activeServers.forEach((server) => server.on('upgrade', handler));
 }
 
-module.exports = { computeBindHosts, listen, closeAll, restart, onUpgrade };
+module.exports = { computeBindHosts, publishMode, listen, closeAll, restart, onUpgrade };

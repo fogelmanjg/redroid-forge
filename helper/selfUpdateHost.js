@@ -101,7 +101,7 @@ function createSelfUpdateHost({
 
   // Start an update/rebuild/recreate, detached: it outlives this request (and recreates the forge
   // container) while the helper process keeps running. One at a time.
-  async function start({ container, action, tag, port, logName }) {
+  async function start({ container, action, tag, port, logName, extraConfigFiles = [] }) {
     if (!ACTIONS.includes(action)) throw bad(`action must be one of ${ACTIONS.join(', ')}`);
     if (action === 'update' && !TAG_RE.test(String(tag || ''))) throw bad('update needs a release tag such as v1.2.3');
     if (port != null && !PORT_RE.test(String(port))) throw bad('invalid port');
@@ -110,12 +110,20 @@ function createSelfUpdateHost({
     const ctx = await context({ container });
     if (!ctx) throw bad('not a compose container -- cannot self-update');
 
+    // #71 piece 4: extra generated compose file(s) (the ports override from forge-republish)
+    // appended to the chain, so their `ports:` merge in AND the container's config_files label
+    // captures them -- they then survive later self-updates automatically. These paths are built
+    // by the helper itself (never sent by the forge), so no extra validation is needed here.
+    const effCtx = extraConfigFiles.length
+      ? { ...ctx, configFiles: [ctx.configFiles, ...extraConfigFiles].filter(Boolean).join(',') }
+      : ctx;
+
     const dataDir = path.join(ctx.workingDir, 'backend', 'data', 'self-update');
     try { fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 }); } catch { /* best effort */ }
 
     running = true;
     const child = spawn('sh', [scriptPath(ctx)], {
-      env: scriptEnv(ctx, { action, tag, port, logName }),
+      env: scriptEnv(effCtx, { action, tag, port, logName }),
       detached: true,
       stdio: 'ignore',
     });

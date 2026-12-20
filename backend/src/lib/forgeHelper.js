@@ -79,6 +79,9 @@ async function selfUpdateContext(container, opts = {}) { return request({ op: 's
 async function selfUpdateStatus(req, opts = {}) { return request({ op: 'self-update-status', ...req }, opts); }
 async function selfUpdateStart(req, opts = {}) { return request({ op: 'self-update-start', ...req }, opts); }
 async function selfUpdateRunning(opts = {}) { return request({ op: 'self-update-running' }, opts); }
+// #71 piece 4: recreate THIS forge's container published on `publishHosts` (appBindHosts) -- for a
+// bridge forge, where host exposure is Docker port-publishing, not an in-container bind.
+async function forgeRepublish(req, opts = {}) { return request({ op: 'forge-republish', ...req }, opts); }
 
 // #71 piece 3: (re)load an allowlisted kernel module on the host (mac80211_hwsim / virt_wifi).
 async function kmodEnsure(name, params = {}, opts = {}) { return request({ op: 'kmod-ensure', name, ...params }, opts); }
@@ -121,7 +124,7 @@ async function instanceRestartSystemServer(container, opts = {}) {
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
-  selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning,
+  selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning, forgeRepublish,
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
   hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes, binderEnsureNodes,
   instanceHealthSnapshot, instanceKillHelpers, instanceRestartSystemServer,

@@ -44,6 +44,7 @@ const { createDockerProxy } = require('./dockerProxy');
 // #71 piece 2: self-update orchestration, moved off the socket-mounting child container onto this
 // host process.
 const selfUpdateHost = require('./selfUpdateHost');
+const forgeRepublishHost = require('./forgeRepublishHost');
 // #71 piece 3: load the known fake-WiFi kernel modules (and, later, move hwsim radios across
 // netns) on the host, behind an allowlist.
 const hwsimHost = require('./hwsimHost');
@@ -307,6 +308,13 @@ async function selfUpdateRunning(req, deps = {}) {
   const rt = deps.runtime || selfUpdate();
   return rt.isRunning();
 }
+// #71 piece 4: republish a bridge forge on new host IPs (appBindHosts change) -- writes a generated
+// ports-override and recreates the forge via the self-update recreate path. Shares self-update's
+// one-at-a-time lock (both recreate the forge).
+async function forgeRepublish(req, deps = {}) {
+  const rt = deps.runtime || forgeRepublishHost.createForgeRepublishHost({ selfUpdate: selfUpdate() });
+  return rt.republish({ container: req.container, port: req.port, publishHosts: req.publishHosts, logName: req.logName });
+}
 
 // #71 piece 3 -- load/reload an allowlisted kernel module (the hwsimHost re-validates the name).
 async function kmodEnsure(req, deps = {}) {
@@ -397,6 +405,7 @@ const OPS = {
   'self-update-status': selfUpdateStatus,
   'self-update-start': selfUpdateStart,
   'self-update-running': selfUpdateRunning,
+  'forge-republish': forgeRepublish,
   'kmod-ensure': kmodEnsure,
   'kmod-reload': kmodReload,
   'hwsim-list': hwsimList,

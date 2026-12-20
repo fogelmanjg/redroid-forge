@@ -56,6 +56,12 @@ services:
       # the `ports:` mapping above (published to 127.0.0.1 only), so 0.0.0.0 here is the container's
       # own interfaces, not the host's. The prod override sets it back to 127.0.0.1 (network:host).
       - REDROID_FORGE_BIND_HOST=${REDROID_FORGE_BIND_HOST:-0.0.0.0}
+      # #71 step 4: this is a bridge-network forge, so host exposure is done by Docker port-publishing
+      # (the helper recreates the container with the right `ports:` when appBindHosts changes), NOT by
+      # binding host IPs inside the container (which a bridge netns does not have -- that was the
+      # EADDRNOTAVAIL crash). The prod override flips this to "direct" (it is network:host and binds
+      # the host addresses itself). See lib/httpListeners.js computeBindHosts().
+      - REDROID_FORGE_PUBLISH=${REDROID_FORGE_PUBLISH:-docker}
       - ADB_PORT_START=${ADB_PORT_START:-5555}
       - ADB_PORT_END=${ADB_PORT_END:-5595}
       # Only needed to really validate/use the hwenc module (see

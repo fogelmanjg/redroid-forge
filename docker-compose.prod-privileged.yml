@@ -21,6 +21,9 @@ services:
       - REDROID_FORGE_ADB_VIA_BRIDGE=0
       # network:host -> the app listens on the host's own 127.0.0.1 directly (no published port).
       - REDROID_FORGE_BIND_HOST=${REDROID_FORGE_BIND_HOST:-127.0.0.1}
+      # network:host -> the app binds the chosen host addresses itself; no Docker port-publishing,
+      # so "direct" (see lib/httpListeners.js). The bridge base defaults this to "docker".
+      - REDROID_FORGE_PUBLISH=direct
     volumes:
       # The raw socket, re-added (the hardened base does not mount it). Root-equivalent -- see
       # docs/SECURITY-MODEL.md; only here until this host runs the proxy.
