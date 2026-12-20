@@ -205,6 +205,13 @@ gunzip -c image.tar.gz | docker load</pre>
         </label>
         <p class="muted" data-i18n="settings.videoMemory.hint"></p>
         <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+          <legend data-i18n="settings.declaredIfaces.legend">Declared network interfaces</legend>
+          <p class="muted" data-i18n="settings.declaredIfaces.hint"></p>
+          <ul id="settings-declared-ifaces-list" class="doctor-list"></ul>
+          <button type="button" id="settings-declared-ifaces-add" class="secondary" data-i18n="settings.declaredIfaces.add">Add interface</button>
+          <p class="muted" id="settings-declared-ifaces-empty-hint" data-i18n="settings.declaredIfaces.emptyHint"></p>
+        </fieldset>
+        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
           <legend data-i18n="settings.appBindHost.legend">This app's own network (not any instance's)</legend>
           <p class="muted" data-i18n="settings.appBindHost.hint"></p>
           <p><span data-i18n="settings.appBindHost.label">Listen on</span></p>

@@ -3435,6 +3435,66 @@ function renderNetIfacesSettings(ifaces) {
   }
 }
 
+// #71 piece 3 -- the DECLARED interface menu (settings.declaredInterfaces). On a bridge-network
+// (unprivileged) forge os.networkInterfaces() sees only the container's own lo/eth0, so the host
+// IPs the UI/ADB may use have to be typed in here; GET /network/interfaces then serves THIS list
+// (routes/network.js), which is also what the "App network" picker below then offers. Each row is
+// an {address,label}: address is an IP (the backend validates it with the same shape as
+// appBindHosts), label is a cosmetic name. An empty list is sent as null ("not declared") -> fall
+// back to env / discovery (see lib/declaredInterfaces.js precedence).
+function addDeclaredIfaceRow(address = '', label = '') {
+  const list = $('#settings-declared-ifaces-list');
+  const li = document.createElement('li');
+  li.className = 'declared-iface-row';
+  li.style.display = 'flex';
+  li.style.gap = '0.5rem';
+  li.style.alignItems = 'center';
+  const addr = document.createElement('input');
+  addr.type = 'text';
+  addr.className = 'declared-iface-address';
+  addr.placeholder = t('settings.declaredIfaces.addressPlaceholder');
+  addr.value = address;
+  addr.style.flex = '1';
+  const lbl = document.createElement('input');
+  lbl.type = 'text';
+  lbl.className = 'declared-iface-label';
+  lbl.placeholder = t('settings.declaredIfaces.labelPlaceholder');
+  lbl.value = label;
+  lbl.style.flex = '1';
+  const rm = document.createElement('button');
+  rm.type = 'button';
+  rm.className = 'secondary';
+  rm.textContent = t('settings.declaredIfaces.remove');
+  rm.addEventListener('click', () => { li.remove(); });
+  li.append(addr, lbl, rm);
+  list.appendChild(li);
+  return li;
+}
+
+function renderDeclaredIfaces(declared) {
+  const list = $('#settings-declared-ifaces-list');
+  list.innerHTML = '';
+  for (const e of declared) addDeclaredIfaceRow(e.address, e.label || '');
+}
+
+// Collected on save: rows with a non-empty address -> [{address,label}], or null when none
+// (clears the override back to env/discovery). The backend validates the addresses, so a bad one
+// comes back as a 400 the submit handler alerts.
+function collectDeclaredIfaces() {
+  const out = [];
+  for (const li of $$('#settings-declared-ifaces-list .declared-iface-row')) {
+    const address = li.querySelector('.declared-iface-address').value.trim();
+    const label = li.querySelector('.declared-iface-label').value.trim();
+    if (address) out.push({ address, label });
+  }
+  return out.length ? out : null;
+}
+
+{
+  const addBtn = $('#settings-declared-ifaces-add');
+  if (addBtn) addBtn.addEventListener('click', () => addDeclaredIfaceRow());
+}
+
 // This app's OWN listen addresses, not any instance's -- a checklist, same shape and same
 // already-filtered interface list (networkInterfacesCache, via loadNetworkInterfacesCache,
 // reused not re-fetched) as the per-instance Network picker above, not the unfiltered
@@ -3656,6 +3716,7 @@ async function loadSettings() {
     fillBackupDirSelect(settings);
     $('#settings-backup-keep').value = settings.backupKeepPerInstance || 0;
     $('#settings-video-memory').value = settings.videoSessionMemoryMb ?? 384;
+    renderDeclaredIfaces(settings.declaredInterfaces || []);
     renderNetIfacesSettings(await api('/network/interfaces/all'));
     renderAppBindHostsList(settings.appBindHosts || [], await loadNetworkInterfacesCache());
     // Operator quotas (docs/ROADMAP.md Phase 7, 25/10/2026) only mean anything once there is
@@ -3739,6 +3800,7 @@ $('#settings-form').addEventListener('submit', async (ev) => {
       method: 'PUT',
       body: JSON.stringify({
         backupDir, networkInterfaceOverrides, appBindHosts,
+        declaredInterfaces: collectDeclaredIfaces(),
         backupKeepPerInstance: Math.max(0, Math.floor(Number($('#settings-backup-keep').value) || 0)),
         videoSessionMemoryMb: Math.min(4096, Math.max(0, Math.floor(Number($('#settings-video-memory').value) || 0))),
         operatorPoolMaxVcpus: vcpusVal ? Number(vcpusVal) : null,
@@ -3764,7 +3826,8 @@ $('#settings-form').addEventListener('submit', async (ev) => {
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
     $('#settings-adb-host').value = settings.adbHost || '';
     $('#settings-adb-port-end').value = settings.adbPortEnd || '';
-    networkInterfacesCache = null; // the new filter (if changed above) applies to this list too, and to the per-instance Configure panel next time it opens
+    renderDeclaredIfaces(settings.declaredInterfaces || []); // reflect the normalized/deduped stored value
+    networkInterfacesCache = null; // the new filter/declared list (if changed above) applies to this list too, and to the per-instance Configure panel next time it opens
     renderAppBindHostsList(settings.appBindHosts || [], await loadNetworkInterfacesCache());
     saved.hidden = false;
     loadClientSettings();
