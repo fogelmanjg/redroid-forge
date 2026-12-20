@@ -6,6 +6,7 @@ const httpListeners = require('../lib/httpListeners');
 const fwknop = require('../lib/fwknop');
 const portAllocator = require('../lib/portAllocator');
 const { IP_SHAPE_RE } = require('../lib/instanceParams');
+const declaredIfaces = require('../lib/declaredInterfaces');
 
 const router = express.Router();
 
@@ -91,6 +92,7 @@ router.put('/', async (req, res) => {
   const {
     backupDir, networkInterfaceOverrides, appBindHosts, operatorPoolMaxVcpus, operatorPoolMaxMemoryMb, encodeBackend,
     adbPortStart, adbPortEnd, adbHost, backupKeepPerInstance, videoSessionMemoryMb, defaultUnprivileged, knockProvider,
+    declaredInterfaces,
   } = req.body || {};
   // #71: the ADB knock provider. null clears the UI override (falls back to env/'builtin').
   if (knockProvider !== undefined && knockProvider !== null && !require('../lib/fwknopFirewall').KNOCK_PROVIDERS.includes(knockProvider)) {
@@ -138,6 +140,16 @@ router.put('/', async (req, res) => {
       }
     }
   }
+  // #71 "declare, don't discover": the menu of host interfaces this forge may use. Validated (and
+  // normalized to [{address,label}]) by lib/declaredInterfaces.js; null clears the override back to
+  // REDROID_FORGE_DECLARED_INTERFACES / discovery. Not consumed yet (piece 1 is plumbing only) --
+  // routes/network.js starts serving it in piece 2.
+  let declaredInterfacesValue;
+  if (declaredInterfaces !== undefined) {
+    const r = declaredIfaces.validate(declaredInterfaces);
+    if (!r.ok) return res.status(400).json({ error: r.error });
+    declaredInterfacesValue = r.value;
+  }
   // Shared ceiling across every operator at once (src/lib/quotas.js) -- null/empty = unlimited.
   for (const [key, value] of [['operatorPoolMaxVcpus', operatorPoolMaxVcpus], ['operatorPoolMaxMemoryMb', operatorPoolMaxMemoryMb]]) {
     if (value !== undefined && value !== null && value !== '' && !(Number.isInteger(value) && value > 0)) {
@@ -171,6 +183,7 @@ router.put('/', async (req, res) => {
     const deduped = [...new Set(appBindHosts)].filter((h) => h !== '127.0.0.1');
     patch.appBindHosts = deduped.includes('0.0.0.0') ? ['0.0.0.0'] : deduped;
   }
+  if (declaredInterfaces !== undefined) patch.declaredInterfaces = declaredInterfacesValue;
   if (operatorPoolMaxVcpus !== undefined) patch.operatorPoolMaxVcpus = operatorPoolMaxVcpus || null;
   if (operatorPoolMaxMemoryMb !== undefined) patch.operatorPoolMaxMemoryMb = operatorPoolMaxMemoryMb || null;
   const beforeEncodeBackend = settings.get().encodeBackend;

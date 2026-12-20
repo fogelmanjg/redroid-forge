@@ -43,6 +43,13 @@ const DEFAULTS = {
   // that env var only wins before this has ever been set through the UI, and why either way it
   // needs a restart to actually take effect).
   appBindHosts: [],
+  // prod->unprivileged ("declare, don't discover", #71): the DECLARED host interfaces this forge may
+  // expose its UI on / bind instance ADB ports to, as [{address,label}]. null = never set through
+  // the UI -> fall back to REDROID_FORGE_DECLARED_INTERFACES, and if that is unset too,
+  // routes/network.js discovers via os.networkInterfaces() (only meaningful under network_mode:host).
+  // Once set through the UI (even to []) that wins -- same precedence as authMode/encodeBackend. The
+  // exposed set (appBindHosts) must be a subset of these when declared. See lib/declaredInterfaces.js.
+  declaredInterfaces: null,
   // Shared ceiling across every "operator" at once (docs/ROADMAP.md Phase 7, 25/10/2026) -- the
   // other half of src/lib/quotas.js's quota model, which also supports a per-operator limit
   // (that one keyed by user id, so it lives in its own store, not here). null = unlimited, same
