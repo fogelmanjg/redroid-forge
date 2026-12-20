@@ -26,6 +26,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [Unreleased]
+
+### Fixed
+
+- **wifi-interno on an unprivileged forge: the helper now runs in the host network namespace.**
+  `redroid-forge-helper.service` shipped `PrivateNetwork=true`, which was correct for the Docker
+  proxy / binder / ADB / fwknop ops (all AF_UNIX) but silently broke the fake-WiFi path added in
+  1.5.0: `hwsimHost.js` pieces 3b/3c run `iw dev`, `iw phy <phy> set netns <pid>`, `ip neigh` and
+  `ping` in the host netns, so with a private netns the helper saw 0 phys and wifi-interno never
+  started ("0 free phys … wifi will not work this boot"). Set `PrivateNetwork=false`. The helper
+  already loads kernel modules and enters container netns as root, so a private netns bought little
+  isolation in practice. A privileged (host-net) forge was unaffected because it does the phy moves
+  itself; only forges that delegate to the helper (unprivileged) hit this.
+
 ## [1.5.0] - 2026-12-19
 
 ### Added

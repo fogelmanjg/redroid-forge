@@ -67,11 +67,16 @@ RuntimeDirectoryMode=0750
 # breaks the forge container's bind mount of that dir -- it keeps seeing the old, now-empty inode
 # and gets ENOENT on docker-proxy.sock until the forge is itself restarted. Preserve keeps the dir.
 RuntimeDirectoryPreserve=yes
-# Hardening: it never needs the network or new privileges. It DOES need to read the repo and write
-# its own state dir under it, plus /sys/fs/cgroup (ProtectControlGroups=false keeps that writable).
-# PrivateNetwork=true is fine: the helper and its Docker proxy speak only AF_UNIX sockets.
+# Hardening: it never needs new privileges. It DOES need to read the repo and write its own state
+# dir under it, plus /sys/fs/cgroup (ProtectControlGroups=false keeps that writable).
+# PrivateNetwork must be FALSE: the Docker proxy / binder / ADB / fwknop ops speak only AF_UNIX, but
+# the fake-WiFi path (hwsimHost.js pieces 3b/3c) runs in the HOST network namespace -- `iw dev`,
+# `iw phy <phy> set netns <pid>`, `ip neigh`, `ping`. With PrivateNetwork=true the helper sees 0 phys
+# and wifi-interno never starts on an unprivileged forge (fixed in 1.5.1; was a silent regression in
+# 1.5.0 when phy moves moved into the helper). The helper already runs modprobe/rmmod and enters
+# container netns as root, so a private netns bought little isolation in practice.
 NoNewPrivileges=true
-PrivateNetwork=true
+PrivateNetwork=false
 ProtectHome=read-only
 ReadWritePaths=/opt/redroid-forge/helper/state
 ProtectControlGroups=false
