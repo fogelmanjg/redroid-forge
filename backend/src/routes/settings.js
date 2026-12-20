@@ -7,6 +7,8 @@ const fwknop = require('../lib/fwknop');
 const portAllocator = require('../lib/portAllocator');
 const { IP_SHAPE_RE } = require('../lib/instanceParams');
 const declaredIfaces = require('../lib/declaredInterfaces');
+const forgeHelper = require('../lib/forgeHelper');
+const selfUpdateLib = require('../lib/selfUpdate');
 
 const router = express.Router();
 
@@ -37,7 +39,14 @@ router.get('/client', (req, res) => {
 router.get('/', (req, res) => {
   if (!permissions.canManageSettings(req.user)) return res.status(403).json({ error: 'Admin only' });
   // #72: the UI builds its backup-folder <select> from this allowlist (it cannot type a path).
-  res.json({ ...redactSettings(settings.get()), backupDirOptions: settings.allowedBackupDirs() });
+  // #71 piece 4: publishMode tells the UI whether appBindHosts is applied by binding (host-net,
+  // 'direct') or by recreating the container with new published ports ('docker', bridge) -- the
+  // latter is behind an explicit "Apply & restart" button (POST /republish below).
+  res.json({
+    ...redactSettings(settings.get()),
+    backupDirOptions: settings.allowedBackupDirs(),
+    publishMode: httpListeners.publishMode(),
+  });
 });
 
 // Live check while the admin is still typing a range in Settings, before saving it -- same
@@ -246,12 +255,38 @@ router.put('/', async (req, res) => {
   // request against its own response. The setting is already saved either way (settings.update()
   // ran above), so there's nothing wrong with the client getting its answer first.
   res.json(redactSettings(updated));
-  if (appBindHostsChanged) {
+  // #71 piece 4: only in 'direct' mode (host-net) does the app itself bind the chosen addresses, so
+  // only there is an in-process relisten what applies the change. In 'docker' mode the app always
+  // binds 0.0.0.0 and host exposure is Docker port-publishing -- changing appBindHosts applies only
+  // when the container is recreated with new ports, which is the explicit POST /republish below, not
+  // this save. Relistening here would just be a pointless blip on the same 0.0.0.0.
+  if (appBindHostsChanged && httpListeners.publishMode() !== 'docker') {
     try {
       await httpListeners.restart();
     } catch (e) {
       console.warn(`[settings] could not rebind this app's own listeners with the new network settings: ${e.message}`);
     }
+  }
+});
+
+// #71 piece 4: apply the current appBindHosts on a bridge forge by RECREATING this container with
+// the matching published ports (the helper does it -- the forge must not recreate itself). The
+// admin's connection drops for a few seconds while the container restarts; the UI warns first.
+// Only meaningful in 'docker' mode; 'direct' (host-net) applies appBindHosts by binding, via PUT.
+router.post('/republish', async (req, res) => {
+  if (!permissions.canManageSettings(req.user)) return res.status(403).json({ error: 'Admin only' });
+  if (httpListeners.publishMode() !== 'docker') {
+    return res.status(409).json({ error: 'Republish only applies to a bridge-network forge; this one binds host addresses directly (changes apply on save).' });
+  }
+  try {
+    const ctx = await selfUpdateLib.context();
+    if (!ctx) return res.status(409).json({ error: 'This forge was not started with Docker Compose, so it cannot republish itself.' });
+    const publishHosts = settings.get().appBindHosts || [];
+    const r = await forgeHelper.forgeRepublish({ container: ctx.container, port: ctx.port, publishHosts, logName: 'republish.log' });
+    console.log(`[settings] ${req.user && req.user.username ? req.user.username : 'admin'} republished on ${JSON.stringify(publishHosts)}`);
+    res.status(202).json(r);
+  } catch (e) {
+    res.status(e.httpStatus || 500).json({ error: e.message });
   }
 });
 

@@ -3495,6 +3495,28 @@ function collectDeclaredIfaces() {
   if (addBtn) addBtn.addEventListener('click', () => addDeclaredIfaceRow());
 }
 
+// #71 piece 4: apply appBindHosts on a bridge forge by recreating the container (the explicit
+// trigger the admin chose over auto-on-save). The forge restarts and this very connection drops;
+// the note tells the admin to reload if it does not come back on its own.
+{
+  const btn = $('#settings-app-republish-btn');
+  if (btn) btn.addEventListener('click', async () => {
+    if (!confirm(t('settings.appRepublish.confirm'))) return;
+    const note = $('#settings-app-republish-note');
+    btn.disabled = true;
+    note.textContent = '';
+    try {
+      await api('/settings/republish', { method: 'POST' });
+      note.textContent = t('settings.appRepublish.started');
+      // Leave the button disabled: the container is recreating and this page is about to lose its
+      // connection anyway; a reload (on whatever address still answers) brings it back enabled.
+    } catch (e) {
+      note.textContent = t('settings.appRepublish.failed', { msg: e.message });
+      btn.disabled = false;
+    }
+  });
+}
+
 // This app's OWN listen addresses, not any instance's -- a checklist, same shape and same
 // already-filtered interface list (networkInterfacesCache, via loadNetworkInterfacesCache,
 // reused not re-fetched) as the per-instance Network picker above, not the unfiltered
@@ -3516,7 +3538,11 @@ function updateAppBindHostWarn() {
     : t('settings.appBindHost.warnExposed');
 }
 
-function renderAppBindHostsList(currentHosts, ifaces) {
+// #71 piece 4: 'docker' (bridge) vs 'direct' (host-net), from GET /settings. Decides whether the
+// "all interfaces" option is offered and whether appBindHosts needs the explicit republish button.
+let appPublishMode = 'direct';
+
+function renderAppBindHostsList(currentHosts, ifaces, publishMode) {
   const list = $('#settings-app-bind-hosts-list');
   list.innerHTML = '';
   const addRow = (address, labelText, { pinned = false } = {}) => {
@@ -3540,15 +3566,18 @@ function renderAppBindHostsList(currentHosts, ifaces) {
     if (i.address === '127.0.0.1' || i.internal) continue;
     addrChecks.push(addRow(i.address, `${i.iface} (${i.address})`));
   }
-  const allIfacesChk = addRow('0.0.0.0', t('instances.network.allInterfaces'));
+  // #71 piece 4: "all interfaces" (0.0.0.0) is not offered on a bridge forge -- there host exposure
+  // is Docker port-publishing of concrete IPs, and 0.0.0.0 would collide with the pinned loopback
+  // publish (the helper's republish refuses it). Expose concrete declared interfaces instead.
+  const allIfacesChk = publishMode === 'docker' ? null : addRow('0.0.0.0', t('instances.network.allInterfaces'));
   const updateExclusivity = () => {
     for (const chk of addrChecks) {
-      chk.disabled = allIfacesChk.checked;
-      if (allIfacesChk.checked) chk.checked = false;
+      chk.disabled = allIfacesChk ? allIfacesChk.checked : false;
+      if (allIfacesChk && allIfacesChk.checked) chk.checked = false;
     }
     updateAppBindHostWarn();
   };
-  for (const chk of [...addrChecks, allIfacesChk]) chk.addEventListener('change', updateExclusivity);
+  for (const chk of [...addrChecks, ...(allIfacesChk ? [allIfacesChk] : [])]) chk.addEventListener('change', updateExclusivity);
   updateExclusivity();
 }
 
@@ -3717,8 +3746,13 @@ async function loadSettings() {
     $('#settings-backup-keep').value = settings.backupKeepPerInstance || 0;
     $('#settings-video-memory').value = settings.videoSessionMemoryMb ?? 384;
     renderDeclaredIfaces(settings.declaredInterfaces || []);
+    // #71 piece 4: on a bridge forge, appBindHosts is applied by recreating the container (an
+    // explicit button), not on save -- show that block and hide the "applies on save" hint.
+    appPublishMode = settings.publishMode || 'direct';
+    $('#settings-app-republish').hidden = appPublishMode !== 'docker';
+    $('#settings-app-bind-restart-hint').hidden = appPublishMode === 'docker';
     renderNetIfacesSettings(await api('/network/interfaces/all'));
-    renderAppBindHostsList(settings.appBindHosts || [], await loadNetworkInterfacesCache());
+    renderAppBindHostsList(settings.appBindHosts || [], await loadNetworkInterfacesCache(), appPublishMode);
     // Operator quotas (docs/ROADMAP.md Phase 7, 25/10/2026) only mean anything once there is
     // more than one person -- in "none" mode the only user is the always-admin bypass, which
     // never counts against any quota (src/lib/quotas.js), so the fieldset stays hidden there.
@@ -3828,7 +3862,7 @@ $('#settings-form').addEventListener('submit', async (ev) => {
     $('#settings-adb-port-end').value = settings.adbPortEnd || '';
     renderDeclaredIfaces(settings.declaredInterfaces || []); // reflect the normalized/deduped stored value
     networkInterfacesCache = null; // the new filter/declared list (if changed above) applies to this list too, and to the per-instance Configure panel next time it opens
-    renderAppBindHostsList(settings.appBindHosts || [], await loadNetworkInterfacesCache());
+    renderAppBindHostsList(settings.appBindHosts || [], await loadNetworkInterfacesCache(), appPublishMode);
     saved.hidden = false;
     loadClientSettings();
   } catch (e) {

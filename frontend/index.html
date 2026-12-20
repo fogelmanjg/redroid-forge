@@ -217,7 +217,12 @@ gunzip -c image.tar.gz | docker load</pre>
           <p><span data-i18n="settings.appBindHost.label">Listen on</span></p>
           <ul id="settings-app-bind-hosts-list" class="doctor-list"></ul>
           <p id="settings-app-bind-host-warn" class="resources-warn-error" hidden></p>
-          <p class="muted" data-i18n="settings.appBindHost.restartHint"></p>
+          <p id="settings-app-bind-restart-hint" class="muted" data-i18n="settings.appBindHost.restartHint"></p>
+          <div id="settings-app-republish" hidden>
+            <p class="muted" data-i18n="settings.appRepublish.hint"></p>
+            <button type="button" id="settings-app-republish-btn" class="secondary" data-i18n="settings.appRepublish.button">Apply &amp; restart</button>
+            <p id="settings-app-republish-note" class="muted"></p>
+          </div>
         </fieldset>
         <fieldset class="display-fields" style="grid-template-columns: 1fr;">
           <legend data-i18n="settings.netIfaces.legend">Network interfaces shown in the instance Configure panel</legend>
