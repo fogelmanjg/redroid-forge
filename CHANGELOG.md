@@ -28,6 +28,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-21
+
+### Fixed
+- **The login screen no longer offers OIDC from an address it cannot return to.** OIDC always redirects back to `REDROID_FORGE_OIDC_REDIRECT_BASE_URL` (the IdP's one registered URI), so reaching the forge on a different origin -- now common since 1.6.0 lets one forge be exposed on several host addresses -- and clicking "Log in with X" would bounce the person to another URL mid-login. The login screen now reads a new origin-aware endpoint (`GET /api/auth/oidc/login-options`) and, when the current origin does not match the OIDC base host, hides the provider buttons and shows a neutral notice with local login instead. The notice never reveals the correct URL (the server returns only a boolean), so a visitor on the wrong origin learns nothing about where OIDC lives. Host is compared ignoring scheme, so a TLS-terminating reverse proxy that preserves `Host` still counts as the right origin. `/oidc/providers` is unchanged for the post-login pages that need the full provider list to resolve labels.
+
 ## [1.6.0] - 2026-12-21
 
 ### Added

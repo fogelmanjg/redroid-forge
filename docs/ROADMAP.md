@@ -723,6 +723,22 @@ composite id. ⚠ Breaking, same deployment this applies to as the identity-only
 no live IdP ever configured in this project) — `REDROID_FORGE_OIDC_BOOTSTRAP_ADMIN_ID` now has to be the
 full composite id, not a bare `sub`.
 
+**OIDC login is origin-gated (21/12/2026, 1.6.x).** The OIDC flow always returns to
+`REDROID_FORGE_OIDC_REDIRECT_BASE_URL` — the IdP only ever redirects to that one registered URI. So if a
+person reached the forge on a *different* origin (e.g. a raw LAN/Tailscale IP after #71 made exposing one
+forge on several host addresses routine), offering a "Log in with X" button would just yank them to another
+URL mid-login. Now the login screen reads a new origin-aware endpoint `GET /api/auth/oidc/login-options`
+(public) instead of `/oidc/providers`: it returns the provider list only when the request's `Host` matches
+the host of `REDROID_FORGE_OIDC_REDIRECT_BASE_URL` (host[:port] compared, scheme ignored so a TLS-terminating
+reverse proxy that preserves `Host` still counts), otherwise `{ providers: [], wrongOrigin: true }` and the
+screen shows a neutral notice + local login. The notice never names the correct URL (the server sends only a
+boolean), so a visitor on the wrong origin learns nothing about where OIDC lives. `/oidc/providers` stays
+origin-blind because post-login pages (account linking, the Identities panel) need the full list to resolve
+provider labels regardless of how the admin got in. **Admin takeaway:** for OIDC to work at all, set
+`REDROID_FORGE_OIDC_REDIRECT_BASE_URL` to the exact URL people reach the forge at, and register the matching
+redirect URIs in the IdP; OIDC is then usable only from that URL, and every other address falls back to local
+login (`REDROID_FORGE_AUTH=both`).
+
 **Known gap, not yet verified:** `oidc` mode's live callback against a real IdP — no IdP was available in
 this environment, so only its pure parts (enablement detection, PKCE/state bookkeeping, and now role
 assignment in isolation) are unit-tested; worth a real pass against an actual Keycloak/Authentik instance
