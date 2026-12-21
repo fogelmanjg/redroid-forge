@@ -28,8 +28,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
-### Fixed
+## [1.6.0] - 2026-12-21
 
+### Added
+- **Declare the network-interface menu instead of discovering it ("declare, don't discover", #71).** A forge can now work from a *declared* list of interfaces -- `REDROID_FORGE_DECLARED_INTERFACES` as a baseline, a persisted setting plus a new "Declared network interfaces" Settings fieldset that wins once touched, and an optional Plenum seam that only seeds it. This lets an unprivileged (bridge) forge -- which through `os.networkInterfaces()` only ever sees `lo`/`eth0` -- still offer the host's real LAN/VPN addresses, both in the UI and as instance ADB bind hosts. `GET /interfaces` serves the declared list when set (authoritative), falling back to filtered discovery otherwise; a privileged (host-net) forge keeps discovering to help the admin choose. The exposed set (`appBindHosts`) is naturally restricted to the declared menu, so removing an interface from the menu un-exposes it on its own.
+- **Expose an unprivileged (bridge) forge's UI on chosen host IPs (#71).** New publish mode `REDROID_FORGE_PUBLISH`: `direct` (host-net bind, today's default, selected by the prod-privileged override) or `docker` (bridge, selected by the base compose). Under `docker` the forge always binds `0.0.0.0` internally -- so the LAN/VPN entries in `appBindHosts` no longer crash it with `EADDRNOTAVAIL` -- and those addresses are instead applied by **republishing** the container with docker port-publish, driven by the privileged helper (new `forge-republish` op + `helper/forgeRepublishHost.js`, which recreates the forge with a generated, sticky ports override) and triggered by an explicit "Apply & restart" button in Settings. This closes the gap that previously kept an unprivileged forge from exposing its UI on a specific host interface the way a host-net forge could via `appBindHosts`.
+
+### Fixed
+- **Self-update and republish could not write their log/result under the hardened helper.** `ProtectHome=read-only` with `ReadWritePaths` scoped only to `helper/state` made `selfUpdate.sh` hit `EROFS` writing under `backend/data/self-update`, which broke both self-update and the new republish; that path is now in `ReadWritePaths` (installed unit and the `helper/redroid-forge-helper.service` template).
 - **wifi-interno on an unprivileged forge: the helper now runs in the host network namespace.**
   `redroid-forge-helper.service` shipped `PrivateNetwork=true`, which was correct for the Docker
   proxy / binder / ADB / fwknop ops (all AF_UNIX) but silently broke the fake-WiFi path added in
