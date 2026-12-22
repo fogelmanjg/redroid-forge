@@ -639,31 +639,51 @@ async function checkActiveVideoSessions({
   return result;
 }
 
-async function checkImagesPresent() {
-  const localTags = await runtime.listLocalImageTags();
-  return images.map((img) => {
-    const present = localTags.has(img.dockerImage);
+async function checkImagesPresent(deps = {}) {
+  const catalog = deps.catalog || images;
+  const localTags = deps.localTags || (await runtime.listLocalImageTags());
+  return imagesPresentChecks(catalog, localTags);
+}
+
+// Report ONLY the catalog images actually in the local Docker. A known image you simply have not
+// downloaded is no longer a red "fail" -- on a fresh install that painted the Doctor red for every
+// image you were not using and scared newcomers at Milestone 1. The list of known/downloadable
+// images with their support level already lives where it belongs (the New instance dialog, backed by
+// /api/images, and docs/KNOWN-COMBINATIONS.md), not as Doctor failures. The one case that IS
+// actionable -- no image present at all, so no instance can be created -- is a single `warn`, not a
+// wall of red.
+function imagesPresentChecks(catalog, localTags) {
+  const present = catalog.filter((img) => localTags.has(img.dockerImage));
+  const checks = present.map((img) => {
     const soporte = img.soporte === 'oficial' ? '✅ official' : '⚠️ community';
     const notaSoporte = img.notaSoporte ? ` ${img.notaSoporte}` : '';
     return {
       id: `image-${img.id}`,
       label: `Image present: ${img.label}`,
-      status: present ? 'ok' : 'fail',
-      detail: present
-        ? `${img.dockerImage} is already in the local Docker. Support: ${soporte}.${notaSoporte}`
-        : `${img.dockerImage} is not in the local Docker. Support: ${soporte}.${notaSoporte}`,
-      fix: present ? undefined : [
-        `Most images in this catalog (including this one) are public on Docker Hub -- try this first:`,
-        `  docker pull ${img.dockerImage}`,
-        'Only if that fails (a private/custom image, or no internet on this host), bring it over by hand:',
-        `  docker save ${img.dockerImage} | gzip > ${img.id}.tar.gz`,
-        '  # copy the file to this PC, then:',
-        `  gunzip -c ${img.id}.tar.gz | docker load`,
-        'Or, if it is pushed to your own registry:',
-        `  docker pull <your-registry>/${img.dockerImage}`,
-      ].join('\n'),
+      status: 'ok',
+      detail: `${img.dockerImage} is in the local Docker. Support: ${soporte}.${notaSoporte}`,
     };
   });
+  if (present.length === 0) {
+    const def = catalog.find((x) => x.soporte === 'oficial') || catalog[0];
+    checks.push({
+      id: 'image-none',
+      label: 'redroid image downloaded',
+      status: 'warn',
+      detail: 'No redroid image from the catalog is in the local Docker yet, so you cannot create an '
+        + 'instance. The New instance dialog lists the known images and their support level and offers '
+        + 'to pull one; or pull it by hand.',
+      fix: def ? [
+        'Most catalog images are public on Docker Hub -- e.g. the default:',
+        `  docker pull ${def.dockerImage}`,
+        'Offline or private host? bring it over by hand:',
+        `  docker save ${def.dockerImage} | gzip > ${def.id}.tar.gz`,
+        '  # copy the file to this PC, then:',
+        `  gunzip -c ${def.id}.tar.gz | docker load`,
+      ].join('\n') : undefined,
+    });
+  }
+  return checks;
 }
 
 // #47: what the Doctor offers to do about a finding, next to it. The frontend draws one button per
@@ -1242,5 +1262,5 @@ async function runForUser(instances, { all = runAll } = {}) {
 }
 
 module.exports = {
-  checkInstanceOwners,
+  checkInstanceOwners, imagesPresentChecks,
   checkLoopbackTrust, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances, checkAdbExposedWithoutKnock };
