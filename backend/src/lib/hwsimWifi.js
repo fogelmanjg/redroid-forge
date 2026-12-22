@@ -54,7 +54,8 @@ async function integrate(containerId) {
       `wifi-interno: no HAL overlay at ${dir} (expected <dir>/system/apex/{com.android.wifi.apex,`
       + 'com.android.tethering.apex} + <dir>/system/framework/framework-res.apk + <dir>/jg_netfix.sh, '
       + 'built from an AOSP tree with redroid-wifi-patches/Wifi.patch + Connectivity.patch + '
-      + 'frameworks-base.patch applied) -- set REDROID_FORGE_HWSIM_OVERLAY_DIR or place it at the default path',
+      + 'frameworks-base.patch applied). Place it at the default path shown, or leave wifi-interno off to '
+      + 'create the instance without it. See docs/MODULE-ARTIFACTS.md.',
     );
   }
   for (const unit of ['apex', 'framework']) {

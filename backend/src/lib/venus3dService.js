@@ -125,9 +125,10 @@ async function copyIntoContainer(containerId, srcPath, destRelPath) {
 
 async function installFiles(containerId, androidVersion) {
   if (!ARTIFACTS_DIR) {
-    throw new Error('REDROID_VENUS3D_ARTIFACTS_DIR is not set -- the venus3d module needs a local folder with the '
-      + 'patched Mesa/minigbm guest artifacts (see backend/src/modules/venus3d/README.md), and there is no '
-      + 'default to fall back to.');
+    throw new Error('REDROID_VENUS3D_ARTIFACTS_DIR is not set -- the optional venus3d module needs a local '
+      + 'folder with the patched Mesa/minigbm guest artifacts (there is no default). Build them from '
+      + 'redroid-nvidia, or leave venus3d off (note: gpuMode=host does not boot on NVIDIA without it). '
+      + 'See docs/MODULE-ARTIFACTS.md and backend/src/modules/venus3d/README.md.');
   }
   const base = artifactsBaseDir(androidVersion);
   const files = filesFor(androidVersion);

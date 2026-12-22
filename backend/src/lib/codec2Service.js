@@ -291,9 +291,10 @@ async function copyIntoContainer(containerId, srcPath, destRelPath) {
 // same files.
 async function installFiles(containerId, androidVersion) {
   if (!ARTIFACTS_DIR) {
-    throw new Error('REDROID_HWENC_ARTIFACTS_DIR is not set -- hwenc/hwdec need a local folder with the '
-      + 'AOSP-built Codec2 VA-API artifacts (see backend/src/modules/hwenc/README.md, "Pending"), and there '
-      + 'is no default to fall back to.');
+    throw new Error('REDROID_HWENC_ARTIFACTS_DIR is not set -- the optional hwenc/hwdec modules need a '
+      + 'local folder with the AOSP-built Codec2 VA-API guest artifacts (there is no default). Build them '
+      + 'from redroid-hwenc, or leave hwenc/hwdec off to create the instance without hardware video. '
+      + 'See docs/MODULE-ARTIFACTS.md and backend/src/modules/hwenc/README.md.');
   }
   const variant = variantFor(androidVersion);
   const files = variant === 'hidl' ? FILES_HIDL : FILES_AIDL;
@@ -354,9 +355,10 @@ const APEX_SWCODEC_LIBION_STAGE = '/data/local/tmp/codec2service-libion-fix.so';
 
 async function installIonDmaHeapFix(containerId, androidVersion) {
   if (!ARTIFACTS_DIR) {
-    throw new Error('REDROID_HWENC_ARTIFACTS_DIR is not set -- hwenc/hwdec need a local folder with the '
-      + 'AOSP-built Codec2 VA-API artifacts (see backend/src/modules/hwenc/README.md, "Pending"), and there '
-      + 'is no default to fall back to.');
+    throw new Error('REDROID_HWENC_ARTIFACTS_DIR is not set -- the optional hwenc/hwdec modules need a '
+      + 'local folder with the AOSP-built Codec2 VA-API guest artifacts (there is no default). Build them '
+      + 'from redroid-hwenc, or leave hwenc/hwdec off to create the instance without hardware video. '
+      + 'See docs/MODULE-ARTIFACTS.md and backend/src/modules/hwenc/README.md.');
   }
   const base = artifactsBaseDir(variantFor(androidVersion));
   const src = path.join(base, 'system-lib64/libion.so');
