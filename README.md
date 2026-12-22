@@ -200,6 +200,11 @@ cp .env.example .env   # check PORT is free on this host, see the file's own com
 docker compose up -d --build
 ```
 
+> **Note:** `main` is the active development branch — **not** a protected or gated branch (no
+> required reviews or CI), and it may be ahead of the latest release. The clone above tracks `main`,
+> i.e. the newest (possibly rough) changes. For a stable install, check out a release tag instead
+> (`git checkout <tag>`, see [Releases](https://github.com/fogelmanjg/redroid-forge/releases)).
+
 The UI is available at `http://<this-pc-ip>:8080` (or the port you set in `PORT`, since it runs in
 `network_mode: host`). Go to **Settings → Doctor** first: it tells you exactly what is missing on
 this host and the command to fix it before creating the first instance.

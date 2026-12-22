@@ -15,6 +15,14 @@ What is planned next is in the issues of the
 [After 1.0](https://github.com/fogelmanjg/redroid-forge/milestone/1) milestone. Picking one of those
 is a good way in. So is a bug fix or a docs fix, as always.
 
+## Branching and releases
+
+`main` is the development trunk. It is **not** a protected branch — there is no required-review or
+CI gate, so keeping it healthy is on everyone. Open a pull request for anything non-trivial anyway
+(see below); a one-line fix may go straight to `main`. Releases are git tags; a tag is promoted to
+the GitHub "latest" release only once it has been validated end-to-end, so the "latest" release can
+lag behind `main` by design. For a stable checkout, use a release tag rather than `main`.
+
 ## Before opening a PR
 
 1. **Open an issue first for anything non-trivial** (more than a one-line fix) — this project has
