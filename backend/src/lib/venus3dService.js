@@ -23,7 +23,10 @@ const execFileAsync = promisify(execFile);
 // Soong module exists for it here -- see patches/mesa/README.md's own build recipe), and the
 // two ANGLE libraries are stock, unpatched, just vendored from the same AOSP tree's /system
 // output because the guest's vendor partition needs its own copy (see the README for why).
-const ARTIFACTS_DIR = process.env.REDROID_VENUS3D_ARTIFACTS_DIR || null;
+// env override if set, else the auto-download cache under backend/data (moduleArtifacts populates it
+// when the venus3d contract is accepted; the published build is Android 15). See moduleArtifacts.js
+// and docs/MODULE-ARTIFACTS.md.
+const ARTIFACTS_DIR = require('./moduleArtifacts').resolvedDir('venus3d');
 
 // Same split as codec2Service.js's artifactsBaseDir(variant): a different AOSP tree/ABI per
 // Android major version gets its own subfolder under ARTIFACTS_DIR instead of a second env var
@@ -124,11 +127,11 @@ async function copyIntoContainer(containerId, srcPath, destRelPath) {
 }
 
 async function installFiles(containerId, androidVersion) {
-  if (!ARTIFACTS_DIR) {
-    throw new Error('REDROID_VENUS3D_ARTIFACTS_DIR is not set -- the optional venus3d module needs a local '
-      + 'folder with the patched Mesa/minigbm guest artifacts (there is no default). Build them from '
-      + 'redroid-nvidia, or leave venus3d off (note: gpuMode=host does not boot on NVIDIA without it). '
-      + 'See docs/MODULE-ARTIFACTS.md and backend/src/modules/venus3d/README.md.');
+  if (!fs.existsSync(path.join(artifactsBaseDir(androidVersion), 'lib64/vulkan.virtio.so'))) {
+    throw new Error(`venus3d artifacts are not present at ${artifactsBaseDir(androidVersion)}. The Android 15 `
+      + 'build downloads automatically (checksum-verified) from redroid-nvidia when you accept the venus3d '
+      + 'contract; otherwise (or for Android 11) build them yourself or set REDROID_VENUS3D_ARTIFACTS_DIR. '
+      + 'Note: gpuMode=host does not boot on NVIDIA without venus3d. See docs/MODULE-ARTIFACTS.md.');
   }
   const base = artifactsBaseDir(androidVersion);
   const files = filesFor(androidVersion);

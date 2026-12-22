@@ -26,7 +26,9 @@ const execFileAsync = promisify(execFile);
 // that exact username and folder layout, and gave a confusing "artifact is missing" error
 // (pointing at a path that was never meant to exist) on every other host. See installFiles()
 // below for the explicit "not configured at all" error this now produces instead.
-const ARTIFACTS_DIR = process.env.REDROID_HWENC_ARTIFACTS_DIR || null;
+// env override if set, else the auto-download cache under backend/data (moduleArtifacts populates it
+// when the hwenc/hwdec contract is accepted). See moduleArtifacts.js and docs/MODULE-ARTIFACTS.md.
+const ARTIFACTS_DIR = require('./moduleArtifacts').resolvedDir('hwenc');
 
 // Codec2 HAL variant: the AIDL HAL (media/codec2/hal/aidl) does not exist before Android 14 --
 // confirmed directly against AOSP source at android-11/12/13's tags, where only
@@ -290,11 +292,11 @@ async function copyIntoContainer(containerId, srcPath, destRelPath) {
 // both hwenc and hwdec are active on the same instance, the second call just re-copies the
 // same files.
 async function installFiles(containerId, androidVersion) {
-  if (!ARTIFACTS_DIR) {
-    throw new Error('REDROID_HWENC_ARTIFACTS_DIR is not set -- the optional hwenc/hwdec modules need a '
-      + 'local folder with the AOSP-built Codec2 VA-API guest artifacts (there is no default). Build them '
-      + 'from redroid-hwenc, or leave hwenc/hwdec off to create the instance without hardware video. '
-      + 'See docs/MODULE-ARTIFACTS.md and backend/src/modules/hwenc/README.md.');
+  if (!fs.existsSync(path.join(ARTIFACTS_DIR, 'lib64'))) {
+    throw new Error(`hwenc/hwdec artifacts are not present at ${ARTIFACTS_DIR}. They download automatically `
+      + '(checksum-verified) from redroid-hwenc when you accept the hwenc/hwdec contract; if that did not '
+      + 'happen, build them yourself or set REDROID_HWENC_ARTIFACTS_DIR to your build. You can also leave '
+      + 'hwenc/hwdec off to create the instance without hardware video. See docs/MODULE-ARTIFACTS.md.');
   }
   const variant = variantFor(androidVersion);
   const files = variant === 'hidl' ? FILES_HIDL : FILES_AIDL;
@@ -354,11 +356,11 @@ async function copyFileToAbsPath(containerId, srcPath, destAbsPath) {
 const APEX_SWCODEC_LIBION_STAGE = '/data/local/tmp/codec2service-libion-fix.so';
 
 async function installIonDmaHeapFix(containerId, androidVersion) {
-  if (!ARTIFACTS_DIR) {
-    throw new Error('REDROID_HWENC_ARTIFACTS_DIR is not set -- the optional hwenc/hwdec modules need a '
-      + 'local folder with the AOSP-built Codec2 VA-API guest artifacts (there is no default). Build them '
-      + 'from redroid-hwenc, or leave hwenc/hwdec off to create the instance without hardware video. '
-      + 'See docs/MODULE-ARTIFACTS.md and backend/src/modules/hwenc/README.md.');
+  if (!fs.existsSync(path.join(ARTIFACTS_DIR, 'lib64'))) {
+    throw new Error(`hwenc/hwdec artifacts are not present at ${ARTIFACTS_DIR}. They download automatically `
+      + '(checksum-verified) from redroid-hwenc when you accept the hwenc/hwdec contract; if that did not '
+      + 'happen, build them yourself or set REDROID_HWENC_ARTIFACTS_DIR to your build. You can also leave '
+      + 'hwenc/hwdec off to create the instance without hardware video. See docs/MODULE-ARTIFACTS.md.');
   }
   const base = artifactsBaseDir(variantFor(androidVersion));
   const src = path.join(base, 'system-lib64/libion.so');
