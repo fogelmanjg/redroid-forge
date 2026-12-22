@@ -182,6 +182,16 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
     daemonProcess = spawn('fwknopd', ['-f', '-c', fwknopdConf, '-a', accessConf], { stdio: ['ignore', 'pipe', 'pipe'] });
     daemonProcess.on('exit', () => { daemonProcess = null; });
     daemonProcess.stderr?.on('data', (d) => process.stderr.write(`fwknopd: ${d}`));
+    // A missing/unspawnable fwknopd binary emits 'error' (ENOENT when the `fwknop` package is not
+    // installed on the host). WITHOUT a listener that is an unhandled 'error' event, which crashes
+    // the whole privileged helper -- taking the Docker proxy (and so every instance operation) down
+    // with it, then a systemd restart loop. Catch it and drop the handle instead: the built-in SPA
+    // knock is best-effort (openAdb still gates via iptables + the forge's own auth), and Doctor
+    // steers a host with no fwknopd toward knockProvider 'none'. Non-fatal, loud in the journal.
+    daemonProcess.on('error', (e) => {
+      daemonProcess = null;
+      process.stderr.write(`fwknopd could not start (${e.code || e.message}) -- is the 'fwknop' package installed? Set knockProvider to "none" if this host should not run a built-in knock daemon.\n`);
+    });
     await sweepStaleTempRules().catch(() => {});
     return { keys, provider, running: !!daemonProcess };
   }
