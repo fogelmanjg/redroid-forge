@@ -144,12 +144,22 @@ de `redroid-forge` corre `--privileged --pid=host --network=host` y hace todo de
 
 ## Seguridad: leé esto antes de instalar
 
-**redroid-forge necesita un acceso equivalente a root sobre el host**, como cualquier herramienta
-que maneja Docker por vos: tiene el socket de Docker, corre privilegiado, y lo mismo cada instancia
-de Android. En la práctica:
+redroid-forge corre en uno de dos modos (ver [Levantar la app](#levantar-la-app) más abajo):
 
-- **un admin de redroid-forge puede convertirse en root de la máquina**, así que dale admin solo a
-  quien le darías root;
+- **Fácil / privilegiado — el arranque rápido.** El forge tiene el socket crudo de Docker y corre
+  privilegiado, así que es **equivalente a root sobre el host**, y lo mismo cada instancia de
+  Android. No necesita nada extra en el host, y es **inseguro por diseño**: está bien para una
+  máquina local, de un solo usuario, de confianza, donde estás aprendiendo; no para otra cosa (ver
+  *Cuándo el modo fácil es seguro* más abajo).
+- **Endurecido — el compose por defecto.** El forge **no** es privilegiado y **no** recibe el socket
+  crudo; habla con Docker a través de un proxy filtrante que sirve un pequeño ayudante privilegiado
+  ([`helper/README.md`](helper/README.md)), y las instancias pueden correr sin privilegios. Acá es
+  donde querés terminar.
+
+De cualquier modo:
+
+- **un admin de redroid-forge puede convertirse en root de la máquina** (del todo en el modo fácil,
+  mucho más acotado en el endurecido), así que dale admin solo a quien le darías root;
 - **ADB en redroid no tiene autenticación**, así que quien llegue al puerto ADB de una instancia
   también;
 - por eso, **por defecto, la interfaz web y todos los puertos ADB escuchan solo en `127.0.0.1`**,
@@ -158,6 +168,23 @@ de Android. En la práctica:
 - los scripts y las herramientas usan **tokens de API**, de solo lectura por defecto y revocables;
   lo viejo, "las conexiones desde el propio host son admin sin login", viene apagado en las
   instalaciones nuevas, y en las anteriores a la 1.1.0 el Doctor avisa hasta que lo apagás.
+
+### Cuándo el modo fácil es seguro — y cuándo no
+
+El modo fácil / privilegiado es equivalente a root: cualquier cosa que llegue al forge — un usuario
+de la UI, una llamada a la API, o un bug en el forge o en una app dentro de una instancia — puede en
+principio tomar el host. Que eso importe depende por completo de quién y qué puede llegar:
+
+- **Razonable** en una máquina de un solo usuario que controlás, con el bind por defecto solo a
+  loopback, mientras experimentás con apps en las que confiás. El radio de daño sos vos.
+- **Peligroso** en cuanto pasa cualquiera de estas: exponés la UI o un puerto ADB más allá de
+  `127.0.0.1` (LAN, VPN, Internet), sobre todo con el login todavía apagado; el host es compartido
+  con otra gente o corre otras cargas que te importan; o corrés apps no confiables dentro de las
+  instancias.
+
+**Usá el modo fácil solo para arrancar, y pasá al endurecido ni bien entiendas el sistema** — sin
+falta antes de exponer el forge a alguien que no seas vos. El endurecimiento es el
+[Hito 6](docs/getting-started-milestones.es.md) de la guía de arranque.
 
 No hay telemetría; las pocas descargas salientes están listadas y verificadas. El panorama completo
 — cada permiso y por qué, qué cambia en el host, qué descarga, dónde guarda los secretos, los
@@ -201,7 +228,6 @@ agregar ahí cualquier imagen nueva (id, tag Docker, label, `gpuMode`, `needsHws
 git clone https://github.com/fogelmanjg/redroid-forge.git
 cd redroid-forge
 cp .env.example .env   # revisá que PORT esté libre en este host, ver los comentarios del archivo
-docker compose up -d --build
 ```
 
 > **Nota:** `main` es la rama de desarrollo activa — **no** es una rama protegida ni gateada (sin
@@ -209,9 +235,38 @@ docker compose up -d --build
 > sigue `main`, es decir lo más nuevo (y posiblemente crudo). Para una instalación estable, usá un
 > tag de release (`git checkout <tag>`, ver [Releases](https://github.com/fogelmanjg/redroid-forge/releases)).
 
-La UI queda en `http://<ip-de-esta-pc>:8080` (o el puerto que pongas en `PORT`, ya que corre en
-`network_mode: host`). Entrar a **Configuración → Doctor** primero: te dice exactamente qué falta en
-este host y el comando para resolverlo antes de crear la primera instancia.
+Después levantá el forge en **uno de dos modos** — ver [Seguridad](#seguridad-leé-esto-antes-de-instalar)
+para el trade-off, y elegí el fácil si recién estás arrancando:
+
+**Fácil / privilegiado — el arranque rápido** (inseguro por diseño; usalo para aprender y después salí de él):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod-privileged.yml up -d --build
+```
+
+No hay nada que configurar en el host más que Docker; el forge corre privilegiado con el socket
+crudo de Docker. Equivalente a root, así que dejalo para una máquina local, de un solo usuario, de
+confianza.
+
+**Endurecido — el default, donde querés terminar:**
+
+```bash
+docker compose up -d --build
+```
+
+El default seguro: el forge no es privilegiado y habla con Docker a través de un proxy filtrante que
+sirve un pequeño ayudante privilegiado, que instalás una vez por host — ver
+[`helper/README.md`](helper/README.md). Hasta que el ayudante corra, el check "Docker access" del
+Doctor falla (`ECONNREFUSED` en `docker-proxy.sock`) y no se puede crear ninguna instancia. Es el
+mismo ayudante que necesitan las instancias sin privilegios, así que va de la mano con el
+[Hito 6](docs/getting-started-milestones.es.md).
+
+¿Recién llegás? Seguí [`docs/getting-started-milestones.es.md`](docs/getting-started-milestones.es.md):
+te arranca en el modo fácil y deja el endurecimiento para el final, a propósito.
+
+La UI queda en `http://localhost:8080` por defecto (o el `PORT` que pongas) — el forge la publica
+solo en el loopback del host. Entrar a **Configuración → Doctor** primero: te dice exactamente qué
+falta en este host y el comando para resolverlo antes de crear la primera instancia.
 
 ¿Vas a correr una segunda instancia en un host que ya tiene una (por ejemplo un despliegue
 descartable/de prueba al lado de uno estable)? Cloná en un directorio con otro nombre en vez del

@@ -142,11 +142,21 @@ from there.
 
 ## Security: read this before installing
 
-**redroid-forge needs root-equivalent access to the host**, like any tool that manages Docker for
-you: it holds the Docker socket, runs privileged, and so does every Android instance. In practice:
+redroid-forge runs in one of two modes (see [Starting the app](#starting-the-app) below):
 
-- **an admin of redroid-forge can become root on the machine**, so give admin only to people you
-  would give root;
+- **Easy / privileged — the quick start.** The forge holds the raw Docker socket and runs
+  privileged, so it is **root-equivalent on the host**, and so is every Android instance. No extra
+  host setup, and **insecure by design**: fine for a local, single-user, trusted machine you are
+  learning on; not for anything else (see *When the easy mode is safe* below).
+- **Hardened — the default compose.** The forge is **not** privileged and does **not** get the raw
+  Docker socket; it reaches Docker through a filtering proxy served by a small privileged helper
+  ([`helper/README.md`](helper/README.md)), and instances can run unprivileged. This is where you
+  want to end up.
+
+Either way:
+
+- **an admin of redroid-forge can become root on the machine** (fully in the easy mode, much more
+  narrowly in the hardened one), so give admin only to people you would give root;
 - **ADB in redroid has no authentication**, so whoever reaches an instance's ADB port can too;
 - that is why, **by default, the web UI and every ADB port listen on `127.0.0.1` only**, login is
   off until you turn it on, and exposing anything to your LAN, VPN or the Internet is an explicit
@@ -154,6 +164,22 @@ you: it holds the Docker socket, runs privileged, and so does every Android inst
 - scripts and tools use **API tokens**, read-only by default and revocable; the old "requests from
   the host itself are admin without login" is off on new installs, and on installs from before
   1.1.0 the Doctor warns until you turn it off.
+
+### When the easy mode is safe — and when it is not
+
+The easy / privileged mode is root-equivalent: anything that can reach the forge — a UI user, an API
+caller, or a bug in the forge or in an app inside an instance — can in principle take over the host.
+Whether that matters depends entirely on who and what can reach it:
+
+- **Reasonable** on a single-user machine you control, with the default loopback-only binding, while
+  you experiment with apps you trust. The blast radius is yourself.
+- **Dangerous** the moment any of these is true: you expose the UI or an ADB port beyond `127.0.0.1`
+  (LAN, VPN, Internet), especially with login still off; the host is shared with other people or
+  runs other workloads you care about; or you run untrusted apps inside instances.
+
+**Use the easy mode only to get started, and move to the hardened mode as soon as you understand the
+system** — certainly before you expose the forge to anyone but yourself. Hardening is
+[Milestone 6](docs/getting-started-milestones.md) of the getting-started guide.
 
 No telemetry; the few outgoing downloads are listed and verified. The full picture — every
 permission and why, what it changes on the host, what it downloads, where secrets live, known weak
@@ -197,7 +223,6 @@ image there (id, Docker tag, label, `gpuMode`, `needsHwsimWifi`).
 git clone https://github.com/fogelmanjg/redroid-forge.git
 cd redroid-forge
 cp .env.example .env   # check PORT is free on this host, see the file's own comments
-docker compose up -d --build
 ```
 
 > **Note:** `main` is the active development branch — **not** a protected or gated branch (no
@@ -205,8 +230,35 @@ docker compose up -d --build
 > i.e. the newest (possibly rough) changes. For a stable install, check out a release tag instead
 > (`git checkout <tag>`, see [Releases](https://github.com/fogelmanjg/redroid-forge/releases)).
 
-The UI is available at `http://<this-pc-ip>:8080` (or the port you set in `PORT`, since it runs in
-`network_mode: host`). Go to **Settings → Doctor** first: it tells you exactly what is missing on
+Then start the forge in **one of two modes** — see [Security](#security-read-this-before-installing)
+for the trade-off, and pick the easy one if you are just getting started:
+
+**Easy / privileged — the quick start** (insecure by design; use it to learn, then move off it):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod-privileged.yml up -d --build
+```
+
+Nothing to set up on the host but Docker; the forge runs privileged with the raw Docker socket.
+Root-equivalent, so keep it to a local, single-user, trusted machine.
+
+**Hardened — the default, where you want to end up:**
+
+```bash
+docker compose up -d --build
+```
+
+The secure default: the forge is not privileged and reaches Docker through a filtering proxy served
+by a small privileged helper, which you install once per host — see
+[`helper/README.md`](helper/README.md). Until the helper runs, Doctor's "Docker access" check fails
+(`ECONNREFUSED` on `docker-proxy.sock`) and no instance can be created. It is the same helper
+unprivileged instances need, so it pairs with [Milestone 6](docs/getting-started-milestones.md).
+
+New here? Follow [`docs/getting-started-milestones.md`](docs/getting-started-milestones.md): it
+starts you in the easy mode and leaves hardening for last, on purpose.
+
+The UI is at `http://localhost:8080` by default (or the `PORT` you set) — the forge publishes it to
+the host's loopback only. Go to **Settings → Doctor** first: it tells you exactly what is missing on
 this host and the command to fix it before creating the first instance.
 
 Running a second instance on a host that already has one (e.g. a disposable/dev deployment

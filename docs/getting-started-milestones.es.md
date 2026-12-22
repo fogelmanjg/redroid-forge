@@ -28,11 +28,16 @@ auth) y apretá un eje por paso. Cada hito asume que los anteriores pasan.
 
 **Meta:** crear una sola instancia y ver a Android llegar al launcher en el live preview.
 
-**Armado:** corré el forge (solo necesitás un host con Docker — ver [`REQUIREMENTS.es.md`](REQUIREMENTS.es.md)
-y [`HOWTO.es.md`](HOWTO.es.md)). Creá **una** instancia desde una imagen validada (ver
-[`KNOWN-COMBINATIONS.es.md`](KNOWN-COMBINATIONS.es.md)), **privilegiada** (el modo más indulgente; el
-default privilegiado/no-privilegiado está en Settings — dejá sin privilegios para el Hito 6). Sin
-módulos, sin GPU mode, sin OIDC. Entrá a la UI por **localhost**.
+**Armado:** corré el forge en el **modo fácil / privilegiado** — el arranque rápido que no necesita
+nada en el host más que Docker (`docker compose -f docker-compose.yml -f docker-compose.prod-privileged.yml up -d --build`;
+ver [el README](../README.es.md#levantar-la-app), [`REQUIREMENTS.es.md`](REQUIREMENTS.es.md) y
+[`HOWTO.es.md`](HOWTO.es.md)). Es equivalente a root e inseguro por diseño — está bien para una
+máquina local de confianza mientras aprendés; lo endurecés en el Hito 6. (El compose por defecto solo
+ya es el modo endurecido y necesita un ayudante, así que no arranques por ahí.) Después creá **una**
+instancia desde una imagen validada (ver [`KNOWN-COMBINATIONS.es.md`](KNOWN-COMBINATIONS.es.md)),
+**privilegiada** (el modo más indulgente; el default privilegiado/no-privilegiado está en Settings —
+dejá sin privilegios para el Hito 6). Sin módulos, sin GPU mode, sin OIDC. Entrá a la UI por
+**localhost**.
 
 **Verificar:** la instancia bootea al launcher en el live preview y el Doctor está verde en lo básico.
 
@@ -104,12 +109,21 @@ usuarios.
 
 ---
 
-## Hito 6 — Instancias sin privilegios (al final, a propósito)
+## Hito 6 — Endurecimiento: instancias sin privilegios y un forge sin privilegios (al final, a propósito)
 
-**Meta:** correr instancias en el sandbox endurecido, rootless.
+**Meta:** correr instancias en el sandbox endurecido, rootless, y sacarle al forge su propia
+equivalencia-a-root — lo opuesto del modo fácil en el que arrancaste.
 
-**Armado:** migrá a sin-privilegios **solo cuando todo lo de arriba ande en privilegiado**. Contexto
-en [`design/70-unprivileged-instances.md`](design/70-unprivileged-instances.md) y
+**Armado:** solo cuando todo lo de arriba ande en privilegiado. Dos cambios ligados, ambos apoyados
+en el mismo pequeño ayudante privilegiado:
+- **Endurecer el forge:** dejá de superponer `docker-compose.prod-privileged.yml` y corré el compose
+  por defecto solo (`docker compose up -d`). Ahora el forge es sin privilegios y habla con Docker a
+  través de un proxy filtrante — así que primero instalás el ayudante ([`helper/README.md`](../helper/README.md));
+  hasta que corra, el check "Docker access" del Doctor falla.
+- **Instancias sin privilegios:** cambiá el default privilegiado/no-privilegiado en Settings. El
+  mismo ayudante aplica sus límites de cgroup y carga sus perfiles de AppArmor.
+
+Contexto en [`design/70-unprivileged-instances.md`](design/70-unprivileged-instances.md) y
 [`design/71-forge-without-root.md`](design/71-forge-without-root.md).
 
 **Por qué último:** el modo privilegiado le da al contenedor "confío en todo". Esa manta satisface
