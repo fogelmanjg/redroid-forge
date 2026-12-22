@@ -154,7 +154,7 @@ let hostNodeSnapshot = {}; // "/dev/binderN" -> { exists, worldAccessible }
 // Build the full set of legacy node paths the slot logic may check (slots 0..32), ask the helper,
 // and cache the answer. No-op in binderfs mode. Tolerates the helper being down (empty snapshot ->
 // legacy finds no usable slot and throws a clear error, instead of a wrong answer).
-async function loadHostNodes({ helper = require('./forgeHelper'), legacy = useLegacyBinder() } = {}) {
+async function loadHostNodes({ helper = require('./forgeHelper'), legacy = useLegacyBinder(), fromProc = hostNodeSnapshotFromProc } = {}) {
   if (!legacy) { hostNodeSnapshot = {}; return; }
   const paths = [];
   for (let n = 0; n <= 32; n++) for (const name of legacyNodeNames(n)) paths.push(`/dev/${name}`);
@@ -163,7 +163,34 @@ async function loadHostNodes({ helper = require('./forgeHelper'), legacy = useLe
     const map = {};
     for (const e of nodes) map[e.path] = { exists: e.exists, worldAccessible: e.worldAccessible, major: e.major, minor: e.minor };
     hostNodeSnapshot = map;
-  } catch { hostNodeSnapshot = {}; }
+  } catch {
+    // No helper -- a privileged / "easy mode" forge does not run one (see the README's two deployment
+    // modes and docs/SECURITY-MODEL). A privileged forge has pid:host, so the host's REAL legacy
+    // binder nodes are readable at /proc/1/root/dev: the pre-#71 mechanism. Fall back to that instead
+    // of an empty snapshot -- the empty snapshot made nextFreeSlot throw "no free slot ... extend
+    // devices= and reboot" even with a dozen free, world-accessible slots on the host (the Doctor,
+    // which stat()s the nodes directly, correctly saw them -- the two disagreed, a confusing wall at
+    // Milestone 1). Only the host nodes count: the container's own bare-path /dev copies can lie
+    // (0600 devtmpfs copies). An unprivileged forge has no helper AND no pid:host, so /proc/1/root is
+    // its own container and this finds nothing -- but an unprivileged forge REQUIRES the helper to
+    // function at all, so that path is already a clear "install the helper" case, not a regression.
+    hostNodeSnapshot = fromProc(paths);
+  }
+}
+
+// Build the host legacy-binder snapshot by stat()ing the real host nodes via /proc/1/root/dev (needs
+// pid:host -- the privileged compose has it). Existence + world-access only; the device-cgroup major
+// falls back to "misc major 10" on its own (binderDeviceRules) when absent, and a privileged instance
+// has no device cgroup anyway.
+function hostNodeSnapshotFromProc(paths, { root = '/proc/1/root', stat = fs.statSync } = {}) {
+  const map = {};
+  for (const p of paths) {
+    try {
+      const st = stat(`${root}${p}`);
+      map[p] = { exists: true, worldAccessible: (st.mode & 0o006) === 0o006 };
+    } catch { map[p] = { exists: false, worldAccessible: true }; }
+  }
+  return map;
 }
 
 function hostExistsSync(p) { return Boolean(hostNodeSnapshot[p] && hostNodeSnapshot[p].exists); }
@@ -298,5 +325,5 @@ function binderDeviceRules(binds, { legacy = useLegacyBinder(), snapshot = hostN
 }
 
 module.exports = {
-  nextFreeSlot, slotsFromBinds, slotsInUseOnHost, slotHolders, runningHolder, assertSlotFreeToStart, binderBinds, binderDeviceRules, ensureBinderNodes, useLegacyBinder, reservedSlots, legacyDevicesParam, legacyNodeNames, restrictedNodes, worldAccessible, hostExistsSync, hostWorldAccessible, loadHostNodes, _setHostNodeSnapshotForTests, BINDERFS_ROOT,
+  nextFreeSlot, slotsFromBinds, slotsInUseOnHost, slotHolders, runningHolder, assertSlotFreeToStart, binderBinds, binderDeviceRules, ensureBinderNodes, useLegacyBinder, reservedSlots, legacyDevicesParam, legacyNodeNames, restrictedNodes, worldAccessible, hostExistsSync, hostWorldAccessible, loadHostNodes, hostNodeSnapshotFromProc, _setHostNodeSnapshotForTests, BINDERFS_ROOT,
 };
