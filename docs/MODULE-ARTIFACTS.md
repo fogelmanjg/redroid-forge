@@ -20,23 +20,26 @@ have the files.
 
 Each module manifest's `esTerceroNoLibre` field says which kind it is.
 
-### A. Built from open source — you build them (`esTerceroNoLibre: false`)
+### A. Built from open source — auto-downloaded on consent (`esTerceroNoLibre: false`)
 
-Our own AOSP-derived builds (Apache-2.0 + our patches). For now you build them yourself from the
-source repo and point redroid-forge at the result.
+Our own AOSP-derived builds (Apache-2.0 + our patches). redroid-forge **downloads these
+automatically** (checksum-verified against a pinned release) **the first time you accept the
+module's contract** when creating an instance — cached under `backend/data/`. Nothing is downloaded
+for a module you did not opt into. You can also build them yourself and point the module's env var at
+your build: when the env var is set, that directory is used as-is and never auto-downloaded or
+overwritten (the compose file bind-mounts it read-only).
 
-| Module | Where it comes from | How to provide |
+| Module | Source (pinned release) | env override |
 |---|---|---|
-| `hwenc` / `hwdec` | [`redroid-hwenc`](https://github.com/fogelmanjg/redroid-hwenc) — Codec2 VA-API guest libs. See [`backend/src/modules/hwenc/README.md`](../backend/src/modules/hwenc/README.md). | Env `REDROID_HWENC_ARTIFACTS_DIR` (no default). Both modules share this one dir. |
-| `venus3d` | [`redroid-nvidia`](https://github.com/fogelmanjg/redroid-nvidia) — patched Mesa/minigbm guest driver. See [`backend/src/modules/venus3d/README.md`](../backend/src/modules/venus3d/README.md). | Env `REDROID_VENUS3D_ARTIFACTS_DIR` (no default). |
-| `nvenc` | [`redroid-nvidia`](https://github.com/fogelmanjg/redroid-nvidia) — NVENC Codec2 service. See [`backend/src/modules/nvenc/README.md`](../backend/src/modules/nvenc/README.md). | Env `REDROID_NVENC_ARTIFACTS_DIR` (no default). |
-| `wifi-interno` | [`redroid-wifi-patches`](https://github.com/fogelmanjg/redroid-wifi-patches) — HAL overlay built from an AOSP tree with `Wifi.patch` + `Connectivity.patch` + `frameworks-base.patch`. | Default path `backend/data/hwsim-wifi-overlay/`. |
-| `wifi-interno-virtwifi` | [`redroid-wifi-patches`](https://github.com/fogelmanjg/redroid-wifi-patches) — `virt_wifi`-backed overlay. | Default path `backend/data/virtwifi-overlay/`. |
+| `hwenc` / `hwdec` | [`redroid-hwenc`](https://github.com/fogelmanjg/redroid-hwenc) `v0.4.0` — Codec2 VA-API guest libs. See [`backend/src/modules/hwenc/README.md`](../backend/src/modules/hwenc/README.md). | `REDROID_HWENC_ARTIFACTS_DIR` (both modules share it) |
+| `venus3d` | [`redroid-nvidia`](https://github.com/fogelmanjg/redroid-nvidia) `v1.0.0` — patched Mesa/minigbm guest driver (Android 15; Android 11 is build-your-own). See [`backend/src/modules/venus3d/README.md`](../backend/src/modules/venus3d/README.md). | `REDROID_VENUS3D_ARTIFACTS_DIR` |
+| `nvenc` | [`redroid-nvidia`](https://github.com/fogelmanjg/redroid-nvidia) `v1.1.0` — NVENC Codec2 service. See [`backend/src/modules/nvenc/README.md`](../backend/src/modules/nvenc/README.md). | `REDROID_NVENC_ARTIFACTS_DIR` |
+| `wifi-interno` | [`redroid-wifi-patches`](https://github.com/fogelmanjg/redroid-wifi-patches) `v0.1.0` (hwsim overlay, stable) — built from an AOSP tree with `Wifi.patch` + `Connectivity.patch` + `frameworks-base.patch`. | `REDROID_FORGE_HWSIM_OVERLAY_DIR` |
+| `wifi-interno-virtwifi` | [`redroid-wifi-patches`](https://github.com/fogelmanjg/redroid-wifi-patches) `v0.1.0` (virtwifi overlay, **experimental**) — `virt_wifi`-backed. | `REDROID_FORGE_VIRTWIFI_OVERLAY_DIR` |
 
-**End-state (planned):** a future redroid-forge build will fetch *pinned pre-built releases* of
-these artifacts into the image automatically — the same build-time-pin pattern it already uses for
-the VA-API daemon (`REDROID_HWENC_VERSION`/`REDROID_HWENC_COMMIT`). That depends on the source repos
-publishing versioned artifact releases first; until then, build-your-own as above.
+The download is gated on the contract **on purpose**: baking these into the image at `docker build`
+would bundle them without consent. (The VA-API encode *daemon* is different — it is host infra, not a
+module with a contract, so it *is* built into the image from a pinned `redroid-hwenc` tag.)
 
 ### B. Proprietary — bring your own (`esTerceroNoLibre: true`)
 
@@ -49,14 +52,15 @@ We **cannot** redistribute these. Download or extract them yourself.
 
 ## How to provide them
 
-Two ways, depending on whether the module has a default path:
-
-- **Default path under `backend/data/`** (`wifi-interno`, `wifi-interno-virtwifi`, `gapps`,
-  `arm-translation`): drop the files at the path shown in the table. `backend/data` is already
-  bind-mounted into the forge, so it takes effect **live — no restart**.
-- **Env var, no default** (`hwenc`/`hwdec`, `venus3d`, `nvenc`): set the variable in your `.env` to
-  a host path. The compose file passes it to the forge **and** bind-mounts that path read-only.
-  **Recreate the forge** (`docker compose … up -d`) so the new env and mount take effect.
+- **Auto-download on consent** (section A modules): happens by itself when you accept the module's
+  contract while creating an instance — you do not have to do anything. It is checksum-verified,
+  cached under `backend/data/`, and reused across instances.
+- **Your own build** (section A modules): set the module's env var in your `.env` to a host path,
+  then **recreate the forge** (`docker compose … up -d`) so the new env and read-only bind mount take
+  effect. That directory is then used as-is and never auto-downloaded or overwritten.
+- **Bring your own** (section B — `gapps`, `arm-translation`, never auto-downloaded): drop the files
+  at the default path under `backend/data/`. It is already bind-mounted into the forge, so it takes
+  effect **live — no restart**.
 
 The Doctor and the New instance dialog tell you, per image and module, which of these are present
 and which are missing before you create an instance.

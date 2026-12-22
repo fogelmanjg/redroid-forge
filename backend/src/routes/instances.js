@@ -18,6 +18,7 @@ const deviceProfile = require('../lib/deviceProfile');
 const store = require('../lib/store');
 const portAllocator = require('../lib/portAllocator');
 const moduleGate = require('../lib/moduleGate');
+const moduleArtifacts = require('../lib/moduleArtifacts');
 const moduleManifests = require('../lib/moduleManifests');
 const moduleAcceptance = require('../lib/moduleAcceptance');
 const moduleRunner = require('../lib/moduleRunner');
@@ -408,6 +409,12 @@ router.post('/', async (req, res) => {
     // instance (see requiredModuleIdsFor()) so that start/restart do not depend on
     // the image still being in the catalog afterwards.
     const requiredModuleIds = moduleGate.requiredModuleIds(img, modules);
+    // Consent-gated artifact download (#102+): resolveImageAndGate above has passed, so every
+    // required module's contract is accepted. For modules whose guest-side artifacts ship as a
+    // versioned release instead of living in the repo, download + checksum-verify them now, before
+    // integrate copies them into the instance. Nothing is fetched for a module the user did not opt
+    // into (and gapps/arm-translation are never auto-downloaded). See moduleArtifacts.js.
+    await moduleArtifacts.ensureForModules(requiredModuleIds);
     // Explicit "adbPort" in the request overrides the auto-allocated one -- checked against the
     // live host (not just this project's own instances) BEFORE touching Docker at all, same
     // "fail with a clear message, not a raw Docker 500" reasoning as doctor.js's range check.

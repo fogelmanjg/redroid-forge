@@ -15,6 +15,10 @@ backend/data/aurora-store/
 backend/data/db/
 backend/data/backups/
 backend/data/meminfo-fix/
+backend/data/hwenc-artifacts/
+backend/data/nvenc-artifacts/
+backend/data/venus3d-artifacts/
+backend/data/*.incoming-*/
 backend/data/payloads/
 backend/data/sandbox-assets/
 backend/data/logs/

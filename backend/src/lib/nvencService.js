@@ -19,7 +19,9 @@ const execFileAsync = promisify(execFile);
 
 // Same reasoning as REDROID_HWENC_ARTIFACTS_DIR in codec2Service.js: no hardcoded fallback, a
 // clear "not configured" error instead of a path that only ever existed on one machine.
-const ARTIFACTS_DIR = process.env.REDROID_NVENC_ARTIFACTS_DIR || null;
+// env override if set, else the auto-download cache under backend/data (moduleArtifacts populates it
+// when the nvenc contract is accepted). See moduleArtifacts.js and docs/MODULE-ARTIFACTS.md.
+const ARTIFACTS_DIR = require('./moduleArtifacts').resolvedDir('nvenc');
 
 // Transitive .so closure of android.hardware.media.c2-nvenc-service, computed the same way
 // codec2Service.js's own FILES list was (readelf -d on the binary + its dependencies,
@@ -116,11 +118,11 @@ const RENDER_NODE_PATH = '/dev/dri/renderD128';
 // completely different numbers. Android's init DOES accept a bare numeric GID in a service's
 // "group" line, not just AID names, so appending it here is enough).
 async function installFiles(containerId) {
-  if (!ARTIFACTS_DIR) {
-    throw new Error('REDROID_NVENC_ARTIFACTS_DIR is not set -- the optional nvenc module needs a local folder '
-      + 'with the AOSP-built android.hardware.media.c2-nvenc-service artifacts (there is no default). Build them '
-      + 'from redroid-nvidia, or leave nvenc off to create the instance without it. '
-      + 'See docs/MODULE-ARTIFACTS.md and backend/src/modules/nvenc/README.md.');
+  if (!fs.existsSync(path.join(ARTIFACTS_DIR, 'bin/hw/android.hardware.media.c2-nvenc-service'))) {
+    throw new Error(`nvenc artifacts are not present at ${ARTIFACTS_DIR}. They download automatically `
+      + '(checksum-verified) from redroid-nvidia when you accept the nvenc contract; if that did not happen, '
+      + 'build them yourself or set REDROID_NVENC_ARTIFACTS_DIR to your build. You can also leave nvenc off to '
+      + 'create the instance without it. See docs/MODULE-ARTIFACTS.md and backend/src/modules/nvenc/README.md.');
   }
   log(`injecting ${FILES.length} files into ${containerId}...`);
   for (const relPath of FILES) {
