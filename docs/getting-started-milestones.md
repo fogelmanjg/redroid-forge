@@ -83,6 +83,10 @@ proxy (Caddy) with a domain. **Key gotcha:** a reverse proxy usually forwards on
 **not** carry the raw-TCP adb/scrcpy port. So behind a proxy, set `adbHost` to an address clients
 can reach directly over TCP (e.g. the host's Tailscale IP), not the proxied domain.
 
+**On a bridge/hardened forge (Milestone 6)**, the app's own bind hosts do **not** take effect on
+save — apply them with the **"Apply & restart the forge"** button (a republish that recreates the
+container with the new published ports). In host-net mode they apply on save instead.
+
 **Verify:** open the UI, and then scrcpy, from a second machine.
 
 **If it breaks here** it is networking/exposure (bind hosts, proxy, `adbHost`), not the app — which
