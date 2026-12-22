@@ -172,6 +172,26 @@ test('provider "builtin": a failing SPA knock is best-effort -- the open still g
   assert.ok(calls.find((c) => c.file === 'iptables' && c.args[0] === '-I'), 'temp rule inserted anyway');
 });
 
+test('provider "builtin": a missing fwknopd binary emits error but does not crash the helper', async () => {
+  const { EventEmitter } = require('events');
+  const exec = async () => ({ stdout: '' });
+  let proc;
+  const spawn = () => {
+    proc = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.kill = () => {};
+    return proc;
+  };
+  const fs = { mkdirSync() {}, writeFileSync() {}, chmodSync() {}, readFileSync() { return '{"rijndael":"R","hmac":"H"}'; } };
+  const rt = createFwknopRuntime({ exec, spawn, fs });
+  await rt.ensureDaemon({ start: 5700, end: 5705 }, 'builtin');
+  // Real Node emits 'error' asynchronously when spawn fails with ENOENT. EventEmitter.emit('error')
+  // THROWS if there is no listener -- which is exactly the crash this guards against. With the fix a
+  // listener is attached, so emitting it must NOT throw, and the daemon handle must be dropped.
+  assert.doesNotThrow(() => proc.emit('error', Object.assign(new Error('spawn fwknopd ENOENT'), { code: 'ENOENT' })));
+  assert.equal(rt.isRunning(), false, 'the daemon handle is dropped after a spawn error');
+});
+
 test('detectForeign returns only fwknopd lines that are not ours', async () => {
   const calls = [];
   const exec = async (file, args) => {

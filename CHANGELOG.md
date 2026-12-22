@@ -28,6 +28,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Fixed
+- **A missing `fwknopd` binary no longer crashes the privileged helper.** With `knockProvider` at its `builtin` default on a host where the `fwknop` package is not installed, the helper's `fwknopd-ensure` spawned `fwknopd`, the spawn failed with `ENOENT`, and the child's `'error'` event had **no listener** — an unhandled `'error'` that killed the whole helper process, which took the Docker filtering proxy (#71) down with it, so the forge lost all Docker access until systemd restarted the helper (and it crash-looped on the next `fwknopd-ensure`). The spawn now has an `'error'` handler: it drops the daemon handle and logs loudly instead of crashing. The built-in SPA knock is best-effort anyway (`openAdb` still gates via iptables + the forge's own auth), and Doctor already steers a host with no `fwknopd` toward `knockProvider: "none"`. Found during the clean clone-install QA on a host without `fwknop` installed (n02).
+
 ## [1.6.5] - 2026-12-22
 
 ### Added
