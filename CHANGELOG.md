@@ -28,6 +28,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Fixed
+- **Install docs were stale after #71 (hardened-by-default).** The README "Starting the app" and "Security" sections still described the pre-#71 privileged forge (raw Docker socket, `network_mode: host`, UI on `<host-ip>:8080`) and mentioned neither the privileged helper the hardened default compose needs nor the `docker-compose.prod-privileged.yml` override -- so a newcomer following them literally landed on a forge that could not reach Docker (`ECONNREFUSED` on `docker-proxy.sock`) and stalled at Milestone 1 before creating a single instance. README (both languages) and the getting-started milestones now document both deployment modes (easy/privileged quick start vs hardened default + helper), flag the easy mode as insecure-by-design with explicit "when it is safe and when it is not" guidance and a push to harden as soon as the system is understood, and move forge hardening to Milestone 6 alongside unprivileged instances. Found by installing 1.6.4 from a clean `git clone` on a second host.
+
 ## [1.6.4] - 2026-12-22
 
 ### Fixed
