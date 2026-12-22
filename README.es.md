@@ -136,13 +136,26 @@ aceptarlo se reintenta. Ver **Módulos** en la UI y la sección 5 de
 ## Requisitos del host
 
 - Docker instalado y el daemon corriendo.
-- Kernel con soporte de `binder` (estándar en kernels de Ubuntu recientes) y `binderfs`
-  montable en `/dev/binderfs`.
+- Kernel con soporte de `binder`, provisto de una de dos formas según el kernel del host:
+  - **binderfs** (estándar en kernels de Ubuntu recientes): montable en `/dev/binderfs`. Nada más que hacer.
+  - **binder legacy** (ej. Debian, que no compila `CONFIG_ANDROID_BINDERFS`): el módulo `binder_linux`
+    crea nodos estáticos `/dev/binder*` según su opción `devices=`. Requiere **preparación del host por
+    única vez**: suficientes slots para las instancias que quieras correr a la vez, y los nodos accesibles
+    para todos (`0666`) para que el servicemanager no-root de adentro del contenedor pueda abrirlos. Corré
+    `node backend/scripts/binder-devices.js <N>` — imprime la línea exacta de `modprobe.d`, el oneshot de
+    `chmod 0666` y lo demás. El módulo no se puede recargar, así que aplicarlo exige un **reboot**. El check
+    "binder device nodes" del Doctor muestra cuántos slots hay disponibles y marca los nodos solo-root.
 - Si vas a usar imágenes con WiFi falso (`needsHwsimWifi`): módulo `mac80211_hwsim` cargable.
 - Si querés aceleración de GPU (`gpuMode=host`): drivers de GPU instalados en el host.
+- Algunos módulos opcionales necesitan archivos extra que no vienen con el repo (video por hardware,
+  overlays de WiFi falso, GApps, traducción ARM) — ver [`docs/MODULE-ARTIFACTS.es.md`](docs/MODULE-ARTIFACTS.es.md).
+  Ninguno hace falta para bootear una instancia común.
 
-No hace falta instalar Node, sudoers especiales, ni nada más en el host — el propio contenedor
-de `redroid-forge` corre `--privileged --pid=host --network=host` y hace todo desde ahí.
+Más allá de la preparación de binder de arriba (solo hosts legacy), el modo **fácil / privilegiado** no
+necesita nada más en el host: el contenedor de `redroid-forge` corre `--privileged --pid=host --network=host`
+y hace todo desde ahí. El modo **endurecido** necesita además el helper privilegiado (y Node en el host para
+él) — ver [Seguridad](#seguridad-leé-esto-antes-de-instalar) abajo y
+[`docs/SECURITY-MODEL.es.md`](docs/SECURITY-MODEL.es.md).
 
 ## Seguridad: leé esto antes de instalar
 

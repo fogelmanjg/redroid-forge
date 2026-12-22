@@ -133,14 +133,26 @@ a module is not offered if the chosen image does not support it).
 ## Host requirements
 
 - Docker installed and its daemon running.
-- A kernel with `binder` support (standard in recent Ubuntu kernels) and `binderfs` mountable at
-  `/dev/binderfs`.
+- A kernel with `binder` support, provided one of two ways depending on the host kernel:
+  - **binderfs** (standard on recent Ubuntu kernels): mountable at `/dev/binderfs`. Nothing else to do.
+  - **legacy binder** (e.g. Debian, which does not build `CONFIG_ANDROID_BINDERFS`): the `binder_linux`
+    module creates static `/dev/binder*` nodes from its `devices=` option. This needs **one-time host
+    setup**: enough slots for the instances you want to run at once, and the nodes made world-accessible
+    (`0666`) so the non-root servicemanager inside the container can open them. Run
+    `node backend/scripts/binder-devices.js <N>` — it prints the exact `modprobe.d` line, the `chmod 0666`
+    one-shot unit, and the rest. The module cannot be reloaded, so applying it takes a **reboot**. The
+    Doctor's "binder device nodes" check shows how many slots are available and flags root-only nodes.
 - If you will use images with fake WiFi (`needsHwsimWifi`): a loadable `mac80211_hwsim` module.
 - If you want GPU acceleration (`gpuMode=host`): GPU drivers installed on the host.
+- Some optional modules need extra files that do not ship with the repo (hardware video, fake WiFi
+  overlays, GApps, ARM translation) — see [`docs/MODULE-ARTIFACTS.md`](docs/MODULE-ARTIFACTS.md). None is
+  required to boot a plain instance.
 
-There is no need to install Node, special sudoers entries, or anything else on the host — the
-`redroid-forge` container itself runs `--privileged --pid=host --network=host` and does everything
-from there.
+Beyond the binder setup above (legacy hosts only), the **easy / privileged** mode needs nothing else on
+the host: the `redroid-forge` container runs `--privileged --pid=host --network=host` and does everything
+from there. The **hardened** mode additionally needs the privileged helper (and Node on the host for it) —
+see [Security](#security-read-this-before-installing) below and
+[`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md).
 
 ## Security: read this before installing
 
