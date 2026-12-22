@@ -9,6 +9,7 @@ const { IP_SHAPE_RE } = require('../lib/instanceParams');
 const declaredIfaces = require('../lib/declaredInterfaces');
 const forgeHelper = require('../lib/forgeHelper');
 const selfUpdateLib = require('../lib/selfUpdate');
+const scrcpyLauncherTest = require('../lib/scrcpyLauncherTest');
 
 const router = express.Router();
 
@@ -282,7 +283,14 @@ router.post('/republish', async (req, res) => {
     const ctx = await selfUpdateLib.context();
     if (!ctx) return res.status(409).json({ error: 'This forge was not started with Docker Compose, so it cannot republish itself.' });
     const publishHosts = settings.get().appBindHosts || [];
-    const r = await forgeHelper.forgeRepublish({ container: ctx.container, port: ctx.port, publishHosts, logName: 'republish.log' });
+    // #94: the launcher test port rides the same host interfaces as the UI. Its in-container
+    // listener is only reachable on a host IP when Docker-published (a published port bypasses the
+    // host INPUT chain), so a bridge forge must publish it alongside the UI port, not rely on the
+    // old temporary INPUT ACCEPT (which never worked here). The UI port stays loopback-pinned by the
+    // base compose and gets each appBindHost from the override; same now for the test port.
+    const r = await forgeHelper.forgeRepublish({
+      container: ctx.container, port: ctx.port, extraPorts: [scrcpyLauncherTest.testPort()], publishHosts, logName: 'republish.log',
+    });
     console.log(`[settings] ${req.user && req.user.username ? req.user.username : 'admin'} republished on ${JSON.stringify(publishHosts)}`);
     res.status(202).json(r);
   } catch (e) {

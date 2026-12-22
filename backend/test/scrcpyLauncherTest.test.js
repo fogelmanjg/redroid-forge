@@ -81,6 +81,26 @@ test('a valid code is confirmed with the reported versions; the port and the fir
   assert.deepStrictEqual(calls, ['open', 'close'], 'firewall opened via the helper, then closed');
 });
 
+test('#94: on a bridge forge the INPUT firewall is skipped (Docker-publish bypasses INPUT); the test still works', async () => {
+  const port = await freePort();
+  const calls = [];
+  const fw = {
+    open: async () => { calls.push('open'); },
+    close: async () => { calls.push('close'); },
+    sweep: async () => { calls.push('sweep'); },
+  };
+  const t = createTester({ port, fw, sources: ['10.0.0.0/8'], fwNeeded: () => false });
+  const { code, firewall } = await t.start();
+  assert.strictEqual(firewall, 'bypass');
+  assert.ok(t.isOpen(), 'the listener still opens -- it is what the Docker-published port forwards to');
+  const { out } = await adbShell(port, `echo ${SHELL_TAG} ${code} 1 5.0.1 1.0.41`);
+  assert.strictEqual(out, 'ok\n');
+  assert.strictEqual(t.result(code).state, 'ok');
+  await t.sweep();
+  assert.strictEqual(t.isOpen(), false, 'nothing pending -> port closed');
+  assert.deepStrictEqual(calls, [], 'the INPUT firewall helper is never called in bridge mode');
+});
+
 const unavailableFw = { open: async () => { throw new Error('helper down / no iptables'); }, close: async () => {}, sweep: async () => {} };
 
 test('#67: a launcher 5 also reports what it shows notices with; anything else is not trusted', async () => {

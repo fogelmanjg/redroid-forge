@@ -21,14 +21,23 @@ const OVERRIDE_NAME = 'docker-compose.ports.yml';
 
 function bad(message) { const e = new Error(message); e.code = 'REPUB_BAD_REQUEST'; return e; }
 
-// Pure: the host IPs to expose (appBindHosts, the "exposed" set) + the forge port -> the compose
-// `ports:` list the override must ADD. 127.0.0.1 is skipped (the base compose already pins it, and
-// Docker concatenates ports across files, so re-listing it = a duplicate port bind). 0.0.0.0 is
-// refused: it collides with that pinned loopback publish and contradicts the declared-interfaces
-// model (expose concrete host interfaces, not "everything"). Deduped; IPv6 bracketed.
-function publishEntries(hosts, port) {
-  const p = String(port);
-  if (!PORT_RE.test(p) || Number(p) < 1 || Number(p) > 65535) throw bad(`invalid port ${JSON.stringify(port)}`);
+// Pure: the host IPs to expose (appBindHosts, the "exposed" set) + the forge port(s) -> the compose
+// `ports:` list the override must ADD. `ports` is the UI port plus any extra forge-owned ports that
+// must track the same host interfaces -- the launcher test port (#94), which an in-container listener
+// serves and so, like the UI, is reachable on a host IP only by Docker-publishing it (a Docker-
+// published port bypasses the host INPUT chain, which is exactly why the test's old INPUT-ACCEPT
+// never worked on a bridge forge). 127.0.0.1 is skipped (the base compose already pins every forge
+// port there, and Docker concatenates ports across files, so re-listing it = a duplicate bind).
+// 0.0.0.0 is refused: it collides with that pinned loopback publish and contradicts the declared-
+// interfaces model (expose concrete host interfaces, not "everything"). Hosts and ports deduped;
+// IPv6 bracketed.
+function publishEntries(hosts, ports) {
+  const portList = (Array.isArray(ports) ? ports : [ports]).map((x) => String(x));
+  if (portList.length === 0) throw bad('at least one port is required');
+  for (const p of portList) {
+    if (!PORT_RE.test(p) || Number(p) < 1 || Number(p) > 65535) throw bad(`invalid port ${JSON.stringify(p)}`);
+  }
+  const uniquePorts = [...new Set(portList)];
   if (!Array.isArray(hosts)) throw bad('publishHosts must be an array of IP addresses');
   const out = [];
   const seen = new Set();
@@ -43,7 +52,7 @@ function publishEntries(hosts, port) {
     if (seen.has(ip)) continue;
     seen.add(ip);
     const hostIp = ip.includes(':') ? `[${ip}]` : ip;
-    out.push(`${hostIp}:${p}:${p}`);
+    for (const p of uniquePorts) out.push(`${hostIp}:${p}:${p}`);
   }
   return out;
 }
@@ -69,10 +78,12 @@ function createForgeRepublishHost({ fs = require('fs'), path = nodePath, selfUpd
   // Recreate the forge container with `publishHosts` published (plus the base's pinned loopback).
   // Reuses the self-update recreate path (and its single "one at a time" lock, since both recreate
   // the forge). Returns once the recreate has STARTED (detached); the forge comes back on its own.
-  async function republish({ container, port, publishHosts, logName = 'republish.log' }) {
+  async function republish({ container, port, extraPorts = [], publishHosts, logName = 'republish.log' }) {
     const ctx = await selfUpdate.context({ container });
     if (!ctx) throw bad('not a compose container -- cannot republish');
-    const entries = publishEntries(publishHosts, port); // validates port + hosts, may throw
+    // The UI port AND every extra forge-owned port that must follow the same interfaces (#94: the
+    // launcher test port). `port` alone still drives the self-update health check below.
+    const entries = publishEntries(publishHosts, [port, ...extraPorts]); // validates ports + hosts, may throw
     // The helper's OWN writable dir under the checkout (unit ReadWritePaths; ProtectHome=read-only
     // makes the rest of the checkout read-only to the helper) -- NOT backend/data/self-update, which
     // the helper cannot write. compose still reads it fine (any absolute host path works in the -f
