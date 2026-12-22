@@ -313,7 +313,7 @@ async function selfUpdateRunning(req, deps = {}) {
 // one-at-a-time lock (both recreate the forge).
 async function forgeRepublish(req, deps = {}) {
   const rt = deps.runtime || forgeRepublishHost.createForgeRepublishHost({ selfUpdate: selfUpdate() });
-  return rt.republish({ container: req.container, port: req.port, publishHosts: req.publishHosts, logName: req.logName });
+  return rt.republish({ container: req.container, port: req.port, extraPorts: req.extraPorts, publishHosts: req.publishHosts, logName: req.logName });
 }
 
 // #71 piece 3 -- load/reload an allowlisted kernel module (the hwsimHost re-validates the name).

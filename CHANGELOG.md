@@ -28,6 +28,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Fixed
+- **"Test local scrcpy" now works on a bridge (unprivileged/hardened-default) forge, not just a host-network one (#94).** The test's ADB device listens on a port *inside* the forge container, but that port was never Docker-published — so on a bridge forge the launcher's `adb connect <host>:15599` could not reach it, the test always failed, and because the per-instance scrcpy button is gated on a passed test, the native launcher was unusable from the UI in the default deployment (confirmed failing on prod too, even though scrcpy itself worked via the published instance ADB ports). The mechanism had been built for host-network mode, where the listener binds the host directly and a temporary INPUT `ACCEPT` lets it through — but a Docker-published port bypasses the INPUT chain, so that `ACCEPT` was a no-op on bridge. The test port is now published on the host the same way the UI port is (127.0.0.1 pinned by the base compose, each `appBindHosts` interface added by the helper's forge-republish), so the launcher reaches the exact same Docker-publish path a real scrcpy connect uses. The listener still only exists during a test (TTL) and the one-time handshake code still gates confirmation; the INPUT `ACCEPT` is now skipped on a bridge forge (kept for host-network mode). No launcher-binary change. Found during QA of a bridge forge on a second host.
+
 ## [1.6.3] - 2026-12-22
 
 ### Fixed

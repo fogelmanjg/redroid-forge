@@ -47,6 +47,15 @@ function testSources(env = process.env) {
 
 const NOTIFIERS = ['notify-send', 'kdialog', 'zenity', 'none'];
 
+// #94: on a bridge forge the test port is Docker-published (routes/settings.js republish + the base
+// compose), and a Docker-published port BYPASSES the host INPUT chain -- so the temporary INPUT
+// ACCEPT is a no-op there and we skip it (the listener's TTL + the one-time code are the gate). In
+// 'direct' (host-net) mode the listener binds the host directly and that ACCEPT is what lets it
+// through a DROP policy, so it is still opened. Lazy require avoids a load-time cycle.
+function defaultFwNeeded() {
+  try { return require('./httpListeners').publishMode() !== 'docker'; } catch (e) { return true; }
+}
+
 // #71 piece 4 (mover 1): the INPUT firewall rule runs on the host through the privileged helper, not
 // via a local iptables exec. `fw` is that client (injectable for tests).
 const forgeHelper = require('./forgeHelper');
@@ -58,7 +67,7 @@ const helperFw = {
 
 function createTester({
   port = testPort(), fw = helperFw, createServer = adbTestDevice.createServer, now = () => Date.now(),
-  ttlMs = TTL_MS, log = console, sources = testSources(),
+  ttlMs = TTL_MS, log = console, sources = testSources(), fwNeeded = defaultFwNeeded,
 } = {}) {
   const codes = new Map(); // code -> { state: 'pending'|'ok', createdAt, launcherVersion, scrcpyVersion, adbVersion }
   let server = null;
@@ -87,6 +96,7 @@ function createTester({
   }
 
   async function openFirewall() {
+    if (!fwNeeded()) { firewall = 'bypass'; return; } // bridge: Docker-publish bypasses INPUT (#94)
     try {
       await fw.open(port, sources);
       fwOpen = true;

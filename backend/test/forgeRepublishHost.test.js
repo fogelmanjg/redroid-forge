@@ -37,6 +37,21 @@ test('publishEntries: bad port / bad host / non-array are rejected', () => {
   assert.throws(() => publishEntries('10.0.0.1', 8100), /must be an array/);
 });
 
+test('publishEntries: multiple ports (UI + launcher test #94) -> every host x every port, deduped', () => {
+  assert.deepEqual(
+    publishEntries(['192.168.1.50', '100.73.0.50'], [8100, 15599]),
+    ['192.168.1.50:8100:8100', '192.168.1.50:15599:15599', '100.73.0.50:8100:8100', '100.73.0.50:15599:15599'],
+  );
+  // a bare number still works (back-compat), and duplicate ports collapse
+  assert.deepEqual(publishEntries(['10.0.0.1'], 8100), ['10.0.0.1:8100:8100']);
+  assert.deepEqual(publishEntries(['10.0.0.1'], [8100, 8100]), ['10.0.0.1:8100:8100']);
+});
+
+test('publishEntries: a bad port anywhere in the list is rejected', () => {
+  assert.throws(() => publishEntries(['10.0.0.1'], [8100, 0]), /invalid port/);
+  assert.throws(() => publishEntries(['10.0.0.1'], []), /at least one port/);
+});
+
 test('overrideYaml: lists the extra ports under the service; empty -> "ports: []"', () => {
   const y = overrideYaml('redroid-forge', ['192.168.1.50:8100:8100']);
   assert.match(y, /^ {2}redroid-forge:$/m);
@@ -70,6 +85,16 @@ test('republish: writes the override under the self-update dir and recreates wit
   assert.equal(starts[0].port, 8100);
   assert.deepEqual(starts[0].extraConfigFiles, [`/srv/forge/helper/state/${OVERRIDE_NAME}`]);
   assert.deepEqual(r.publish, ['192.168.1.50:8100:8100']);
+});
+
+test('republish: extraPorts (the launcher test port #94) ride every appBindHost; health check still uses the UI port', async () => {
+  const ctx = { workingDir: '/srv/forge', service: 'redroid-forge', configFiles: '/srv/forge/docker-compose.yml' };
+  const { selfUpdate, fs, writes, starts } = fakeDeps(ctx);
+  const rt = createForgeRepublishHost({ fs, selfUpdate });
+  const r = await rt.republish({ container: 'redroid-forge', port: 8100, extraPorts: [15599], publishHosts: ['192.168.1.50'] });
+  assert.deepEqual(r.publish, ['192.168.1.50:8100:8100', '192.168.1.50:15599:15599']);
+  assert.match(writes[0].c, /192\.168\.1\.50:15599:15599/);
+  assert.equal(starts[0].port, 8100, 'self-update health check still targets the UI port only');
 });
 
 test('republish: a non-compose container is refused before writing anything', async () => {

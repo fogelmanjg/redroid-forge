@@ -28,8 +28,18 @@ services:
     network_mode: bridge
     ports:
       - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
+      # #94: the "Test local scrcpy" port. Its ADB test device listens inside this container only
+      # while a test is running (lib/scrcpyLauncherTest.js, TTL ~60s), so like the UI port it is
+      # reachable on a host IP only by Docker-publishing it -- a bridge forge cannot reach an
+      # in-container listener otherwise, and a Docker-published port bypasses the host INPUT chain
+      # the test's old temporary ACCEPT used (which is why the test never passed on a bridge forge).
+      # Pinned to 127.0.0.1 here; the helper's forge-republish adds each appBindHost interface too,
+      # exactly like the UI port. Nothing answers on it outside a test (connection refused).
+      - "127.0.0.1:${REDROID_FORGE_LAUNCHER_TEST_PORT:-15599}:${REDROID_FORGE_LAUNCHER_TEST_PORT:-15599}"
     environment:
       - PORT=${PORT:-8080}
+      # Keep the in-container listener's port equal to the published one above.
+      - REDROID_FORGE_LAUNCHER_TEST_PORT=${REDROID_FORGE_LAUNCHER_TEST_PORT:-15599}
       # This container's own name, so the app can find its own image and run the shared VA-API
       # daemon in a separate, long-lived container (redroid-forge-vaapi) instead of as a child
       # process: open scrcpy sessions then survive updates and rebuilds of this container (#44,
