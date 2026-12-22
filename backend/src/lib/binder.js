@@ -161,7 +161,7 @@ async function loadHostNodes({ helper = require('./forgeHelper'), legacy = useLe
   try {
     const { nodes = [] } = await helper.binderCheckNodes(paths);
     const map = {};
-    for (const e of nodes) map[e.path] = { exists: e.exists, worldAccessible: e.worldAccessible };
+    for (const e of nodes) map[e.path] = { exists: e.exists, worldAccessible: e.worldAccessible, major: e.major, minor: e.minor };
     hostNodeSnapshot = map;
   } catch { hostNodeSnapshot = {}; }
 }
@@ -269,6 +269,34 @@ async function binderBinds(slot, { legacy = useLegacyBinder(), exists = hostExis
   return names.map((n, i) => `${BINDERFS_ROOT}/${n}:${targets[i]}`);
 }
 
+// #88 -- the device-cgroup rules an UNPRIVILEGED (#70) instance needs so it can actually OPEN its
+// bound binder nodes. The node being bind-mounted into the container is not enough: under cgroup v2
+// the device filter is a BPF program, and a (type,major,minor) not in the allowlist gives EPERM on
+// open -- which is exactly how servicemanager hung forever on a legacy-binder host (issue #88).
+//   - binderfs: nodes share the dynamically-allocated binderfs major (238 on the kernels redroid
+//     targets), so one wildcard rule covers every slot's minors.
+//   - legacy (binder_linux with static devices=): nodes are misc char devices, major 10 (NOT 238),
+//     with distinct minors per node. The real major/minor come from the host snapshot the helper
+//     fills (loadHostNodes) -- the forge's own /dev is its container's, not the host's, so it cannot
+//     stat the host nodes itself. If the snapshot lacks the number (an un-updated helper), fall back
+//     to the misc major all-minors so the instance still boots.
+// `binds` is the full Binds array; only the binder entries ("/dev/binderN:/dev/binder", ...) are read.
+function binderDeviceRules(binds, { legacy = useLegacyBinder(), snapshot = hostNodeSnapshot } = {}) {
+  if (!legacy) return ['c 238:* rmw'];
+  const rules = new Set();
+  for (const b of binds || []) {
+    const m = /^(\/dev\/(?:binder|hwbinder|vndbinder)\d*):\/dev\/(?:binder|hwbinder|vndbinder)$/.exec(String(b));
+    if (!m) continue;
+    const node = snapshot[m[1]];
+    if (node && Number.isInteger(node.major)) {
+      rules.add(`c ${node.major}:${Number.isInteger(node.minor) ? node.minor : '*'} rmw`);
+    } else {
+      rules.add('c 10:* rmw'); // helper didn't report the major: legacy binder is misc major 10
+    }
+  }
+  return [...rules];
+}
+
 module.exports = {
-  nextFreeSlot, slotsFromBinds, slotsInUseOnHost, slotHolders, runningHolder, assertSlotFreeToStart, binderBinds, ensureBinderNodes, useLegacyBinder, reservedSlots, legacyDevicesParam, legacyNodeNames, restrictedNodes, worldAccessible, hostExistsSync, hostWorldAccessible, loadHostNodes, _setHostNodeSnapshotForTests, BINDERFS_ROOT,
+  nextFreeSlot, slotsFromBinds, slotsInUseOnHost, slotHolders, runningHolder, assertSlotFreeToStart, binderBinds, binderDeviceRules, ensureBinderNodes, useLegacyBinder, reservedSlots, legacyDevicesParam, legacyNodeNames, restrictedNodes, worldAccessible, hostExistsSync, hostWorldAccessible, loadHostNodes, _setHostNodeSnapshotForTests, BINDERFS_ROOT,
 };
