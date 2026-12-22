@@ -12,6 +12,12 @@ A standalone app (frontend + backend in a single container) to manage
 [redroid](https://github.com/remote-android/redroid-doc) instances on any PC that only has Docker,
 without depending on any other infrastructure.
 
+> **New here?** redroid-forge has many layers — hardware acceleration, remote access, OIDC, scrcpy,
+> unprivileged sandboxing. A basic, working instance is quick; mastering every layer is a marathon,
+> not a sprint. Bring them up one at a time, in order, with
+> [`docs/getting-started-milestones.md`](docs/getting-started-milestones.md) — so you always know
+> which layer to blame when something breaks.
+
 > **Version 1.0** (02/12/2026). It replaces several separate projects with one: `redroid-manager`,
 > `redroid-hwenc`, `redroid-nvidia`, and the redroid parts of `jg-dashboard` and `plenum-redroid`,
 > which are now retired. For the full picture:

@@ -13,6 +13,12 @@ App standalone (frontend + backend en un solo contenedor) para manejar instancia
 [redroid](https://github.com/remote-android/redroid-doc) en cualquier PC que solo tenga Docker,
 sin depender de ninguna otra infraestructura.
 
+> **¿Recién llegás?** redroid-forge tiene muchas capas — aceleración por hardware, acceso remoto,
+> OIDC, scrcpy, sandbox sin privilegios. Una instancia básica funcionando es rápido; dominar todas
+> las capas es una maratón, no un sprint. Levantalas de a una, en orden, con
+> [`docs/getting-started-milestones.es.md`](docs/getting-started-milestones.es.md) — así siempre
+> sabés a qué capa echarle la culpa cuando algo falla.
+
 > **Versión 1.0** (02/12/2026). Reemplaza a varios proyectos separados: `redroid-manager`,
 > `redroid-hwenc`, `redroid-nvidia`, y las partes de redroid de `jg-dashboard` y `plenum-redroid`,
 > que quedaron retiradas. Para el panorama completo:
