@@ -28,6 +28,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Fixed
+- **Unprivileged instances (#70) now boot on legacy-binder hosts, not just binderfs ones (#88).** The sandbox hardcoded `c 238:* rmw` in its device-cgroup allowlist -- the dynamically-allocated *binderfs* major. On a host whose kernel exposes binder as static `/dev/binder*` misc char devices (major 10, e.g. stock Debian kernels without binderfs) the forge correctly detected legacy binder and bind-mounted the nodes, but the device-cgroup (a BPF program under cgroup v2) still only allowed major 238, so opening the bound binder node returned `EPERM`, `servicemanager` never came up, and Android hung forever on `Waited for servicemanager.ready...`. Privileged instances were unaffected (no device-cgroup). The device-cgroup rules are now derived from the bound nodes' real major:minor -- binderfs keeps its one wildcard rule, legacy gets a tight per-node rule built from the major/minor the helper reports (`binder-check-nodes`; the forge's own `/dev` is its container's, not the host's, so it cannot stat the host nodes itself). Found while validating 1.6.2 on a second host.
+
 ## [1.6.2] - 2026-12-22
 
 ### Fixed

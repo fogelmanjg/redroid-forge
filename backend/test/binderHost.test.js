@@ -5,7 +5,7 @@
 // binderfs is touched).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createBinderHost } = require('../../helper/binderHost');
+const { createBinderHost, devMajor, devMinor } = require('../../helper/binderHost');
 
 function fakeFs({ present = [] } = {}) {
   const chmodded = [];
@@ -15,6 +15,29 @@ function fakeFs({ present = [] } = {}) {
     chmodSync: (p, m) => chmodded.push([p, m]),
   };
 }
+
+test('devMajor/devMinor decode a legacy binder rdev with a minor > 255 (full glibc encoding)', () => {
+  // makedev(10, 260): the naive (rdev>>8, rdev&0xff) would give minor 4, not 260. #88 depends on this.
+  const rdev = 1051140; // = makedev(10, 260)
+  assert.equal(devMajor(rdev), 10);
+  assert.equal(devMinor(rdev), 260);
+  // binderfs-style small numbers still decode correctly.
+  assert.equal(devMajor(0xee00 + 3), 238); // makedev(238, 3)
+  assert.equal(devMinor(0xee00 + 3), 3);
+});
+
+test('check reports exists/worldAccessible + the real major:minor of each node (#88)', () => {
+  const statSync = (p) => {
+    if (p === '/dev/binder') return { mode: 0o20666, rdev: 1051140 };   // 0666, makedev(10,260)
+    if (p === '/dev/hwbinder') return { mode: 0o20600, rdev: 1051141 }; // 0600, makedev(10,261)
+    const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e;
+  };
+  const rt = createBinderHost({ fs: { statSync } });
+  const { nodes } = rt.check({ paths: ['/dev/binder', '/dev/hwbinder', '/dev/vndbinder'] });
+  assert.deepEqual(nodes[0], { path: '/dev/binder', exists: true, worldAccessible: true, major: 10, minor: 260 });
+  assert.deepEqual(nodes[1], { path: '/dev/hwbinder', exists: true, worldAccessible: false, major: 10, minor: 261 });
+  assert.deepEqual(nodes[2], { path: '/dev/vndbinder', exists: false, worldAccessible: true });
+});
 
 test('ensureNodes creates missing nodes via the ioctl and chmods them 0666; skips existing', () => {
   const execd = [];

@@ -83,10 +83,12 @@ function securityOpt({ assetDir = ASSET_DIR } = {}) {
 
 // The sandbox-specific HostConfig fields, to merge over the base create config. `loopRules` comes
 // from loopReservation.reserve(); `renderNode` is the host render node (host GPU mode); the binder
-// binds (c 238) come from the caller as Binds + the device-cgroup rule added here.
+// nodes come from the caller as Binds, and `binderRules` are the matching device-cgroup rules
+// (binder.binderDeviceRules) -- binderfs is 'c 238:* rmw', legacy binder is the real misc major
+// (#88). Default keeps the binderfs rule so a caller that omits it behaves as before.
 function hostConfig({
   instanceId, loopRules = [], renderNode = '/dev/dri/renderD128', assetDir = ASSET_DIR,
-  extraDevices = [], extraDeviceRules = [],
+  extraDevices = [], extraDeviceRules = [], binderRules = ['c 238:* rmw'],
 }) {
   const devices = [
     { PathOnHost: '/dev/loop-control', PathInContainer: '/dev/loop-control', CgroupPermissions: 'rwm' },
@@ -109,8 +111,8 @@ function hostConfig({
     // (it would relaunch with a stale loop range and all at once on host boot).
     RestartPolicy: { Name: 'no' },
     Devices: devices,
-    // binder is bind-mounted (char major 238), loops are the reserved minors.
-    DeviceCgroupRules: ['c 238:* rmw', ...loopRules, ...extraDeviceRules],
+    // binder nodes (binderfs major 238, or legacy misc major -- #88) + the reserved loop minors.
+    DeviceCgroupRules: [...binderRules, ...loopRules, ...extraDeviceRules],
   };
 }
 

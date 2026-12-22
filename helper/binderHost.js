@@ -19,6 +19,14 @@ const DEFAULT_BINDERFS_ROOT = '/dev/binderfs';
 
 function binderError(message) { const e = new Error(message); e.code = 'BINDER_BAD_REQUEST'; return e; }
 
+// glibc gnu_dev_major/minor: decode a stat.rdev into (major, minor). Done with BigInt because the
+// encoding spreads the fields across >32 bits and JS bitwise ops are 32-bit. Legacy binder nodes are
+// static misc char devices (major 10) with minors >255 (e.g. 260), so the full decode is needed, not
+// the naive (rdev>>8, rdev&0xff). Reported so the forge can build the right unprivileged
+// device-cgroup rule for them (#88) -- the forge's own /dev is its container's, not the host's.
+function devMajor(rdev) { const d = BigInt(rdev); return Number(((d >> 31n >> 5n) & 0xfffff000n) | ((d >> 8n) & 0xfffn)); }
+function devMinor(rdev) { const d = BigInt(rdev); return Number(((d >> 12n) & 0xffffff00n) | (d & 0xffn)); }
+
 // The BINDER_CTL_ADD ioctl, run as root on the host via python3 (same magic numbers / struct as the
 // forge's own in-container path in backend/src/lib/binder.js -- kept identical on purpose). `name`
 // is already validated against NODE_NAME_RE, so it is safe to interpolate (no quotes/specials).
@@ -46,7 +54,10 @@ function createBinderHost({ fs, execFileSync, binderfsRoot = DEFAULT_BINDERFS_RO
       if (typeof p !== 'string' || !NODE_RE.test(p)) throw binderError(`not a binder device node: ${JSON.stringify(p)}`);
       try {
         const st = fsmod.statSync(p);
-        return { path: p, exists: true, worldAccessible: (st.mode & 0o006) === 0o006 };
+        return {
+          path: p, exists: true, worldAccessible: (st.mode & 0o006) === 0o006,
+          major: devMajor(st.rdev), minor: devMinor(st.rdev),
+        };
       } catch {
         // A node that does not exist counts as accessible (the caller reports "missing" on its own).
         return { path: p, exists: false, worldAccessible: true };
@@ -85,4 +96,4 @@ function createBinderHost({ fs, execFileSync, binderfsRoot = DEFAULT_BINDERFS_RO
   return { check, ensureNodes };
 }
 
-module.exports = { createBinderHost, NODE_RE, NODE_NAME_RE };
+module.exports = { createBinderHost, NODE_RE, NODE_NAME_RE, devMajor, devMinor };

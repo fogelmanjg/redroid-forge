@@ -29,6 +29,28 @@ test('binderBinds legacy: slot 0 uses the nodes without a suffix', async () => {
   ]);
 });
 
+// #88 -- the device-cgroup rules must match the bound nodes' real major.
+test('binderDeviceRules binderfs: the one wildcard binderfs-major rule', () => {
+  const binds = ['/dev/binderfs/binder3:/dev/binder', '/dev/binderfs/hwbinder3:/dev/hwbinder', 'vol:/data'];
+  assert.deepStrictEqual(binder.binderDeviceRules(binds, { legacy: false }), ['c 238:* rmw']);
+});
+
+test('binderDeviceRules legacy: per-node major:minor from the host snapshot', () => {
+  const snapshot = {
+    '/dev/binder1': { exists: true, major: 10, minor: 263 },
+    '/dev/hwbinder1': { exists: true, major: 10, minor: 264 },
+    '/dev/vndbinder1': { exists: true, major: 10, minor: 265 },
+  };
+  const binds = ['/dev/binder1:/dev/binder', '/dev/hwbinder1:/dev/hwbinder', '/dev/vndbinder1:/dev/vndbinder', 'vol:/data'];
+  assert.deepStrictEqual(binder.binderDeviceRules(binds, { legacy: true, snapshot }),
+    ['c 10:263 rmw', 'c 10:264 rmw', 'c 10:265 rmw']);
+});
+
+test('binderDeviceRules legacy: falls back to the misc major all-minors when the snapshot lacks the number', () => {
+  const binds = ['/dev/binder:/dev/binder', '/dev/hwbinder:/dev/hwbinder'];
+  assert.deepStrictEqual(binder.binderDeviceRules(binds, { legacy: true, snapshot: {} }), ['c 10:* rmw']);
+});
+
 const store = require('../src/lib/store');
 const { nextFreeSlot } = require('../src/lib/binder');
 
