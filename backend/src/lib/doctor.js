@@ -84,7 +84,7 @@ function checkCpuCount() {
 async function checkBinderfs() {
   const ctrlPath = '/dev/binderfs/binder-control';
   if (fs.existsSync(ctrlPath)) {
-    return { status: 'ok', detail: `${ctrlPath} present.` };
+    return { status: 'ok', label: 'binderfs mounted', detail: `${ctrlPath} present.` };
   }
   // Legacy mode (kernel without CONFIG_ANDROID_BINDERFS): binder_linux creates
   // /dev/binderN according to `devices=`. See binder.js (useLegacyBinder).
@@ -102,6 +102,7 @@ async function checkBinderfs() {
   if (restricted.length > 0) {
     return {
       status: 'fail',
+      label: 'legacy binder nodes',
       detail: `legacy binder: ${restricted.length} node(s) are not world-accessible (${restricted.slice(0, 3).join(', ')}${restricted.length > 3 ? ', ...' : ''}), so their slots are NOT usable${legacySlots.length ? ` (usable slots: [${legacySlots.join(', ')}])` : ''}. Android's servicemanager runs as a non-root user inside the container: with a root-only node the instance dies a few seconds after starting (exit 129).`,
       fix: [
         'Run on the HOST, as root (and make it permanent, e.g. with a oneshot systemd unit after systemd-modules-load.service):',
@@ -112,6 +113,7 @@ async function checkBinderfs() {
   if (legacySlots.length > 0) {
     return {
       status: 'ok',
+      label: 'legacy binder nodes',
       detail: `legacy binder (binder_linux with devices=): ${legacySlots.length} slot(s) available [${legacySlots.join(', ')}] (0 = /dev/binder without a suffix). Every instance uses one slot; if you need more simultaneous instances, extend \`devices=\` and REBOOT (the binder module cannot be reloaded) (\`node backend/scripts/binder-devices.js 12\` prints the configuration).${fs.existsSync('/usr/bin/waydroid') ? ' Waydroid is installed on this host and uses slot 0: set REDROID_FORGE_BINDER_RESERVED=0 so redroid-forge never takes it.' : ''}`,
     };
   }
@@ -1201,7 +1203,7 @@ async function runAll() {
     { id: 'docker-socket', label: 'Docker socket', ...dockerSocket },
     { id: 'docker-proxy', label: 'Docker access (filtering proxy, #71)', ...dockerProxy },
     { id: 'cpu-count', label: 'Host CPU cores', ...checkCpuCount() },
-    { id: 'binderfs', label: 'binderfs mounted', ...binderfsCheck },
+    { id: 'binderfs', label: 'binder device nodes', ...binderfsCheck },
     { id: 'loop-devices', label: 'Loop devices', ...checkLoopDevices() },
     { id: 'ext4-module', label: 'ext4 module (APEX mounting through loop)', ...checkExt4Module() },
     { id: 'data-fs', label: '/app/data filesystem', ...checkDataVolumeFilesystem() },
