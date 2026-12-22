@@ -87,6 +87,10 @@ transporta el puerto adb/scrcpy (TCP crudo). Así que detrás de un proxy, sete�
 dirección que los clientes alcancen directo por TCP (p. ej. la IP de Tailscale del host), no el
 dominio proxeado.
 
+**En un forge bridge/endurecido (Hito 6)**, los bind hosts del propio app **no** toman efecto al
+guardar — aplicálos con el botón **"Aplicar y reiniciar el forge"** (un republish que recrea el
+contenedor con los puertos publicados nuevos). En modo host-net, en cambio, se aplican al guardar.
+
 **Verificar:** abrí la UI, y después scrcpy, desde una segunda máquina.
 
 **Si se rompe acá** es red/exposición (bind hosts, proxy, `adbHost`), no la app — que los Hitos 1–3

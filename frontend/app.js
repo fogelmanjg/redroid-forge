@@ -3508,6 +3508,7 @@ function collectDeclaredIfaces() {
     try {
       await api('/settings/republish', { method: 'POST' });
       note.textContent = t('settings.appRepublish.started');
+      setRepublishPending(false); // applied now -- clear the "pending apply" flag
       // Leave the button disabled: the container is recreating and this page is about to lose its
       // connection anyway; a reload (on whatever address still answers) brings it back enabled.
     } catch (e) {
@@ -3541,6 +3542,19 @@ function updateAppBindHostWarn() {
 // #71 piece 4: 'docker' (bridge) vs 'direct' (host-net), from GET /settings. Decides whether the
 // "all interfaces" option is offered and whether appBindHosts needs the explicit republish button.
 let appPublishMode = 'direct';
+
+// #71 piece 4: on a bridge forge, appBindHosts changes only take effect on the explicit republish,
+// not on save -- so a saved-but-unapplied change otherwise reads as live (the "Saved." confirmation
+// looks like "done"). The moment a bind-host checkbox changes in that mode, mark the republish
+// button "pending apply": show the warning line and make the button prominent (drop .secondary, so
+// it is filled instead of transparent). Cleared on a fresh load (server state is already live) and
+// once a republish has been started.
+function setRepublishPending(on) {
+  const pend = $('#settings-app-republish-pending');
+  if (pend) pend.hidden = !on;
+  const btn = $('#settings-app-republish-btn');
+  if (btn) btn.classList.toggle('secondary', !on);
+}
 
 function renderAppBindHostsList(currentHosts, ifaces, publishMode) {
   const list = $('#settings-app-bind-hosts-list');
@@ -3578,6 +3592,13 @@ function renderAppBindHostsList(currentHosts, ifaces, publishMode) {
     updateAppBindHostWarn();
   };
   for (const chk of [...addrChecks, ...(allIfacesChk ? [allIfacesChk] : [])]) chk.addEventListener('change', updateExclusivity);
+  // #71 piece 4: in bridge mode, any real change to the exposed addresses needs the explicit
+  // republish to take effect -- flag it. (Only user 'change' events fire this, not the init below.)
+  if (publishMode === 'docker') {
+    for (const chk of [...addrChecks, ...(allIfacesChk ? [allIfacesChk] : [])]) {
+      chk.addEventListener('change', () => setRepublishPending(true));
+    }
+  }
   updateExclusivity();
 }
 
@@ -3753,6 +3774,7 @@ async function loadSettings() {
     $('#settings-app-bind-restart-hint').hidden = appPublishMode === 'docker';
     renderNetIfacesSettings(await api('/network/interfaces/all'));
     renderAppBindHostsList(settings.appBindHosts || [], await loadNetworkInterfacesCache(), appPublishMode);
+    setRepublishPending(false); // a fresh load reflects the live (already-applied) server state
     // Operator quotas (docs/ROADMAP.md Phase 7, 25/10/2026) only mean anything once there is
     // more than one person -- in "none" mode the only user is the always-admin bypass, which
     // never counts against any quota (src/lib/quotas.js), so the fieldset stays hidden there.
