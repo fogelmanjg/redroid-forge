@@ -28,6 +28,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Fixed
+- **On a bridge/hardened forge, changing the app's own bind hosts no longer looks "done" after a plain save.** In `docker` publish mode the bind hosts only take effect on the explicit "Apply & restart the forge" republish (it recreates the container with the new published ports) — but nothing in the UI tied the two together, so a saved-but-unapplied change read as live (the "Saved." confirmation looked final). Changing any bind-host checkbox in that mode now flags the republish button as "pending apply" (a warning line + the button turns prominent), cleared once the republish is started or on a fresh settings load. The misleading "applies on save" hint was already hidden in `docker` mode (no change there). Also documented in the Milestone 4 getting-started note. Found during the clean clone-install QA walking the getting-started milestones on a hardened forge.
+
 ## [1.6.5] - 2026-12-22
 
 ### Added
