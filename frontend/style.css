@@ -111,6 +111,14 @@ nav { display: flex; gap: 0.5rem; }
 .subnav .tab-btn { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 0.5rem 0.8rem; }
 .subnav .tab-btn.active { background: transparent; color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 
+/* #105: sub-tabs WITHIN the Settings view (its own class so the global .tab-btn handler never
+   grabs these). Same underline language as .subnav; one form spans the panels, so the Save button
+   below them saves every field regardless of which panel is visible. */
+.settings-subnav { display: flex; gap: 0.25rem; margin-bottom: 1rem; border-bottom: 1px solid var(--border); }
+.settings-subnav button { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 0.5rem 0.9rem; background: transparent; color: var(--fg); cursor: pointer; font: inherit; }
+.settings-subnav button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.settings-tab-panel[hidden] { display: none; }
+
 .tab-btn {
   border: 1px solid var(--border);
   background: transparent;

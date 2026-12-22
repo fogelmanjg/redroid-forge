@@ -43,6 +43,15 @@ $$('.nav-group').forEach((btn) => btn.addEventListener('click', () => {
   switchTab(lastTabOfGroup[group] || (first && first.dataset.tab));
 }));
 
+// #105: Settings sub-tabs -- one form, three panels. Just toggle which panel is visible; the single
+// Save still submits every field (hidden inputs included), so switching tabs never drops an edit.
+// Its own data-attribute/class (not .tab-btn/data-tab) so the top-level nav handler above ignores it.
+$$('.settings-subnav button[data-settings-tab]').forEach((btn) => btn.addEventListener('click', () => {
+  const tab = btn.dataset.settingsTab;
+  $$('.settings-subnav button[data-settings-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+  $$('#settings-form .settings-tab-panel').forEach((p) => { p.hidden = p.dataset.settingsPanel !== tab; });
+}));
+
 async function api(path, opts) {
   const res = await fetch(`/api${path}`, {
     headers: { 'Content-Type': 'application/json' },

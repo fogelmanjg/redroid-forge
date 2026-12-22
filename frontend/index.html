@@ -191,139 +191,150 @@ gunzip -c image.tar.gz | docker load</pre>
 
     <section id="tab-settings" class="tab">
       <p class="tab-intro" data-i18n="settings.intro"></p>
+      <div class="settings-subnav" role="tablist">
+        <button type="button" class="active" data-settings-tab="network" data-i18n="settings.tab.network">Network</button>
+        <button type="button" data-settings-tab="resources" data-i18n="settings.tab.resources">Resources</button>
+        <button type="button" data-settings-tab="maintenance" data-i18n="settings.tab.maintenance">Maintenance</button>
+      </div>
       <form id="settings-form">
-        <label><span data-i18n="settings.backupDir">Default backup folder</span>
-          <select name="backupDir" id="settings-backup-dir"></select>
-        </label>
-        <p class="muted" data-i18n="settings.backupDir.hint"></p>
-        <label><span data-i18n="settings.backupKeep">Backups to keep per instance</span>
-          <input type="number" min="0" max="1000" step="1" id="settings-backup-keep" />
-        </label>
-        <p class="muted" data-i18n="settings.backupKeep.hint"></p>
-        <label><span data-i18n="settings.videoMemory">Memory for video sessions (MB)</span>
-          <input type="number" min="0" max="4096" step="1" id="settings-video-memory" />
-        </label>
-        <p class="muted" data-i18n="settings.videoMemory.hint"></p>
-        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
-          <legend data-i18n="settings.declaredIfaces.legend">Declared network interfaces</legend>
-          <p class="muted" data-i18n="settings.declaredIfaces.hint"></p>
-          <ul id="settings-declared-ifaces-list" class="doctor-list"></ul>
-          <button type="button" id="settings-declared-ifaces-add" class="secondary" data-i18n="settings.declaredIfaces.add">Add interface</button>
-          <p class="muted" id="settings-declared-ifaces-empty-hint" data-i18n="settings.declaredIfaces.emptyHint"></p>
-        </fieldset>
-        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
-          <legend data-i18n="settings.appBindHost.legend">This app's own network (not any instance's)</legend>
-          <p class="muted" data-i18n="settings.appBindHost.hint"></p>
-          <p><span data-i18n="settings.appBindHost.label">Listen on</span></p>
-          <ul id="settings-app-bind-hosts-list" class="doctor-list"></ul>
-          <p id="settings-app-bind-host-warn" class="resources-warn-error" hidden></p>
-          <p id="settings-app-bind-restart-hint" class="muted" data-i18n="settings.appBindHost.restartHint"></p>
-          <div id="settings-app-republish" hidden>
-            <p class="muted" data-i18n="settings.appRepublish.hint"></p>
-            <p id="settings-app-republish-pending" class="warn-text" hidden data-i18n="settings.appRepublish.pending"></p>
-            <button type="button" id="settings-app-republish-btn" class="secondary" data-i18n="settings.appRepublish.button">Apply &amp; restart</button>
-            <p id="settings-app-republish-note" class="muted"></p>
-          </div>
-        </fieldset>
-        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
-          <legend data-i18n="settings.netIfaces.legend">Network interfaces shown in the instance Configure panel</legend>
-          <p class="muted" data-i18n="settings.netIfaces.hint"></p>
-          <ul id="settings-net-ifaces-list" class="doctor-list"></ul>
-        </fieldset>
-        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
-          <legend data-i18n="settings.encodeBackend.legend">H.264 encoder (hwenc), shared by every instance on this host</legend>
-          <p class="muted" data-i18n="settings.encodeBackend.hint"></p>
-          <label><span data-i18n="settings.encodeBackend.label">Encoder backend</span>
-            <select id="settings-encode-backend">
-              <option value="" data-i18n="settings.encodeBackend.auto">Automatic (legacy)</option>
-              <option value="legacy" data-i18n="settings.encodeBackend.legacy">legacy</option>
-              <option value="ffmpeg" data-i18n="settings.encodeBackend.ffmpeg">ffmpeg (experimental)</option>
-            </select>
+        <div class="settings-tab-panel" data-settings-panel="network">
+          <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+            <legend data-i18n="settings.declaredIfaces.legend">Declared network interfaces</legend>
+            <p class="muted" data-i18n="settings.declaredIfaces.hint"></p>
+            <ul id="settings-declared-ifaces-list" class="doctor-list"></ul>
+            <button type="button" id="settings-declared-ifaces-add" class="secondary" data-i18n="settings.declaredIfaces.add">Add interface</button>
+            <p class="muted" id="settings-declared-ifaces-empty-hint" data-i18n="settings.declaredIfaces.emptyHint"></p>
+          </fieldset>
+          <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+            <legend data-i18n="settings.appBindHost.legend">This app's own network (not any instance's)</legend>
+            <p class="muted" data-i18n="settings.appBindHost.hint"></p>
+            <p><span data-i18n="settings.appBindHost.label">Listen on</span></p>
+            <ul id="settings-app-bind-hosts-list" class="doctor-list"></ul>
+            <p id="settings-app-bind-host-warn" class="resources-warn-error" hidden></p>
+            <p id="settings-app-bind-restart-hint" class="muted" data-i18n="settings.appBindHost.restartHint"></p>
+            <div id="settings-app-republish" hidden>
+              <p class="muted" data-i18n="settings.appRepublish.hint"></p>
+              <p id="settings-app-republish-pending" class="warn-text" hidden data-i18n="settings.appRepublish.pending"></p>
+              <button type="button" id="settings-app-republish-btn" class="secondary" data-i18n="settings.appRepublish.button">Apply &amp; restart</button>
+              <p id="settings-app-republish-note" class="muted"></p>
+            </div>
+          </fieldset>
+          <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+            <legend data-i18n="settings.netIfaces.legend">Network interfaces shown in the instance Configure panel</legend>
+            <p class="muted" data-i18n="settings.netIfaces.hint"></p>
+            <ul id="settings-net-ifaces-list" class="doctor-list"></ul>
+          </fieldset>
+          <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+            <legend data-i18n="settings.knockProvider.legend">ADB port-knock provider</legend>
+            <p class="muted" data-i18n="settings.knockProvider.hint"></p>
+            <label><span data-i18n="settings.knockProvider.label">Provider</span>
+              <select id="settings-knock-provider">
+                <option value="" data-i18n="settings.knockProvider.auto">Automatic (environment)</option>
+                <option value="builtin" data-i18n="settings.knockProvider.builtin">Built-in (the helper runs fwknopd)</option>
+                <option value="none" data-i18n="settings.knockProvider.none">None (firewall gate only)</option>
+                <option value="external" data-i18n="settings.knockProvider.external">External broker (plenum-fwknop)</option>
+              </select>
+            </label>
+            <p id="settings-knock-provider-note" class="muted" data-i18n="settings.knockProvider.applyHint"></p>
+          </fieldset>
+          <fieldset class="display-fields" style="grid-template-columns: 1fr 1fr;">
+            <legend data-i18n="settings.adbPortRange.legend">ADB port range</legend>
+            <p class="muted" data-i18n="settings.adbPortRange.hint" style="grid-column: 1 / -1;"></p>
+            <label><span data-i18n="settings.adbPortRange.fromLabel">From</span>
+              <input type="number" min="1" max="65535" id="settings-adb-port-start" />
+            </label>
+            <label><span data-i18n="settings.adbPortRange.toLabel">To</span>
+              <input type="number" min="1" max="65535" id="settings-adb-port-end" />
+            </label>
+            <p id="settings-adb-port-range-warn" class="resources-warn-error" hidden style="grid-column: 1 / -1;"></p>
+            <p class="muted" data-i18n="settings.adbPortRange.restartHint" style="grid-column: 1 / -1;"></p>
+          </fieldset>
+          <fieldset class="display-fields">
+            <legend data-i18n="settings.adbHost.legend">ADB address for clients</legend>
+            <p class="muted" data-i18n="settings.adbHost.hint"></p>
+            <label><span data-i18n="settings.adbHost.label">Host name or IP</span>
+              <input type="text" id="settings-adb-host" data-i18n-placeholder="settings.adbHost.placeholder" autocomplete="off" spellcheck="false" />
+            </label>
+          </fieldset>
+        </div>
+        <div class="settings-tab-panel" data-settings-panel="resources" hidden>
+          <label><span data-i18n="settings.videoMemory">Memory for video sessions (MB)</span>
+            <input type="number" min="0" max="4096" step="1" id="settings-video-memory" />
           </label>
-          <p class="muted" data-i18n="settings.encodeBackend.restartHint"></p>
-          <div class="hwenc-daemon-row">
-            <span id="settings-hwenc-daemon-status" class="muted"></span>
-            <button type="button" id="settings-hwenc-daemon-restart" data-i18n="settings.hwencDaemon.restart">Restart daemon</button>
-          </div>
-        </fieldset>
-        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
-          <legend data-i18n="settings.defaultSandbox.legend">Default isolation for new / "forge default" instances</legend>
-          <p class="muted" data-i18n="settings.defaultSandbox.hint"></p>
-          <label><span data-i18n="settings.defaultSandbox.label">Forge-wide default</span>
-            <select id="settings-default-unprivileged">
-              <option value="" data-i18n="settings.defaultSandbox.auto">Automatic (environment)</option>
-              <option value="unprivileged" data-i18n="settings.defaultSandbox.unprivileged">Unprivileged (sandbox)</option>
-              <option value="privileged" data-i18n="settings.defaultSandbox.privileged">Privileged (root-equivalent)</option>
-            </select>
+          <p class="muted" data-i18n="settings.videoMemory.hint"></p>
+          <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+            <legend data-i18n="settings.defaultSandbox.legend">Default isolation for new / "forge default" instances</legend>
+            <p class="muted" data-i18n="settings.defaultSandbox.hint"></p>
+            <label><span data-i18n="settings.defaultSandbox.label">Forge-wide default</span>
+              <select id="settings-default-unprivileged">
+                <option value="" data-i18n="settings.defaultSandbox.auto">Automatic (environment)</option>
+                <option value="unprivileged" data-i18n="settings.defaultSandbox.unprivileged">Unprivileged (sandbox)</option>
+                <option value="privileged" data-i18n="settings.defaultSandbox.privileged">Privileged (root-equivalent)</option>
+              </select>
+            </label>
+            <p class="muted" data-i18n="settings.defaultSandbox.applyHint"></p>
+          </fieldset>
+          <fieldset class="display-fields" id="settings-operator-pool-fieldset" hidden>
+            <legend data-i18n="settings.operatorPool.legend">Shared quota across every operator (optional)</legend>
+            <p class="muted" data-i18n="settings.operatorPool.hint"></p>
+            <label><span data-i18n="quotas.vcpuLabel">Max vCPUs</span>
+              <input type="number" min="1" id="settings-pool-max-vcpus" placeholder="unlimited" />
+            </label>
+            <label><span data-i18n="quotas.ramLabel">Max RAM (MB)</span>
+              <input type="number" min="1" step="256" id="settings-pool-max-memory-mb" placeholder="unlimited" />
+            </label>
+          </fieldset>
+        </div>
+        <div class="settings-tab-panel" data-settings-panel="maintenance" hidden>
+          <label><span data-i18n="settings.backupDir">Default backup folder</span>
+            <select name="backupDir" id="settings-backup-dir"></select>
           </label>
-          <p class="muted" data-i18n="settings.defaultSandbox.applyHint"></p>
-        </fieldset>
-        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
-          <legend data-i18n="settings.knockProvider.legend">ADB port-knock provider</legend>
-          <p class="muted" data-i18n="settings.knockProvider.hint"></p>
-          <label><span data-i18n="settings.knockProvider.label">Provider</span>
-            <select id="settings-knock-provider">
-              <option value="" data-i18n="settings.knockProvider.auto">Automatic (environment)</option>
-              <option value="builtin" data-i18n="settings.knockProvider.builtin">Built-in (the helper runs fwknopd)</option>
-              <option value="none" data-i18n="settings.knockProvider.none">None (firewall gate only)</option>
-              <option value="external" data-i18n="settings.knockProvider.external">External broker (plenum-fwknop)</option>
-            </select>
+          <p class="muted" data-i18n="settings.backupDir.hint"></p>
+          <label><span data-i18n="settings.backupKeep">Backups to keep per instance</span>
+            <input type="number" min="0" max="1000" step="1" id="settings-backup-keep" />
           </label>
-          <p id="settings-knock-provider-note" class="muted" data-i18n="settings.knockProvider.applyHint"></p>
-        </fieldset>
-        <fieldset class="display-fields" style="grid-template-columns: 1fr;">
-          <legend data-i18n="settings.ownershipMigration.legend">Docker ownership labels (#71)</legend>
-          <p class="muted" data-i18n="settings.ownershipMigration.hint"></p>
-          <button type="button" id="settings-migrate-ownership" class="secondary" data-i18n="settings.ownershipMigration.button">Finalise ownership labels</button>
-          <p id="settings-migrate-ownership-note" class="muted"></p>
-        </fieldset>
-        <fieldset class="display-fields" style="grid-template-columns: 1fr 1fr;">
-          <legend data-i18n="settings.adbPortRange.legend">ADB port range</legend>
-          <p class="muted" data-i18n="settings.adbPortRange.hint" style="grid-column: 1 / -1;"></p>
-          <label><span data-i18n="settings.adbPortRange.fromLabel">From</span>
-            <input type="number" min="1" max="65535" id="settings-adb-port-start" />
-          </label>
-          <label><span data-i18n="settings.adbPortRange.toLabel">To</span>
-            <input type="number" min="1" max="65535" id="settings-adb-port-end" />
-          </label>
-          <p id="settings-adb-port-range-warn" class="resources-warn-error" hidden style="grid-column: 1 / -1;"></p>
-          <p class="muted" data-i18n="settings.adbPortRange.restartHint" style="grid-column: 1 / -1;"></p>
-        </fieldset>
-        <fieldset class="display-fields">
-          <legend data-i18n="settings.adbHost.legend">ADB address for clients</legend>
-          <p class="muted" data-i18n="settings.adbHost.hint"></p>
-          <label><span data-i18n="settings.adbHost.label">Host name or IP</span>
-            <input type="text" id="settings-adb-host" data-i18n-placeholder="settings.adbHost.placeholder" autocomplete="off" spellcheck="false" />
-          </label>
-        </fieldset>
-        <fieldset class="display-fields" id="settings-operator-pool-fieldset" hidden>
-          <legend data-i18n="settings.operatorPool.legend">Shared quota across every operator (optional)</legend>
-          <p class="muted" data-i18n="settings.operatorPool.hint"></p>
-          <label><span data-i18n="quotas.vcpuLabel">Max vCPUs</span>
-            <input type="number" min="1" id="settings-pool-max-vcpus" placeholder="unlimited" />
-          </label>
-          <label><span data-i18n="quotas.ramLabel">Max RAM (MB)</span>
-            <input type="number" min="1" step="256" id="settings-pool-max-memory-mb" placeholder="unlimited" />
-          </label>
-        </fieldset>
+          <p class="muted" data-i18n="settings.backupKeep.hint"></p>
+          <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+            <legend data-i18n="settings.encodeBackend.legend">H.264 encoder (hwenc), shared by every instance on this host</legend>
+            <p class="muted" data-i18n="settings.encodeBackend.hint"></p>
+            <label><span data-i18n="settings.encodeBackend.label">Encoder backend</span>
+              <select id="settings-encode-backend">
+                <option value="" data-i18n="settings.encodeBackend.auto">Automatic (legacy)</option>
+                <option value="legacy" data-i18n="settings.encodeBackend.legacy">legacy</option>
+                <option value="ffmpeg" data-i18n="settings.encodeBackend.ffmpeg">ffmpeg (experimental)</option>
+              </select>
+            </label>
+            <p class="muted" data-i18n="settings.encodeBackend.restartHint"></p>
+            <div class="hwenc-daemon-row">
+              <span id="settings-hwenc-daemon-status" class="muted"></span>
+              <button type="button" id="settings-hwenc-daemon-restart" data-i18n="settings.hwencDaemon.restart">Restart daemon</button>
+            </div>
+          </fieldset>
+          <fieldset class="display-fields" style="grid-template-columns: 1fr;">
+            <legend data-i18n="settings.ownershipMigration.legend">Docker ownership labels (#71)</legend>
+            <p class="muted" data-i18n="settings.ownershipMigration.hint"></p>
+            <button type="button" id="settings-migrate-ownership" class="secondary" data-i18n="settings.ownershipMigration.button">Finalise ownership labels</button>
+            <p id="settings-migrate-ownership-note" class="muted"></p>
+          </fieldset>
+          <fieldset id="self-update-panel" class="self-update-panel">
+            <legend data-i18n="selfUpdate.legend">This redroid-forge</legend>
+            <p class="muted" data-i18n="selfUpdate.intro"></p>
+            <p id="self-update-where"></p>
+            <p id="self-update-state"></p>
+            <div class="dialog-actions self-update-actions">
+              <button type="button" id="btn-self-update-check" class="secondary" data-i18n="selfUpdate.check">Look for a new release</button>
+              <button type="button" id="btn-self-update-update" hidden></button>
+              <button type="button" id="btn-self-update-rebuild" class="secondary" data-i18n="selfUpdate.rebuild">Rebuild</button>
+              <button type="button" id="btn-self-update-recreate" class="secondary" data-i18n="selfUpdate.recreate">Recreate</button>
+            </div>
+            <details id="self-update-log-wrap" hidden><summary data-i18n="selfUpdate.log">Log of the last run</summary><pre id="self-update-log"></pre></details>
+          </fieldset>
+        </div>
         <div class="dialog-actions">
           <button type="submit" data-i18n="settings.save">Save</button>
           <span id="settings-saved" class="muted" hidden data-i18n="settings.saved">Saved.</span>
         </div>
       </form>
-      <fieldset id="self-update-panel" class="self-update-panel">
-        <legend data-i18n="selfUpdate.legend">This redroid-forge</legend>
-        <p class="muted" data-i18n="selfUpdate.intro"></p>
-        <p id="self-update-where"></p>
-        <p id="self-update-state"></p>
-        <div class="dialog-actions self-update-actions">
-          <button type="button" id="btn-self-update-check" class="secondary" data-i18n="selfUpdate.check">Look for a new release</button>
-          <button type="button" id="btn-self-update-update" hidden></button>
-          <button type="button" id="btn-self-update-rebuild" class="secondary" data-i18n="selfUpdate.rebuild">Rebuild</button>
-          <button type="button" id="btn-self-update-recreate" class="secondary" data-i18n="selfUpdate.recreate">Recreate</button>
-        </div>
-        <details id="self-update-log-wrap" hidden><summary data-i18n="selfUpdate.log">Log of the last run</summary><pre id="self-update-log"></pre></details>
-      </fieldset>
     </section>
 
     <section id="tab-identities" class="tab">
