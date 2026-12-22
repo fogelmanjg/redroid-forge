@@ -114,6 +114,14 @@ services:
       # requirement as meminfo above -- the forge assembles here AND Docker binds it as the overlay
       # source, which it resolves on the HOST. Bound at the same path on both sides below.
       - REDROID_FORGE_PAYLOAD_ROOT=${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}
+      # #70: the #70 unprivileged instance's bind sources (setup.sh + a static busybox). Same
+      # host==container requirement as PAYLOAD_ROOT/meminfo above -- the daemon resolves bind sources
+      # on the HOST, and the forge's own /app/backend/assets path is not one. instanceSandbox
+      # .ensureHostAssets() MATERIALISES both here from the image (setup.sh from the baked asset,
+      # busybox from the static /bin/busybox.static) so there is no host-checkout dependency. Bound
+      # at the same path on both sides below; under the helper's docker-proxy bind-prefix allowlist.
+      - REDROID_FORGE_SANDBOX_ASSET_DIR_HOST=${REDROID_FORGE_SANDBOX_ASSET_DIR_HOST:-${PWD}/backend/data/sandbox-assets}
+      - REDROID_FORGE_BUSYBOX=${REDROID_FORGE_BUSYBOX:-${PWD}/backend/data/sandbox-assets/busybox}
       # #70 rollout: the forge-wide default sandbox for instances left at mode 'default'. Off
       # (privileged) here so prod keeps today's behavior exactly until the whole fleet is validated;
       # flip it to true to migrate every 'default' instance into the unprivileged sandbox on its
@@ -217,6 +225,9 @@ services:
       - ${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}:${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}
       # #70 payload overlays -- same host==container bind as meminfo right above.
       - ${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}:${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}
+      # #70 sandbox bind sources (setup.sh + static busybox) -- same host==container bind; the forge
+      # materialises into it (instanceSandbox.ensureHostAssets) and Docker binds from it per instance.
+      - ${REDROID_FORGE_SANDBOX_ASSET_DIR_HOST:-${PWD}/backend/data/sandbox-assets}:${REDROID_FORGE_SANDBOX_ASSET_DIR_HOST:-${PWD}/backend/data/sandbox-assets}
     restart: unless-stopped
     # 1.0.0-beta.8: Docker's own log of this container is capped (it had no limit) -- and it is
     # deleted on every update anyway, when the container is recreated. The history that survives

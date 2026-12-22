@@ -23,9 +23,17 @@ const ASSET_DIR = process.env.REDROID_FORGE_SANDBOX_ASSET_DIR
 // (ASSET_DIR, e.g. /app/backend/...) is NOT a valid Docker bind source -- the daemon resolves bind
 // sources on the host. The seccomp JSON is read in-container (readFileSync, ASSET_DIR); setup.sh is
 // BIND-mounted, so its source must be the host path. Same split meminfoFix.js relies on. Defaults
-// to ASSET_DIR (forge run directly on the host, where the two coincide).
+// to ASSET_DIR (forge run directly on the host, where the two coincide). When it DIFFERS (the forge
+// runs containerised), ensureHostAssets() MATERIALISES setup.sh + busybox into it from the image --
+// see docker-compose.yml, which points this at a bind-mounted host==container writable dir.
 const ASSET_DIR_HOST = process.env.REDROID_FORGE_SANDBOX_ASSET_DIR_HOST || ASSET_DIR;
+// The static busybox used as the sandbox pre-init. On a forge running directly on the host this is
+// the host's own /usr/bin/busybox. Containerised, the image's /bin/busybox is musl-DYNAMIC (Alpine)
+// and CANNOT run inside an Android instance -- so the image ships busybox-static and the forge
+// materialises it to a host==container path (set here by docker-compose.yml).
 const BUSYBOX_HOST = process.env.REDROID_FORGE_BUSYBOX || '/usr/bin/busybox';
+// The image's static busybox, copied from when materialising (Alpine's busybox-static package).
+const BUSYBOX_IMAGE_SRC = process.env.REDROID_FORGE_BUSYBOX_IMAGE_SRC || '/bin/busybox.static';
 
 // Capabilities added back after dropping ALL. Two groups, kept as one sorted constant so a Doctor
 // check / test can assert nothing silently crept in:
@@ -114,10 +122,49 @@ function wrapCmd(bootArgs = []) {
   return ['sh', C_SETUP, ...missing, ...bootArgs];
 }
 
+// Copy src -> dest only when dest is missing or stale (size differs, or src is newer). Atomic
+// (write to a temp beside dest, then rename). Returns true if it copied.
+function copyIfStale(src, dest, mode = 0o755) {
+  const s = fs.statSync(src); // throws if src is absent -- caller decides whether that is fatal
+  let d = null;
+  try { d = fs.statSync(dest); } catch { /* missing -> copy */ }
+  if (d && d.size === s.size && d.mtimeMs >= s.mtimeMs) return false;
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.tmp-${process.pid}`;
+  fs.copyFileSync(src, tmp);
+  fs.chmodSync(tmp, mode);
+  fs.renameSync(tmp, dest);
+  return true;
+}
+
+// Materialise the sandbox's bind sources into ASSET_DIR_HOST when the forge runs containerised
+// (ASSET_DIR_HOST differs from the baked ASSET_DIR). setup.sh comes from the baked image asset (the
+// source of truth, so there is no host-checkout version skew); busybox from the image's static copy
+// (BUSYBOX_IMAGE_SRC) since the image's own /bin/busybox is musl-dynamic and unusable inside an
+// Android instance. No-op on a forge run directly on the host (the paths coincide; the admin's own
+// /usr/bin/busybox is used as-is). Idempotent and cheap -- called before every unprivileged create.
+function ensureHostAssets({
+  assetDir = ASSET_DIR, assetDirHost = ASSET_DIR_HOST,
+  busybox = BUSYBOX_HOST, busyboxSrc = BUSYBOX_IMAGE_SRC,
+} = {}) {
+  if (assetDirHost === assetDir) return; // forge on host: sources coincide, nothing to materialise
+  copyIfStale(path.join(assetDir, SETUP_FILE), path.join(assetDirHost, SETUP_FILE), 0o755);
+  // Leave a host-provided busybox (the on-host default) untouched; only materialise into a path we own.
+  if (busybox !== '/usr/bin/busybox' && busybox !== '/bin/busybox') {
+    try {
+      copyIfStale(busyboxSrc, busybox, 0o755);
+    } catch (e) {
+      // No static busybox in the image (e.g. a forge-on-host run that still set ASSET_DIR_HOST):
+      // leave whatever is already at `busybox`; a missing one surfaces as a clear Docker bind error.
+    }
+  }
+}
+
 // Read-only binds for the assets. Sources are HOST paths (the daemon resolves bind sources on the
 // host, not in the forge's own container): busybox and setup.sh from the host asset dir, and
 // `payloadDir` (already a host path from payloadAssembly) for the assembled /system payload, or
-// null when the instance has no payload modules (then no overlay runs).
+// null when the instance has no payload modules (then no overlay runs). Call ensureHostAssets()
+// first (dockerRuntime.create does) so these sources exist on the host.
 function assetBinds({ assetDirHost = ASSET_DIR_HOST, payloadDir = null } = {}) {
   const binds = [
     `${BUSYBOX_HOST}:${C_BUSYBOX}:ro`,
@@ -129,5 +176,7 @@ function assetBinds({ assetDirHost = ASSET_DIR_HOST, payloadDir = null } = {}) {
 
 module.exports = {
   CAPS, PROFILE_SETUP, PROFILE_STRICT, SECCOMP_FILE, REQUIRED_BOOT_ARGS,
-  ASSET_DIR, sliceName, securityOpt, hostConfig, entrypoint, wrapCmd, assetBinds,
+  ASSET_DIR, ASSET_DIR_HOST, BUSYBOX_HOST, BUSYBOX_IMAGE_SRC,
+  sliceName, securityOpt, hostConfig, entrypoint, wrapCmd, assetBinds,
+  copyIfStale, ensureHostAssets,
 };

@@ -55,6 +55,9 @@ async function create({
   if (unprivileged) {
     // eslint-disable-next-line global-require
     const sandbox = require('./instanceSandbox');
+    // Make sure the sandbox's bind sources (setup.sh + a static busybox) exist on the host at the
+    // configured host paths before we reference them -- a no-op on a forge run directly on the host.
+    sandbox.ensureHostAssets();
     createConfig = {
       name,
       Image: image,

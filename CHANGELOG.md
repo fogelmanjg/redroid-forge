@@ -28,6 +28,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Fixed
+- **Unprivileged instances (#70) now work on a containerized, unprivileged forge (#71).** The `docker-compose.yml` already materialized the per-instance payload and meminfo-fix host paths (the Docker daemon resolves bind sources on the host, not inside the forge container), but it never did the same for the sandbox's own bind sources -- `setup.sh` and the static busybox pre-init. On a forge running itself unprivileged (bridge, via the #71 filtering proxy), starting an unprivileged instance failed with `403 ... Binds host path "/usr/bin/busybox" is not under an allowed prefix; ... ".../instance-sandbox/setup.sh" ...`. Now the image ships `busybox-static` (Alpine's own `/bin/busybox` is musl-dynamic and cannot run as an Android instance's pre-init), and the forge materializes `setup.sh` (from the baked image asset -- no host-checkout version skew) and that static busybox into a host==container bind-mounted dir (`REDROID_FORGE_SANDBOX_ASSET_DIR_HOST`, default `backend/data/sandbox-assets`) that sits under the proxy's bind-prefix allowlist. A forge run directly on the host is unaffected (the paths coincide and the host's own `/usr/bin/busybox` is used as before).
+
 ## [1.6.1] - 2026-12-21
 
 ### Fixed

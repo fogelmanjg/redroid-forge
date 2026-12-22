@@ -77,3 +77,63 @@ test('assetBinds mounts busybox + setup.sh, and the payload only when present', 
 test('sliceName is a valid per-instance systemd slice', () => {
   assert.equal(sandbox.sliceName('deadbeef'), 'redroid-forge-deadbeef.slice');
 });
+
+const fs = require('node:fs');
+const os = require('node:os');
+
+test('copyIfStale copies when missing, skips when fresh, re-copies when the source grows/newer', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-sandbox-'));
+  const src = path.join(dir, 'src.bin');
+  const dest = path.join(dir, 'sub', 'dest.bin');
+  fs.writeFileSync(src, 'one');
+  // 1) missing dest -> copies, and applies the mode
+  assert.equal(sandbox.copyIfStale(src, dest, 0o755), true);
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'one');
+  assert.equal(fs.statSync(dest).mode & 0o777, 0o755);
+  // 2) unchanged src -> no copy
+  assert.equal(sandbox.copyIfStale(src, dest, 0o755), false);
+  // 3) src changed (different size + newer) -> re-copies
+  fs.writeFileSync(src, 'three!!');
+  const future = Date.now() / 1000 + 10;
+  fs.utimesSync(src, future, future);
+  assert.equal(sandbox.copyIfStale(src, dest, 0o755), true);
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'three!!');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('ensureHostAssets is a no-op when host and baked asset dirs coincide (forge on host)', () => {
+  // Same dir both sides + the on-host busybox default -> nothing is touched / created.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-sandbox-'));
+  sandbox.ensureHostAssets({ assetDir: dir, assetDirHost: dir, busybox: '/usr/bin/busybox' });
+  assert.deepEqual(fs.readdirSync(dir), []);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('ensureHostAssets materialises setup.sh + busybox into the host dir when containerised', () => {
+  const baked = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-baked-'));
+  const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-host-'));
+  const imgBusybox = path.join(baked, 'busybox.static');
+  fs.writeFileSync(path.join(baked, 'setup.sh'), '#!/bin/sh\necho hi\n');
+  fs.writeFileSync(imgBusybox, 'STATICBUSYBOX');
+  const busyboxDest = path.join(hostDir, 'busybox');
+  sandbox.ensureHostAssets({ assetDir: baked, assetDirHost: hostDir, busybox: busyboxDest, busyboxSrc: imgBusybox });
+  assert.equal(fs.readFileSync(path.join(hostDir, 'setup.sh'), 'utf8'), '#!/bin/sh\necho hi\n');
+  assert.equal(fs.readFileSync(busyboxDest, 'utf8'), 'STATICBUSYBOX');
+  assert.equal(fs.statSync(busyboxDest).mode & 0o111, 0o111); // executable
+  fs.rmSync(baked, { recursive: true, force: true });
+  fs.rmSync(hostDir, { recursive: true, force: true });
+});
+
+test('ensureHostAssets tolerates a missing image busybox (leaves setup.sh done, no throw)', () => {
+  const baked = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-baked-'));
+  const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-host-'));
+  fs.writeFileSync(path.join(baked, 'setup.sh'), 'x');
+  sandbox.ensureHostAssets({
+    assetDir: baked, assetDirHost: hostDir,
+    busybox: path.join(hostDir, 'busybox'), busyboxSrc: path.join(baked, 'does-not-exist'),
+  });
+  assert.equal(fs.existsSync(path.join(hostDir, 'setup.sh')), true);
+  assert.equal(fs.existsSync(path.join(hostDir, 'busybox')), false);
+  fs.rmSync(baked, { recursive: true, force: true });
+  fs.rmSync(hostDir, { recursive: true, force: true });
+});
