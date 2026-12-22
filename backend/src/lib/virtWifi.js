@@ -57,8 +57,9 @@ async function integrate(containerId) {
     throw new Error(
       `wifi-interno-virtwifi: no overlay at ${dir} (expected <dir>/system/apex/{com.android.wifi.apex,`
       + 'com.android.tethering.apex} + <dir>/system/framework/framework-res.apk, built from an AOSP tree '
-      + 'with redroid-wifi-patches/Wifi-virtwifi.patch + Connectivity.patch + frameworks-base.patch applied) '
-      + '-- set REDROID_FORGE_VIRTWIFI_OVERLAY_DIR or place it at the default path',
+      + 'with redroid-wifi-patches/Wifi-virtwifi.patch + Connectivity.patch + frameworks-base.patch applied). '
+      + 'Place it at the default path shown, or leave wifi-interno-virtwifi off to create the instance '
+      + 'without it. See docs/MODULE-ARTIFACTS.md.',
     );
   }
   for (const unit of ['apex', 'framework']) {

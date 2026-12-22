@@ -26,6 +26,8 @@ without depending on any other infrastructure.
 >   modules, and when each one acts in an instance's lifecycle).
 > - [`docs/MODULE-AUTHORING.md`](docs/MODULE-AUTHORING.md): writing a module (native, own or user
 >   module, the manifest schema, the 7-stage hook contract).
+> - [`docs/MODULE-ARTIFACTS.md`](docs/MODULE-ARTIFACTS.md): the AOSP-built files some optional modules
+>   need (hwenc, wifi, venus3d, nvenc, GApps, ARM translation) and how to provide them.
 > - [`docs/ROADMAP.md`](docs/ROADMAP.md): how it got here, phase by phase.
 > - [`CHANGELOG.md`](CHANGELOG.md): what changed in each release, and the versioning policy.
 > - [`docs/UPSTREAM.md`](docs/UPSTREAM.md): the fixes offered back to redroid itself.

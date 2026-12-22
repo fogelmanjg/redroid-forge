@@ -117,9 +117,10 @@ const RENDER_NODE_PATH = '/dev/dri/renderD128';
 // "group" line, not just AID names, so appending it here is enough).
 async function installFiles(containerId) {
   if (!ARTIFACTS_DIR) {
-    throw new Error('REDROID_NVENC_ARTIFACTS_DIR is not set -- the nvenc module needs a local folder with the '
-      + 'AOSP-built android.hardware.media.c2-nvenc-service artifacts (see backend/src/modules/nvenc/README.md), '
-      + 'and there is no default to fall back to.');
+    throw new Error('REDROID_NVENC_ARTIFACTS_DIR is not set -- the optional nvenc module needs a local folder '
+      + 'with the AOSP-built android.hardware.media.c2-nvenc-service artifacts (there is no default). Build them '
+      + 'from redroid-nvidia, or leave nvenc off to create the instance without it. '
+      + 'See docs/MODULE-ARTIFACTS.md and backend/src/modules/nvenc/README.md.');
   }
   log(`injecting ${FILES.length} files into ${containerId}...`);
   for (const relPath of FILES) {

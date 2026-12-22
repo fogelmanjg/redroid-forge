@@ -27,6 +27,8 @@ sin depender de ninguna otra infraestructura.
 >   módulos, y en qué momento del ciclo de vida de una instancia actúa cada uno).
 > - [`docs/MODULE-AUTHORING.es.md`](docs/MODULE-AUTHORING.es.md): cómo escribir un módulo (nativo,
 >   propio o de usuario, el schema del manifiesto, el contrato de las 7 etapas).
+> - [`docs/MODULE-ARTIFACTS.es.md`](docs/MODULE-ARTIFACTS.es.md): los archivos buildeados con AOSP que
+>   necesitan algunos módulos opcionales (hwenc, wifi, venus3d, nvenc, GApps, traducción ARM) y cómo proveerlos.
 > - [`docs/ROADMAP.md`](docs/ROADMAP.md): cómo se llegó hasta acá, fase por fase (solo en inglés).
 > - [`CHANGELOG.md`](CHANGELOG.md): qué cambió en cada release, y la política de versionado (solo en
 >   inglés).
