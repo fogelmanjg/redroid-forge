@@ -95,6 +95,15 @@ services:
       # hand-rolled bitstream writer. Pre-release until validated on both AMD and Intel --
       # "legacy" (the default) stays untouched either way.
       - REDROID_FORGE_ENCODE_BACKEND=${REDROID_FORGE_ENCODE_BACKEND:-legacy}
+      # Which host DRM render node the VA-API daemon (hwenc) gets. A CONTAINERISED forge (the #71
+      # hardened default: network_mode bridge, no /dev/dri bind here) cannot enumerate the host's
+      # /dev/dri itself, so the hwenc sidecar (redroid-forge-vaapi) would be created with no GPU and
+      # Docker restart-loops it ("open /dev/dri/renderD128: No such file or directory" in its logs).
+      # Set this to the host's render node (find it with `ls /dev/dri`) so the forge passes it
+      # through. Empty (default) = rely on /dev/dri being visible to the forge (a forge run directly
+      # on the host, or one that binds /dev/dri). gpuMode=host INSTANCES are unaffected either way
+      # (each gets /dev/dri wired straight in). See docs/TROUBLESHOOTING.md.
+      - REDROID_FORGE_DRM_NODE=${REDROID_FORGE_DRM_NODE:-}
       # EXPERIMENTAL wifi-interno-virtwifi module (see backend/src/lib/virtWifi.js) --
       # empty by default, same reasoning as REDROID_HWENC_ARTIFACTS_DIR: the .ko is built
       # against this exact host's running kernel, never shipped in the repo.
