@@ -69,6 +69,14 @@ test('ownershipOk: name-compat grants a legacy container during the transition',
   assert.equal(policy.ownershipOk({ labels: {}, name: '/keycloak' }, opts), false);
 });
 
+test('C-04: a LABELLED container owned by another forge is never rescued by its name', () => {
+  // prod's instance (labelled owner=prod), named redroid-x like dev's would be, seen by dev's proxy.
+  const opts = { ownerId: 'dev', namePrefixes: ['redroid-', 'redroid-forge-'] };
+  assert.equal(policy.ownershipOk({ labels: { 'redroid-forge.owned': '1', 'redroid-forge.owner': 'prod' }, name: '/redroid-x' }, opts), false);
+  // sanity: the label fallback still works for a genuinely unlabelled legacy container (migration).
+  assert.equal(policy.ownershipOk({ labels: {}, name: '/redroid-x' }, opts), true);
+});
+
 test('needsOwnershipLabel: true until the container is owned-by-label for this forge', () => {
   assert.equal(policy.needsOwnershipLabel({}, ''), true);
   assert.equal(policy.needsOwnershipLabel({ 'redroid-forge.owned': '1' }, ''), false);

@@ -48,12 +48,21 @@ function nameOwned(name, prefixes = []) {
 }
 
 // The ownership verdict for an id-keyed op, given the target's inspected { labels, name } and the
-// proxy's config. Owned when the label marks it owned AND (no owner id is enforced, or the id
-// matches, or the container predates owner ids) -- or, transitionally, when the name matches.
+// proxy's config. A container that CARRIES the ownership label is judged by that label ALONE: owned
+// only if no owner id is enforced, the id matches, or it predates owner ids (an empty id label). The
+// name fallback applies ONLY to a container with NO ownership label at all -- a pre-#71 legacy
+// container the migrator is about to recreate (ownershipMigration.js relies on exactly that to
+// remove the old unlabelled container through the proxy).
+//
+// Before (GHSA-7g32 C-04): the name fallback was `|| nameOwned(...)`, reached even for a LABELLED
+// container owned by ANOTHER forge's id. On a multi-forge host both forges name instances
+// `redroid-*`, so a walled forge could act on (e.g. plain-exec = host root) the privileged forge's
+// instances. A labelled-but-mismatched owner is now decisive: the name never rescues it.
 function ownershipOk({ labels, name } = {}, { ownerId, namePrefixes = [] } = {}) {
-  const ownedByLabel = isOwned(labels)
-    && (!ownerId || !labels[OWNER_ID_LABEL] || labels[OWNER_ID_LABEL] === ownerId);
-  return ownedByLabel || nameOwned(name, namePrefixes);
+  if (isOwned(labels)) {
+    return !ownerId || !labels[OWNER_ID_LABEL] || labels[OWNER_ID_LABEL] === ownerId;
+  }
+  return nameOwned(name, namePrefixes);
 }
 
 // Does this container still need the ownership label stamped (the migrator's test)? True when it is
@@ -305,6 +314,12 @@ function securityOptWeakens(opt) {
     || s === 'no-new-privileges=false' || s === 'no-new-privileges:false';
 }
 
+// A PortBindings HostIp must be a specific address, never "all interfaces" ('', 0.0.0.0, ::).
+function portHostIpAllowed(ip) {
+  const s = String(ip == null ? '' : ip).trim();
+  return !(s === '' || s === '0.0.0.0' || s === '::');
+}
+
 function deviceHostPathAllowed(p) {
   const s = String(p == null ? '' : p);
   return DEVICE_ALLOW_EXACT.has(s) || DEVICE_ALLOW_PREFIXES.some((pre) => s.startsWith(pre));
@@ -358,6 +373,16 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
   for (const rule of host.DeviceCgroupRules || []) {
     if (!deviceCgroupRuleAllowed(rule, allowedDeviceMajors)) errors.push(`DeviceCgroupRules entry ${JSON.stringify(rule)} is not on the allowlist`);
   }
+  // PortBindings must name a SPECIFIC host interface. The forge always publishes to a chosen address
+  // (127.0.0.1 or a declared LAN/VPN interface), gated by fwknop; '', 0.0.0.0 and :: mean "every
+  // interface" and would expose an instance's ADB past that choice (GHSA-7g32 M-01).
+  for (const list of Object.values(host.PortBindings || {})) {
+    for (const b of list || []) {
+      if (!portHostIpAllowed(b && b.HostIp)) {
+        errors.push(`PortBindings HostIp ${JSON.stringify(b && b.HostIp)} binds every interface; publish to a specific address (127.0.0.1 or a declared interface)`);
+      }
+    }
+  }
 
   // Bind sources: the docker socket never, every host path under an allowed prefix (unchanged).
   for (const bind of host.Binds || []) {
@@ -402,5 +427,5 @@ module.exports = {
   bindHostSource, pathUnderPrefix, validateCreateSpec, validateExecSpec,
   CONTAINER_OWNED_ACTIONS, EXEC_OWNED_ACTIONS,
   ALLOWED_TOP_KEYS, ALLOWED_HOSTCONFIG_KEYS, ALLOWED_CAPS, DEFAULT_ALLOWED_DEVICE_MAJORS,
-  networkModeAllowed, securityOptWeakens, deviceHostPathAllowed, deviceCgroupRuleAllowed,
+  networkModeAllowed, securityOptWeakens, deviceHostPathAllowed, deviceCgroupRuleAllowed, portHostIpAllowed,
 };
