@@ -425,6 +425,24 @@ $$('[data-instance-filter]').forEach((btn) => {
     redrawInstances();
   });
 });
+// Sort order inside each state group (name | port), remembered per browser like the view mode and
+// state filter. It drives the Full/Minimal lists and, inside each orientation band, the Viewers grid
+// (viewersLayout.bands keeps this order) -- so picking "port" reorders the 2x3 previews too.
+function loadInstanceSort() {
+  let v = null;
+  try { v = localStorage.getItem('instanceSort'); } catch (e) { /* no storage */ }
+  return InstanceFilter.SORTS.includes(v) ? v : 'name';
+}
+let instanceSort = loadInstanceSort();
+$$('[data-instance-sort]').forEach((btn) => {
+  btn.classList.toggle('active', btn.dataset.instanceSort === instanceSort);
+  btn.addEventListener('click', () => {
+    instanceSort = btn.dataset.instanceSort;
+    try { localStorage.setItem('instanceSort', instanceSort); } catch (e) { /* no storage */ }
+    $$('[data-instance-sort]').forEach((b) => b.classList.toggle('active', b === btn));
+    redrawInstances();
+  });
+});
 const hideLockedBox = $('#instances-hide-locked');
 hideLockedBox.checked = hideLockedInstances;
 hideLockedBox.addEventListener('change', () => {
@@ -2257,7 +2275,7 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
     const mountPreview = (container, id, size) => { keepMounted.add(id); Viewer.mountPreview(container, id, size); };
     const busyIds = new Set(Object.keys(backupJobs).filter((id) => backupJobs[id] && backupJobs[id].state === 'running'));
     const { visible, counts } = InstanceFilter.apply(instances, {
-      filter: instanceFilter, query: $('#instances-search').value, hideLocked: hideLockedInstances, busyIds,
+      filter: instanceFilter, query: $('#instances-search').value, hideLocked: hideLockedInstances, busyIds, sort: instanceSort,
     });
     $$('[data-instance-filter]').forEach((b) => { b.querySelector('.filter-count').textContent = String(counts[b.dataset.instanceFilter]); });
     filterEmpty.hidden = !(instances.length > 0 && visible.length === 0);
