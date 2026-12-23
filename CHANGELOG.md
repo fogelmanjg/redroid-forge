@@ -26,6 +26,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.10] - 2026-12-23
+
+### Security
+- **A container labelled as owned by another forge is never granted by its name.** On a host running two forges (the recommended way to run privileged and unprivileged side by side), both name their instances `redroid-*`; the proxy's name-compat fallback was reached even for a container already labelled owned by the *other* forge's id, so one forge could act on the other's instances. A labelled container is now judged by its ownership label alone; name-compat applies only to a pre-#71 container with no ownership label (what the migrator recreates).
+- **A published port must name a specific host interface.** `PortBindings` with `HostIp` `0.0.0.0` / `::` / empty (every interface) is refused; the forge always publishes to a concrete address (127.0.0.1 or a declared interface), so this keeps an instance's ADB from being exposed past that choice.
+- **`CgroupParent` is pinned to the instance's own slice** (`redroid-forge-<id>.slice`); any other value (an arbitrary existing slice, an absolute cgroup path) is refused.
+
 ## [1.6.9] - 2026-12-23
 
 ### Added
