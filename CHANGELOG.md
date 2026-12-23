@@ -26,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.9] - 2026-12-23
+
+### Added
+- **Sort instances by name or by ADB port.** The Instances tab has a new "By name / By port" control (next to the state filter), remembered per browser. It orders the Full and Minimal lists and, inside each orientation band, the Viewers grid — so the 2×3 preview grid can be scanned in port order, not just alphabetically. The safety grouping is unchanged: instances in trouble or still active are listed first (the #81 rank), and the chosen name/port order applies inside each group. Pure logic in `instanceFilter.js`, new tests in `instanceFilter.test.js`.
+
 ## [1.6.8] - 2026-12-23
 
 ### Fixed

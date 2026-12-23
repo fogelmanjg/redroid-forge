@@ -70,6 +70,30 @@ test('#81: a wedged instance (status running) counts as in trouble -- pinned and
   assert.deepStrictEqual(mixed.visible.map((i) => i.name), ['rush', 'z-stopped']);
 });
 
+test('sort by port: ascending inside each rank group; a missing port sorts last; rank still wins', () => {
+  const f = [
+    I('bravo', 'running', { adbPort: 5703 }),
+    I('alfa', 'running', { adbPort: 5701 }),
+    I('charlie', 'running', { adbPort: 5702 }),
+    I('noport', 'running'),                 // no adbPort -> last among the active ones
+    I('down', 'dead', { adbPort: 5700 }),   // trouble -> ahead of the plain stopped one, whatever the port
+    I('stopped', 'exited', { adbPort: 5699 }),
+  ];
+  assert.deepStrictEqual(names(apply(f, { sort: 'port' })),
+    ['alfa', 'charlie', 'bravo', 'noport', 'down', 'stopped']);
+  // For contrast, the same fleet by name (still rank-grouped the same way).
+  assert.deepStrictEqual(names(apply(f, { sort: 'name' })),
+    ['alfa', 'bravo', 'charlie', 'noport', 'down', 'stopped']);
+});
+
+test('sort defaults to name; equal ports break by name; an unknown sort falls back to name', () => {
+  const f = [I('alfa', 'running', { adbPort: 5703 }), I('beta', 'running', { adbPort: 5701 })];
+  assert.deepStrictEqual(names(apply(f)), names(apply(f, { sort: 'name' })));
+  const tie = [I('yankee', 'running', { adbPort: 5700 }), I('xray', 'running', { adbPort: 5700 })];
+  assert.deepStrictEqual(names(apply(tie, { sort: 'port' })), ['xray', 'yankee']);
+  assert.deepStrictEqual(names(apply(fleet, { sort: 'bogus' })), names(apply(fleet, { sort: 'name' })));
+});
+
 test('an unknown filter value falls back to all; empty input is fine', () => {
   assert.strictEqual(apply(fleet, { filter: 'bogus' }).visible.length, 8);
   assert.deepStrictEqual(apply(null), { visible: [], counts: { all: 0, active: 0, stopped: 0 } });
