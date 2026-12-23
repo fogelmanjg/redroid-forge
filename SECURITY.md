@@ -2,7 +2,10 @@
 
 ## What to know before installing
 
-redroid-forge needs root-equivalent access to the host it runs on. Read
+In its default (hardened) deployment redroid-forge **no longer needs root-equivalent access to
+run**: the operations that need root live in a small separate privileged helper, and the forge
+reaches Docker only through a filtering proxy that checks every request against an allowlist. A
+*privileged* deployment (opt-in, for GPUs/images that need it) is still root-equivalent. Read
 [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) ([castellano](docs/SECURITY-MODEL.es.md)) first:
 it lists every permission, what it changes on the host, what it downloads and how to remove it.
 
@@ -28,6 +31,7 @@ within a week. This is a one-person project, so a fix may take longer, but you w
 informed and credited in the release notes if you want.
 
 Things that are **by design** and documented in the security model (for example, that an admin of
-redroid-forge or anyone with ADB access to an instance can become root on the host) are not
-vulnerabilities by themselves. A way to get there *without* being admin or having been given ADB
-access is.
+redroid-forge, or anyone with ADB access to an instance on a *privileged* forge, can become root on
+the host) are not vulnerabilities by themselves. A way to get there *without* being admin or having
+been given that access is — for instance, escaping the sandbox from an unprivileged instance, or one
+instance reaching another on a hardened forge.

@@ -39,6 +39,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 - **The filtering proxy now refuses `POST /volumes/create`.** The forge never creates a volume directly — the per-instance `/data` volume is auto-created by the daemon as part of the container create, and the forge inspects/removes its volumes by name. Allowing a volume create let a `local`-driver volume with `DriverOpts { o: bind, device: /host/path }` back a named volume with an arbitrary host directory, which the container bind-source check cannot catch (it treats a name as a Docker-managed volume). Denying it outright closes that bind bypass; volume list / inspect / remove are unchanged.
 - **Running with no authentication is now impossible to miss.** Auth mode `none` — every request is a full admin with no login — is only ever meant as a first-boot setup state, but the plain fresh-install default used to reach it silently (only the self-heal downgrades logged anything). It now always logs one loud startup banner, and a new Doctor **"Authentication"** check surfaces the same thing in the UI with a link to the setup wizard. The mode-resolution logic is consolidated into a single documented path; the actual precedence and downgrade behavior are unchanged (a configured `settings.authMode` still wins).
 
+### Changed
+- **The security model docs now match the shipped model.** `docs/SECURITY-MODEL.md` (+ `.es`) and `SECURITY.md` describe the filtering proxy as an **allowlist** (the fields a sandboxed instance may set, everything else refused — container create, `exec` and volume create alike), the **forge-wide mode** (a forge is either walled/unprivileged or privileged — not a per-instance toggle, and the two do not mix on one host), and the **instance-to-instance isolation** on the hardened network. No behavior change — documentation catching up to the code.
+
 ## [1.6.8] - 2026-12-23
 
 ### Fixed

@@ -26,9 +26,13 @@ genuinamente necesitan root — manejar Docker, iptables, módulos del kernel, n
 `sysctl` del host — se sacaron de la forja a un **ayudante privilegiado** chico y separado, que
 acepta solo una *lista cerrada* de operaciones y **revalida cada una de su lado**. La forja habla con
 Docker a través de un **proxy filtrante** que solo la deja tocar los contenedores que ella creó y
-rechaza un spec de contenedor que re-otorgaría root del host (un socket de Docker montado, paths
-arbitrarios del host). Así, un bug en la forja, o un *admin* hostil en la interfaz web, **ya no puede
-convertirse trivialmente en root de la máquina**.
+chequea cada pedido de creación contra una **lista blanca**: acepta solo el conjunto acotado de
+campos que una instancia Android con sandbox realmente necesita, y rechaza cualquier otra cosa —un
+contenedor privilegiado, un namespace del host compartido, una capacidad fuera del set del sandbox,
+un socket de Docker o path del host montado, un dispositivo inesperado, un volumen que no creó, o un
+`exec` privilegiado en uno en marcha—. Los campos desconocidos se rechazan, no se reenvían, así que
+el chequeo falla *cerrado*. Así, un bug en la forja, o un *admin* hostil en la interfaz web, **ya no
+puede convertirse trivialmente en root de la máquina**.
 
 Quedan dos salvedades honestas, y preferimos que las sepas:
 
@@ -39,18 +43,24 @@ Quedan dos salvedades honestas, y preferimos que las sepas:
   cgroup de solo lectura, sin dispositivos crudos del host) y que ella misma no retiene root sobre tu
   host. Si lo comparás contra "correr redroid y listo en Docker", esto está estrictamente más
   contenido, no menos.
-- **Una instancia *privilegiada* sigue siendo poderosa.** Todavía podés elegir correr una instancia
-  privilegiada (algunas GPUs/imágenes lo necesitan), y el ADB a una instancia privilegiada sigue
-  siendo en la práctica root sobre ese contenedor. La diferencia es que ahora es una elección por
-  instancia y visible (al admin le aparece un aviso en las privilegiadas), no algo a lo que está
-  obligada toda la forja — y el default se está moviendo hacia el sandbox.
+- **Una forja *privilegiada* sigue siendo poderosa.** Todavía podés elegir correr la forja en su
+  despliegue privilegiado (algunas GPUs/imágenes lo necesitan —ver "Qué recibe cada instancia Android"
+  más abajo—), y el ADB a una instancia privilegiada sigue siendo en la práctica root sobre ese
+  contenedor. La diferencia es que ahora es una decisión deliberada, de toda la forja, tomada en el
+  host, no algo que un bug o un admin de la interfaz web pueda activar — y el despliegue por defecto
+  es el sandbox.
 
 Lo que lo mantiene seguro es que, **por defecto, nada es accesible desde fuera del propio host**:
 
 - la interfaz web escucha solo en `127.0.0.1`;
 - el puerto ADB de cada instancia escucha solo en `127.0.0.1`;
 - exponer cualquiera de los dos a una LAN, una VPN o Internet es siempre una decisión explícita
-  tuya, interfaz por interfaz.
+  tuya, interfaz por interfaz;
+- en el despliegue endurecido las instancias además están aisladas **entre sí**: la forja y sus
+  instancias comparten un bridge dedicado con el tráfico entre contenedores apagado, así que una
+  instancia no puede alcanzar el ADB de otra (ni la propia API de la forja) por la red de Docker —
+  solo se abre el camino de gestión de la forja hacia cada instancia, que lo abre el ayudante
+  privilegiado.
 
 Si solo lo abrís desde el mismo host (o detrás de tu propio proxy inverso con login adelante), el
 riesgo adicional es chico. Si lo exponés, activá el login primero (ver más abajo).
@@ -63,7 +73,7 @@ lado de cada una está el default endurecido de la 1.3.0.
 
 | Permiso | Para qué lo usa | Qué implica |
 |---|---|---|
-| ~~`/var/run/docker.sock`~~ → **`/run/redroid-forge/docker-proxy.sock`** | Crear/arrancar/parar/borrar las instancias de Android | ~~**Equivale a root por sí solo**: cualquier cosa que hable con el socket puede montar `/` del host~~ → **No es el socket crudo.** Un proxy filtrante (en el ayudante privilegiado) que solo la deja actuar sobre contenedores propios y rechaza un spec que monte el socket de Docker o paths del host fuera de un set conocido |
+| ~~`/var/run/docker.sock`~~ → **`/run/redroid-forge/docker-proxy.sock`** | Crear/arrancar/parar/borrar las instancias de Android | ~~**Equivale a root por sí solo**: cualquier cosa que hable con el socket puede montar `/` del host~~ → **No es el socket crudo.** Un proxy filtrante (en el ayudante privilegiado) que solo la deja actuar sobre contenedores propios y chequea cada pedido de creación/exec/volumen contra una lista blanca — acepta solo los campos que una instancia con sandbox necesita y rechaza privilegiado, namespaces del host, capacidades extra, dispositivos del host, un socket de Docker o path del host montado, y cualquier otra cosa (los campos desconocidos fallan cerrado) |
 | ~~`privileged: true`~~ → **(sacado)** | ~~binder, módulos del kernel, iptables, GPU~~ → esas tareas ahora las broca el ayudante o se hacen con mounts explícitos y acotados | ~~Todos los dispositivos y capacidades del host~~ → **solo las capacidades por defecto del contenedor** |
 | ~~`pid: host`~~ → **(sacado)** | ~~ver/manejar procesos del host~~ → el daemon VA-API y scrcpy se manejan por Docker; `fwknopd`/movidas de netns viven en el ayudante | ~~Puede ver y señalizar cualquier proceso del host~~ → **solo su propio namespace de PID** |
 | ~~`network_mode: host`~~ → **`bridge`** | ~~escuchar en interfaces reales, iptables, port knocking~~ → iptables/port-knocking están en el ayudante; la forja llega al ADB de las instancias por la red de contenedores | ~~Comparte la red del host~~ → **su propio namespace de red;** su puerto se publica solo en el loopback del host |
@@ -88,25 +98,37 @@ host y con solo el socket del proxy, root-en-el-contenedor ya no es root-del-hos
 ~~Cada instancia es un contenedor `redroid` arrancado con **`Privileged: true`** (así llega redroid a
 `/dev/dri` y a binder; la alternativa, listar dispositivos a mano, falla con muchas GPUs).~~
 
-**Cada instancia puede correr ahora en uno de dos modos** (por instancia, más un default de toda la
-forja — #70):
+**Una forja corre en uno de dos modos, y todas sus instancias comparten ese modo** (#70, #116). El
+modo es una propiedad del *despliegue*, no un interruptor por instancia, y los dos no se mezclan en
+una misma forja:
 
-- **Sandbox sin privilegios (hacia donde va el default):** `Privileged: false`, todas las
-  capacidades de Linux dropeadas y solo las pocas que Android necesita agregadas de vuelta, un perfil
-  seccomp, un namespace de cgroup privado con su techo real de memoria/CPU escrito *por encima* de él
-  (así Android no puede subirse su propio límite), y solo los dispositivos puntuales que necesita — no
-  "todos los dispositivos del host". Esto es justo lo que `redroid` upstream **no** da: su setup
-  documentado es `--privileged`.
-- **Privilegiada (opt-in, y lo que redroid upstream siempre es):** sigue disponible para GPUs/imágenes
-  que lo necesitan. Al admin le aparece un aviso en una instancia privilegiada; operadores/viewers
-  pueden correr una que les hayan creado, pero no se los empuja a crear una.
+- **Amurallada / sin privilegios (el despliegue por defecto):** la forja corre detrás del proxy
+  filtrante, y cada instancia es `Privileged: false`, con todas las capacidades de Linux dropeadas y
+  solo las pocas que Android necesita agregadas de vuelta, un perfil seccomp, un namespace de cgroup
+  privado con su techo real de memoria/CPU escrito *por encima* de él (así Android no puede subirse su
+  propio límite), y solo los dispositivos puntuales que necesita — no "todos los dispositivos del
+  host". Una forja amurallada **no puede** crear una instancia privilegiada ni aunque se lo pidan: la
+  forja rechaza el pedido, y el proxy rechazaría el spec de todos modos (la lista blanca de arriba).
+  Esto es justo lo que `redroid` upstream **no** da: su setup documentado es `--privileged`.
+- **Privilegiada (opt-in, y lo que redroid upstream siempre es):** toda la forja corre en el
+  despliegue sin proxy (`docker-compose.prod-privileged.yml`), y sus instancias son privilegiadas —
+  sigue disponible para GPUs/imágenes que lo necesitan. El ADB a una es en la práctica root del host.
+
+La forja **deduce** en qué modo está (chequea si está detrás del proxy), así que no se la puede
+engañar para que crea que tiene sandbox cuando no lo tiene. Cambiar una forja existente de un modo al
+otro recrea todas sus instancias en el nuevo modo. Como el proxy es una pared dura, pasar una forja
+amurallada al despliegue privilegiado es una acción deliberada que se toma en el host (redesplegar
+sin el proxy) — nunca algo que la interfaz web pueda hacerse a sí misma; la UI le muestra al operador
+el comando exacto en su lugar. **Si necesitás las dos posturas en una misma máquina, corré dos forjas
+— una amurallada y otra privilegiada.**
 
 Consecuencias que conviene saber:
 
 - **ADB en redroid no tiene autenticación.** Quien pueda conectarse al puerto ADB de una instancia
-  obtiene una consola, y `adb root` funciona. Para una instancia **privilegiada**, **el acceso ADB
-  hay que considerarlo acceso root al host**; para una **sin privilegios**, el alcance es el sandbox,
-  no el host. En cualquier caso el puerto está gateado (ver más abajo).
+  obtiene una consola, y `adb root` funciona. En una forja **privilegiada**, **el acceso ADB hay que
+  considerarlo acceso root al host**; en una forja **amurallada** el alcance es el sandbox, no el host
+  (y las instancias ni siquiera pueden alcanzar el ADB de otra — ver la nota de aislamiento de
+  arriba). En cualquier caso el puerto está gateado (ver más abajo).
 - Por eso los puertos ADB escuchan en `127.0.0.1` por defecto, y por eso el panel de red de cada
   instancia permite ponerlos detrás de **port knocking** (fwknop) cuando sí los exponés: el puerto
   queda cerrado hasta que un usuario autenticado de la interfaz web lo abre por un tiempo limitado.
@@ -212,7 +234,10 @@ cualquier descarga.
 
 - **`REDROID_FORGE_AUTH=none` es el valor por defecto.** Sin login, quien llegue a la interfaz web
   puede hacer todo, incluso borrar instancias. Eso es aceptable solo mientras escucha en
-  `127.0.0.1`.
+  `127.0.0.1`. Correr sin login está pensado solo como estado de arranque inicial, y la forja ahora
+  lo hace imposible de pasar por alto: imprime un banner ruidoso al arrancar y el chequeo
+  "Authentication" del Doctor lo marca, con un link al asistente de configuración. Elegí un modo real
+  antes de exponer la interfaz.
 - Antes de exponer la interfaz, pasá a **`local`** (cuentas propias, contraseñas con hash scrypt)
   o a **`oidc`** (Keycloak, Google, cualquier proveedor OIDC), o a los dos.
 - Tres roles: **viewer** (ve y usa las instancias que le asignan), **operator** (crea y maneja sus

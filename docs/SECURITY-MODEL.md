@@ -25,9 +25,13 @@ rules requires.~~
 root — driving Docker, iptables, kernel modules, network namespaces, host `sysctl` — were moved out
 of the forge into a small, separate **privileged helper** that accepts only a *closed list* of
 operations and **re-validates every one on its own side**. The forge talks to Docker through a
-**filtering proxy** that lets it touch only the containers it created and refuses a container spec
-that would re-grant host root (a mounted Docker socket, arbitrary host paths). So a bug in the forge,
-or a hostile *admin* in the web UI, **can no longer trivially become root on the machine**.
+**filtering proxy** that lets it touch only the containers it created and checks every create
+request against an **allowlist**: it accepts only the narrow set of fields a sandboxed Android
+instance actually needs and refuses anything else — a privileged container, a shared host namespace,
+a capability outside the sandbox set, a mounted Docker socket or host path, an unexpected device, a
+volume it did not create, or a privileged `exec` into a running one. Unknown fields are refused, not
+forwarded, so the check fails *closed*. So a bug in the forge, or a hostile *admin* in the web UI,
+**can no longer trivially become root on the machine**.
 
 Two honest caveats remain, and we would rather you know them:
 
@@ -37,18 +41,22 @@ Two honest caveats remain, and we would rather you know them:
   **unprivileged** (a locked-down sandbox: dropped capabilities, seccomp, read-only cgroup, no raw
   host devices) and that does not itself hold root over your host. If you are comparing against
   "just run redroid in Docker", this is strictly more contained, not less.
-- **A *privileged* instance is still powerful.** You can still choose to run an instance privileged
-  (some GPUs/images need it), and ADB to a privileged instance is still effectively root on that
-  container. The difference is that it is now a per-instance, visible choice (admins see a warning
-  on privileged instances), not something the whole forge is forced into — and the default is moving
-  toward the sandbox.
+- **A *privileged* forge is still powerful.** You can still choose to run the forge in its privileged
+  deployment (some GPUs/images need it — see "What each Android instance gets" below), and ADB to a
+  privileged instance is still effectively root on that container. The difference is that this is now
+  a deliberate, whole-forge deployment choice made on the host, not something a bug or a web-UI admin
+  can turn on — and the default deployment is the sandbox.
 
 What keeps that safe is that, **by default, nothing is reachable from outside the host itself**:
 
 - the web UI listens on `127.0.0.1` only;
 - every instance's ADB port listens on `127.0.0.1` only;
 - exposing either one to a LAN, a VPN or the Internet is always an explicit choice you make, per
-  interface.
+  interface;
+- in the hardened deployment the instances are also fenced off **from each other**: the forge and
+  its instances share a dedicated bridge with inter-container traffic turned off, so one instance
+  cannot reach another's ADB (or the forge's own API) across the Docker network — only the forge's
+  management path to each instance is opened, by the privileged helper.
 
 If you only ever open it on the host itself (or through your own reverse proxy with login in
 front), the extra risk is small. If you expose it, turn on login first (see below).
@@ -61,7 +69,7 @@ is the hardened 1.3.0 default.
 
 | Permission | What it is used for | What it means |
 |---|---|---|
-| ~~`/var/run/docker.sock`~~ → **`/run/redroid-forge/docker-proxy.sock`** | Creating/starting/stopping/deleting the Android instances | ~~**Root-equivalent by itself**: anything that can talk to the Docker socket can mount `/` of the host into a container~~ → **Not the raw socket.** A filtering proxy (in the privileged helper) that only lets the forge act on containers it owns and rejects a spec that mounts the Docker socket or host paths outside a known set |
+| ~~`/var/run/docker.sock`~~ → **`/run/redroid-forge/docker-proxy.sock`** | Creating/starting/stopping/deleting the Android instances | ~~**Root-equivalent by itself**: anything that can talk to the Docker socket can mount `/` of the host into a container~~ → **Not the raw socket.** A filtering proxy (in the privileged helper) that only lets the forge act on containers it owns and checks every create/exec/volume request against an allowlist — accepting only the fields a sandboxed instance needs and refusing privileged, host namespaces, extra capabilities, host devices, a mounted Docker socket or host path, and anything else (unknown fields fail closed) |
 | ~~`privileged: true`~~ → **(dropped)** | ~~Binder, kernel modules, iptables, GPU devices~~ → those jobs are now brokered by the helper or done through explicit, narrow mounts | ~~Every device and every capability of the host~~ → **default container capabilities only** |
 | ~~`pid: host`~~ → **(dropped)** | ~~Seeing/managing host processes~~ → the VA-API daemon and scrcpy are managed through Docker; `fwknopd`/netns moves live in the helper | ~~Can see and signal any process on the host~~ → **its own PID namespace only** |
 | ~~`network_mode: host`~~ → **`bridge`** | ~~Listening on real interfaces, iptables, port knocking~~ → iptables/port-knocking are in the helper; the forge reaches instance ADB over the container network | ~~Shares the host's network stack~~ → **its own network namespace;** its port is published to host loopback only |
@@ -86,24 +94,36 @@ proxy socket, container-root is no longer host-root.**
 ~~Every instance is a `redroid` container started with **`Privileged: true`** (that is how redroid
 reaches `/dev/dri` and binder; the alternative, listing devices by hand, breaks on many GPUs).~~
 
-**Each instance can now run in one of two modes** (per instance, plus a forge-wide default — #70):
+**A forge runs in one of two modes, and all of its instances share it** (#70, #116). The mode is a
+property of the *deployment*, not a per-instance toggle, and the two do not mix on one forge:
 
-- **Unprivileged sandbox (the direction the default is moving):** `Privileged: false`, all Linux
-  capabilities dropped and only the few Android needs added back, a seccomp profile, a private
-  cgroup namespace with its real memory/CPU ceiling written *above* it (so Android cannot raise its
-  own limit), and only the specific devices it needs — not "every device on the host". This is
-  exactly what plain `redroid` upstream does **not** give you: its documented setup is
-  `--privileged`.
-- **Privileged (opt-in, and what upstream redroid always is):** still available for GPUs/images that
-  need it. Admins see a warning on a privileged instance; operators/viewers can run one handed to
-  them but are not nudged toward creating one.
+- **Walled / unprivileged (the default deployment):** the forge runs behind the filtering proxy, and
+  every instance is `Privileged: false`, with all Linux capabilities dropped and only the few Android
+  needs added back, a seccomp profile, a private cgroup namespace with its real memory/CPU ceiling
+  written *above* it (so Android cannot raise its own limit), and only the specific devices it needs
+  — not "every device on the host". A walled forge **cannot** create a privileged instance even if
+  asked: the forge rejects the request, and the proxy would refuse the spec anyway (the allowlist
+  above). This is exactly what plain `redroid` upstream does **not** give you: its documented setup
+  is `--privileged`.
+- **Privileged (opt-in, and what upstream redroid always is):** the whole forge runs on the no-proxy
+  deployment (`docker-compose.prod-privileged.yml`), and its instances are privileged — still
+  available for GPUs/images that need it. ADB to one is effectively host root.
+
+The forge **derives** which mode it is in (it probes whether it is behind the proxy), so it cannot
+be tricked into believing it is sandboxed when it is not. Switching an existing forge between the
+two recreates all of its instances in the new mode. Because the proxy is a hard wall, moving a
+walled forge to the privileged deployment is a deliberate action taken on the host (redeploying
+without the proxy) — never something the web UI can do to itself; the UI shows the operator the
+exact command instead. **If you need both postures on one machine, run two forges — one walled, one
+privileged.**
 
 Consequences you should know about:
 
 - **ADB in redroid has no authentication.** Whoever can connect to an instance's ADB port gets a
-  shell, and `adb root` works. For a **privileged** instance, **ADB access should be considered root
-  access to the host**; for an **unprivileged** one the blast radius is the sandbox, not the host.
-  Either way the port is gated (see below).
+  shell, and `adb root` works. On a **privileged** forge, **ADB access should be considered root
+  access to the host**; on a **walled** forge the blast radius is the sandbox, not the host (and
+  instances cannot even reach each other's ADB — see the isolation note above). Either way the port
+  is gated (see below).
 - That is why ADB ports bind to `127.0.0.1` by default, and why the per-instance network panel lets
   you put them behind **port knocking** (fwknop) when you do expose them: the port stays closed
   until an authenticated user of the web UI opens it for a limited time.
@@ -204,7 +224,9 @@ is no identifier of your installation in them. GitHub sees your IP address, as w
 
 - **`REDROID_FORGE_AUTH=none` is the default.** With no login, whoever reaches the web UI can do
   everything, including deleting instances. That is acceptable only while it listens on
-  `127.0.0.1`.
+  `127.0.0.1`. Running with no login is meant only as a first-boot setup state, and the forge now
+  makes it impossible to miss: it logs a loud startup banner and Doctor's "Authentication" check
+  flags it, with a link to the setup wizard. Choose a real mode before you expose the UI.
 - Before exposing the UI, switch to **`local`** (built-in accounts, scrypt-hashed passwords) or
   **`oidc`** (Keycloak, Google, any OIDC provider), or both.
 - Three roles: **viewer** (sees and uses the instances it is given), **operator** (creates and
