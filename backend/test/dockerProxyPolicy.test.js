@@ -363,6 +363,14 @@ test('validateCreateSpec: the ownership label is forced on, keeping the forge\'s
   assert.equal(r.body.Labels['redroid-forge.role'], 'instance');
 });
 
+test('M-01: CgroupParent must be the instance own slice, not an arbitrary one', () => {
+  const ok = (cp) => policy.validateCreateSpec({ HostConfig: { CgroupParent: cp } }, { allowedBindPrefixes: ['/dev'] }).ok;
+  assert.equal(ok('redroid-forge-abc123def.slice'), true);
+  assert.equal(ok(''), true, 'absent/empty is the Docker default');
+  assert.equal(ok('system.slice'), false);
+  assert.equal(ok('/sys/fs/cgroup/evil'), false);
+});
+
 test('M-01: PortBindings must name a specific host interface, not 0.0.0.0/empty', () => {
   const bad = (ip) => policy.validateCreateSpec({ HostConfig: { PortBindings: { '5555/tcp': [{ HostIp: ip, HostPort: '5700' }] } } }, { allowedBindPrefixes: ['/dev'] }).ok;
   assert.equal(bad('0.0.0.0'), false);

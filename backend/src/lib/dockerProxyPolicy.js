@@ -357,6 +357,13 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
   if (host.CgroupnsMode != null && !['', 'private'].includes(String(host.CgroupnsMode))) {
     errors.push(`CgroupnsMode ${JSON.stringify(host.CgroupnsMode)} is not allowed`);
   }
+  // CgroupParent, when set, is always the instance's own slice (instanceSandbox: redroid-forge-<id>
+  // .slice). Pin it to that shape so a compromised forge cannot place the container in an arbitrary
+  // existing slice (GHSA-7g32 M-01). An absent/empty value (Docker default) is fine.
+  if (host.CgroupParent != null && String(host.CgroupParent) !== ''
+      && !/^redroid-forge-[\w.-]+\.slice$/.test(String(host.CgroupParent))) {
+    errors.push(`CgroupParent ${JSON.stringify(host.CgroupParent)} is not allowed (must be a redroid-forge-<id>.slice)`);
+  }
   if (host.NetworkMode != null && !networkModeAllowed(host.NetworkMode)) {
     errors.push(`NetworkMode ${JSON.stringify(host.NetworkMode)} is not allowed (host/container network namespaces are refused)`);
   }
