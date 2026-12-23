@@ -384,3 +384,50 @@ test('validateExecSpec: Privileged:true is refused; a plain exec passes', () => 
   assert.equal(policy.validateExecSpec({ Privileged: false }).ok, true);
   assert.equal(policy.validateExecSpec({}).ok, true);
 });
+
+// ---- Go/JS decoder-divergence (GHSA-7g32 C-01/C-02/C-03) --------------------------------------
+
+test('caseCollisions: finds keys folding to the same name at any depth', () => {
+  assert.equal(policy.caseCollisions({ a: 1, A: 2 }).length, 1);
+  assert.equal(policy.caseCollisions({ HostConfig: { Devices: [{ PathOnHost: 'x', pathOnHost: 'y' }] } }).length, 1);
+  assert.equal(policy.caseCollisions({ a: 1, b: { c: 2 }, d: [{ e: 3 }] }).length, 0);
+});
+
+test('C-01: a privileged exec via a lower-case or duplicate-case key is refused', () => {
+  // lone lower-case key -- Docker reads it as Privileged.
+  assert.equal(policy.validateExecSpec(JSON.parse('{"privileged":true}')).ok, false);
+  // duplicate case, Go takes the last -> refused as a case collision.
+  const dup = policy.validateExecSpec(JSON.parse('{"Privileged":false,"privileged":true}'));
+  assert.equal(dup.ok, false);
+  assert.match(dup.errors.join(' '), /case-colliding|privileged exec/);
+  // validateExecSpec returns a body so the proxy forwards a re-serialized parse, not raw bytes.
+  assert.deepEqual(policy.validateExecSpec({ Cmd: ['sh'] }).body, { Cmd: ['sh'] });
+});
+
+test('C-02: a duplicate-case key inside Devices (or any nested object) is refused', () => {
+  const spec = JSON.parse('{"HostConfig":{"Devices":[{"PathOnHost":"/dev/dri/renderD128","pathOnHost":"/dev/sda","PathInContainer":"/dev/x","CgroupPermissions":"rwm"}]}}');
+  const r = policy.validateCreateSpec(spec, { allowedBindPrefixes: ['/dev'] });
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(' '), /case-colliding/);
+});
+
+test('C-03: a ".." segment in a bind source or a device path is refused', () => {
+  assert.equal(policy.validateCreateSpec({ HostConfig: { Binds: ['/dev/../etc:/h'] } }, { allowedBindPrefixes: ['/dev'] }).ok, false);
+  assert.equal(policy.validateCreateSpec({ HostConfig: { Devices: [{ PathOnHost: '/dev/dri/../../dev/sda' }] } }, { allowedBindPrefixes: ['/dev'] }).ok, false);
+  assert.equal(policy.pathHasTraversal('/dev/../etc'), true);
+  assert.equal(policy.pathHasTraversal('/dev/dri/renderD128'), false);
+});
+
+test('regression: a legitimate unprivileged instance spec and a plain exec still pass', () => {
+  const legit = {
+    Image: 'redroid/redroid:13',
+    HostConfig: {
+      Privileged: false,
+      Binds: ['/dev/binderfs/binder0:/dev/binder', '/opt/redroid-forge/data/x:/data'],
+      Devices: [{ PathOnHost: '/dev/dri/renderD128', PathInContainer: '/dev/dri/renderD128', CgroupPermissions: 'rwm' }],
+      CapDrop: ['ALL'], CapAdd: ['SYS_ADMIN'], DeviceCgroupRules: ['c 238:* rmw'],
+    },
+  };
+  assert.equal(policy.validateCreateSpec(legit, { allowedBindPrefixes: ['/dev', '/opt/redroid-forge'] }).ok, true);
+  assert.equal(policy.validateExecSpec({ Cmd: ['sh'], AttachStdout: true, Privileged: false }).ok, true);
+});

@@ -232,6 +232,48 @@ function pathUnderPrefix(p, prefix) {
   return a === b || a.startsWith(`${b}/`);
 }
 
+// ---- Go/JS decoder-divergence guards ---------------------------------------------------------
+//
+// Docker's server decodes the JSON body with Go's encoding/json: object keys match
+// CASE-INSENSITIVELY and, when two keys fold to the same name, the LAST one wins. JS keeps
+// distinct-cased keys as separate properties. So a body like
+//   Devices: [{ "PathOnHost": "/dev/dri/renderD128", "pathOnHost": "/dev/sda" }]
+// validates here (we read `PathOnHost`) but Docker runs `/dev/sda`. Such a collision is never
+// something the forge sends -- refuse it, at every depth. This is what lets the proxy forward a
+// re-serialized parse safely: once no object has case-colliding keys, "what we checked" and "what
+// Docker runs" are the same bytes.
+function caseCollisions(value, path = '') {
+  const out = [];
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => out.push(...caseCollisions(v, `${path}[${i}]`)));
+  } else if (value && typeof value === 'object') {
+    const seen = new Map();
+    for (const k of Object.keys(value)) {
+      const lk = k.toLowerCase();
+      if (seen.has(lk)) out.push(`${path || '(root)'}: keys ${JSON.stringify(seen.get(lk))} and ${JSON.stringify(k)} differ only in case`);
+      else seen.set(lk, k);
+    }
+    for (const k of Object.keys(value)) out.push(...caseCollisions(value[k], path ? `${path}.${k}` : k));
+  }
+  return out;
+}
+
+// Case-insensitive truthiness of a field (for a body with NO key allowlist of its own, e.g. the
+// exec body -- `{ "privileged": true }` must be caught even though the forge writes `Privileged`).
+// Safe to use after caseCollisions() has guaranteed at most one key folds to this name.
+function ciTruthy(obj, name) {
+  const re = new RegExp(`^${name}$`, 'i');
+  for (const k of Object.keys(obj || {})) if (re.test(k) && obj[k]) return true;
+  return false;
+}
+
+// The forge never sends a host path with a `..` segment; a raw-string prefix check
+// (pathUnderPrefix / deviceHostPathAllowed) would otherwise be fooled by `/dev/../etc`. Refuse any
+// `..` outright. (Symlink resolution is the helper's job, host-side -- the pure policy cannot stat.)
+function pathHasTraversal(p) {
+  return String(p == null ? '' : p).split('/').includes('..');
+}
+
 // A forge behind the proxy is the UNPRIVILEGED posture -- the wall (see docs/SECURITY-MODEL.md and
 // the "forge mode" design): it never asks Docker for a privileged container or a host namespace, and
 // only for the specific devices/caps/binds an Android sandbox instance (or the VA-API sidecar, or an
@@ -327,6 +369,12 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
   const spec = body && typeof body === 'object' ? body : {};
   const host = spec.HostConfig && typeof spec.HostConfig === 'object' ? spec.HostConfig : {};
 
+  // Refuse Go/JS decoder-divergence first: with no case-colliding keys anywhere, the top-level and
+  // HostConfig allowlists (case-sensitive) fail closed on any miscased key, and the re-serialized
+  // body Docker runs is exactly the one checked here. This is what closes the nested-object vector
+  // (Devices [{PathOnHost, pathOnHost}]) that the flat allowlists cannot see.
+  for (const c of caseCollisions(spec)) errors.push(`create spec has case-colliding keys (Go would pick a different value than this check) -- ${c}`);
+
   // Key allowlists: an unknown key is the whole point of a wall -- refuse it rather than forward it.
   for (const k of Object.keys(spec)) {
     if (!ALLOWED_TOP_KEYS.has(k)) errors.push(`top-level field ${JSON.stringify(k)} is not on the create allowlist`);
@@ -353,7 +401,9 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
     if (securityOptWeakens(opt)) errors.push(`SecurityOpt ${JSON.stringify(String(opt).slice(0, 32))} weakens confinement and is not allowed`);
   }
   for (const dev of host.Devices || []) {
-    if (!deviceHostPathAllowed(dev && dev.PathOnHost)) errors.push(`Devices host path ${JSON.stringify(dev && dev.PathOnHost)} is not on the allowlist`);
+    const dp = dev && dev.PathOnHost;
+    if (pathHasTraversal(dp)) errors.push(`Devices host path ${JSON.stringify(dp)} contains a ".." segment and is not allowed`);
+    else if (!deviceHostPathAllowed(dp)) errors.push(`Devices host path ${JSON.stringify(dp)} is not on the allowlist`);
   }
   for (const rule of host.DeviceCgroupRules || []) {
     if (!deviceCgroupRuleAllowed(rule, allowedDeviceMajors)) errors.push(`DeviceCgroupRules entry ${JSON.stringify(rule)} is not on the allowlist`);
@@ -363,7 +413,9 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
   for (const bind of host.Binds || []) {
     const src = bindHostSource(bind);
     if (src == null) continue; // named volume
-    if (DENIED_BIND_SOURCES.includes(src)) {
+    if (pathHasTraversal(src)) {
+      errors.push(`Binds host path ${JSON.stringify(src)} contains a ".." segment and is not allowed`);
+    } else if (DENIED_BIND_SOURCES.includes(src)) {
       errors.push(`Binds mounts ${JSON.stringify(src)} -- the docker socket is never allowed (it re-grants host root)`);
     } else if (!allowedBindPrefixes.some((p) => pathUnderPrefix(src, p))) {
       errors.push(`Binds host path ${JSON.stringify(src)} is not under an allowed prefix`);
@@ -380,18 +432,22 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
   return { ok: errors.length === 0, errors, body: labeledBody };
 }
 
-// Validate a `POST /containers/{id}/exec` body. The one thing never allowed: Privileged:true -- a
-// privileged exec runs with ALL capabilities regardless of the container's CapDrop, so it would
-// escape an unprivileged instance's sandbox. The same stance as validateCreateSpec's Privileged
-// check; the rest of an exec body (Cmd, Env, Tty, User inside the container, ...) is forwarded
-// unchanged. Returns { ok, errors } -- no body rewrite, so the proxy forwards the original bytes.
+// Validate a `POST /containers/{id}/exec` body. The one thing never allowed: a privileged exec --
+// it runs with ALL capabilities regardless of the container's CapDrop, so it would escape an
+// unprivileged instance's sandbox. The exec body has no key allowlist (Cmd/Env/Tty/User/... are all
+// fine inside the container), so the Privileged check must be CASE-INSENSITIVE -- Docker reads
+// `{"privileged":true}` the same as `Privileged` -- and case-colliding keys are refused (a
+// `{"Privileged":false,"privileged":true}` trick). Returns { ok, errors, body }: the proxy forwards
+// a RE-SERIALIZED body (not the original bytes), so there is no room for a lexical trick between
+// what is checked here and what the daemon parses.
 function validateExecSpec(body) {
   const spec = body && typeof body === 'object' ? body : {};
   const errors = [];
-  if (spec.Privileged) {
+  for (const c of caseCollisions(spec)) errors.push(`exec body has case-colliding keys (Go would pick a different value than this check) -- ${c}`);
+  if (ciTruthy(spec, 'Privileged')) {
     errors.push('a privileged exec is not allowed: it would run with all capabilities, escaping the instance sandbox');
   }
-  return { ok: errors.length === 0, errors };
+  return { ok: errors.length === 0, errors, body: spec };
 }
 
 module.exports = {
@@ -400,6 +456,7 @@ module.exports = {
   DENIED_BIND_SOURCES,
   parseRequest, classify, decide,
   bindHostSource, pathUnderPrefix, validateCreateSpec, validateExecSpec,
+  caseCollisions, ciTruthy, pathHasTraversal,
   CONTAINER_OWNED_ACTIONS, EXEC_OWNED_ACTIONS,
   ALLOWED_TOP_KEYS, ALLOWED_HOSTCONFIG_KEYS, ALLOWED_CAPS, DEFAULT_ALLOWED_DEVICE_MAJORS,
   networkModeAllowed, securityOptWeakens, deviceHostPathAllowed, deviceCgroupRuleAllowed,

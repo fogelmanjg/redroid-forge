@@ -26,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.10] - 2026-12-23
+
+### Security
+- **The Docker filtering proxy now canonicalises every create/exec body before it validates and forwards it.** Docker's server decodes JSON with Go's `encoding/json`, which matches object keys case-insensitively and lets the last colliding key win; a JS validator does not. The proxy now (1) refuses any body with keys that fold to the same name at any depth — never something the forge sends, and the signal of a decoder-divergence trick (e.g. `Devices: [{PathOnHost: <allowed>, pathOnHost: <evil>}]`); (2) checks the exec `Privileged` flag case-insensitively, so `{"privileged":true}` is caught like `Privileged`; (3) forwards a **re-serialised** body for exec as it already did for create, never the original bytes, so the daemon parses exactly what was checked; and (4) refuses a `..` segment in any bind source or device host path (a raw prefix check would otherwise accept `/dev/../etc`). One regression test per vector.
+
 ## [1.6.9] - 2026-12-23
 
 ### Added
