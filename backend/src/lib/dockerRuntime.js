@@ -39,7 +39,7 @@ function memorySwapBytes(memoryMb, swapMb) {
 }
 
 async function create({
-  name, image, cmd, binds, adbPort, memoryMb, swapMb, cpusetCpus, cpus, bindHosts = ['127.0.0.1'],
+  name, image, cmd, binds, adbPort, memoryMb, swapMb, cpusetCpus, cpus, pidsLimit, bindHosts = ['127.0.0.1'],
   // #70: when set, build an UNPRIVILEGED container instead. `instanceId` names the parent cgroup
   // slice that holds the real limits (instanceCgroup.js sets them after start, NOT here -- a scope
   // limit could be raised from inside); `loopRules`/`renderNode`/`payloadDir` come from the caller
@@ -50,6 +50,13 @@ async function create({
   // so whatever can reach this port owns the instance. One entry per host interface the caller
   // opted into; Docker supports binding the same container port to several host interfaces.
   const PortBindings = { '5555/tcp': bindHosts.map((HostIp) => ({ HostIp, HostPort: String(adbPort) })) };
+
+  // Fork-storm containment net (instanceCgroup.DEFAULT_PIDS_LIMIT): applied to EVERY instance,
+  // unlike the opt-in limits above. Docker's PidsLimit uses -1 for "no ceiling", which is what
+  // pidsLimit === 0 (explicit opt-out) means. Privileged instances carry it on their own
+  // HostConfig (below); unprivileged ones get it on the parent slice via instanceCgroup instead.
+  const resolvedPids = require('./instanceCgroup').resolvePidsLimit(pidsLimit);
+  const pidsHostConfig = resolvedPids === 0 ? -1 : resolvedPids;
 
   let createConfig;
   if (unprivileged) {
@@ -100,6 +107,8 @@ async function create({
         ...(cpusetCpus ? { CpusetCpus: cpusetCpus } : {}),
         // #81: a real CPU quota (cores), separate from the cpuset's "which cores".
         ...(cpus ? { NanoCpus: Math.round(cpus * 1e9) } : {}),
+        // The fork-storm containment net (see `resolvedPids` above). Always set, not opt-in.
+        PidsLimit: pidsHostConfig,
       },
       ExposedPorts: { '5555/tcp': {} },
     };
@@ -114,7 +123,9 @@ async function create({
 // CpusetCpus on a container that already exists, no stop/recreate needed.
 // #39: `swapMb` is the instance's swap (0 = none); give it whenever memoryMb is given, since
 // MemorySwap is always rewritten together with Memory.
-async function updateResources(containerId, { memoryMb, swapMb, cpusetCpus, cpus }) {
+async function updateResources(containerId, {
+  memoryMb, swapMb, cpusetCpus, cpus, pidsLimit,
+}) {
   const update = {};
   if (memoryMb) {
     update.Memory = limitBytes(memoryMb);
@@ -133,6 +144,11 @@ async function updateResources(containerId, { memoryMb, swapMb, cpusetCpus, cpus
   // only pins WHICH cores, this caps HOW MUCH. For an unprivileged (#70) instance this is written on
   // the parent slice by the helper instead (see instanceCgroup), same as Memory/CpusetCpus.
   if (cpus) update.NanoCpus = Math.round(cpus * 1e9);
+  // Live override of the fork-storm net. Only when explicitly given (the default is applied at
+  // create time, so an update that does not mention it leaves the ceiling untouched). -1 = no
+  // ceiling, which is pidsLimit === 0's meaning. For an unprivileged (#70) instance this is
+  // written on the parent slice by the helper instead, like Memory/CpusetCpus (see instanceCgroup).
+  if (pidsLimit !== undefined && pidsLimit !== null) update.PidsLimit = pidsLimit === 0 ? -1 : pidsLimit;
   if (Object.keys(update).length === 0) return;
   await docker.getContainer(containerId).update(update);
 }
