@@ -294,13 +294,16 @@ const DEVICE_CGROUP_RULE_RE = /^([cb]) (\d+):(\d+|\*) ([rwm]+)$/;
 
 // NetworkMode: block only the two modes that break the container boundary -- `host` (shares the
 // host's network namespace) and `container:<id>`/`ns:<path>` (joins another's). bridge / none /
-// default / a named network (the #71 isolated instance net) are fine; the proxy separately refuses
-// network *creation*, so the forge can only ever attach to a network that already exists.
-function networkModeAllowed(mode) {
+// default (Docker's built-ins) are fine. Any OTHER value is a NAMED network: allowed only if it is
+// one of the forge's own (`allowedNetworks` -- the #71 isolated instance net, passed by the proxy
+// from its env). Before (GHSA-7g32 A-02) any existing network was accepted, so an instance could be
+// attached to another stack's network and reach its services; now it can only join the forge's own.
+function networkModeAllowed(mode, allowedNetworks = []) {
   const m = String(mode == null ? '' : mode);
+  if (m === '' || m === 'bridge' || m === 'none' || m === 'default') return true;
   if (m === 'host') return false;
   if (m.startsWith('container:') || m.startsWith('ns:')) return false;
-  return true;
+  return allowedNetworks.includes(m);
 }
 
 // A SecurityOpt entry that WEAKENS confinement (turns a profile off). The sandbox only ever sends a
@@ -312,6 +315,50 @@ function securityOptWeakens(opt) {
     || s === 'label=disable' || s === 'label:disable'
     || s === 'systempaths=unconfined'
     || s === 'no-new-privileges=false' || s === 'no-new-privileges:false';
+}
+
+// Recursively sort object keys so two JSON texts that differ only in key order / whitespace compare
+// equal. Used to pin the seccomp profile by VALUE (A-01).
+function canonicalJson(v) {
+  if (Array.isArray(v)) return v.map(canonicalJson);
+  if (v && typeof v === 'object') {
+    return Object.keys(v).sort().reduce((o, k) => { o[k] = canonicalJson(v[k]); return o; }, {});
+  }
+  return v;
+}
+function seccompEquals(a, b) {
+  const sa = String(a).trim();
+  const sb = String(b).trim();
+  if (sa === sb) return true;
+  try { return JSON.stringify(canonicalJson(JSON.parse(sa))) === JSON.stringify(canonicalJson(JSON.parse(sb))); }
+  catch { return false; }
+}
+
+// A-01: pin SecurityOpt to exactly what the instance sandbox sends when the proxy knows the expected
+// profiles. seccomp must be the KNOWN instance profile (by value, not merely "not unconfined" --
+// GHSA-7g32 A-01: the old denylist accepted a profile whose own defaultAction was SCMP_ACT_ALLOW),
+// apparmor the known profile name, no-new-privileges only true. Any other SecurityOpt (an unknown
+// key, a different profile) is refused. Returns an error string or null. Only called when at least
+// one expected value is configured; the unconfined denylist (securityOptWeakens) is the floor below.
+function securityOptError(opt, { expectedSeccomp = null, expectedApparmor = null } = {}) {
+  const raw = String(opt);
+  const eq = raw.indexOf('=');
+  const co = raw.indexOf(':');
+  const sep = eq === -1 ? co : (co === -1 ? eq : Math.min(eq, co));
+  const key = (sep === -1 ? raw : raw.slice(0, sep)).trim().toLowerCase();
+  const val = sep === -1 ? '' : raw.slice(sep + 1);
+  if (key === 'no-new-privileges') {
+    return /^(true|1)$/i.test(val.trim()) ? null : 'SecurityOpt no-new-privileges must be true';
+  }
+  if (key === 'seccomp') {
+    if (expectedSeccomp == null) return null;
+    return seccompEquals(val, expectedSeccomp) ? null : 'SecurityOpt seccomp is not the expected instance profile';
+  }
+  if (key === 'apparmor') {
+    if (expectedApparmor == null) return null;
+    return val.trim() === String(expectedApparmor).trim() ? null : `SecurityOpt apparmor ${JSON.stringify(val.slice(0, 40))} is not the expected profile`;
+  }
+  return `SecurityOpt ${JSON.stringify(raw.slice(0, 40))} is not allowed`;
 }
 
 // A PortBindings HostIp must be a specific address, never "all interfaces" ('', 0.0.0.0, ::).
@@ -337,7 +384,7 @@ function deviceCgroupRuleAllowed(rule, allowedMajors = DEFAULT_ALLOWED_DEVICE_MA
 // { ok, errors, body } where body has the ownership label forced on (the forge cannot create an
 // unlabelled container to dodge scoping). The one thing never negotiable: no privileged container,
 // no host namespace, no docker-socket bind -- the wall.
-function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allowedDeviceMajors = DEFAULT_ALLOWED_DEVICE_MAJORS } = {}) {
+function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allowedDeviceMajors = DEFAULT_ALLOWED_DEVICE_MAJORS, allowedNetworks = [], expectedSeccomp = null, expectedApparmor = null } = {}) {
   const errors = [];
   const spec = body && typeof body === 'object' ? body : {};
   const host = spec.HostConfig && typeof spec.HostConfig === 'object' ? spec.HostConfig : {};
@@ -364,7 +411,7 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
       && !/^redroid-forge-[\w.-]+\.slice$/.test(String(host.CgroupParent))) {
     errors.push(`CgroupParent ${JSON.stringify(host.CgroupParent)} is not allowed (must be a redroid-forge-<id>.slice)`);
   }
-  if (host.NetworkMode != null && !networkModeAllowed(host.NetworkMode)) {
+  if (host.NetworkMode != null && !networkModeAllowed(host.NetworkMode, allowedNetworks)) {
     errors.push(`NetworkMode ${JSON.stringify(host.NetworkMode)} is not allowed (host/container network namespaces are refused)`);
   }
 
@@ -372,7 +419,14 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
     if (!ALLOWED_CAPS.has(String(cap))) errors.push(`CapAdd ${JSON.stringify(cap)} is not on the allowlist`);
   }
   for (const opt of host.SecurityOpt || []) {
-    if (securityOptWeakens(opt)) errors.push(`SecurityOpt ${JSON.stringify(String(opt).slice(0, 32))} weakens confinement and is not allowed`);
+    if (securityOptWeakens(opt)) {
+      errors.push(`SecurityOpt ${JSON.stringify(String(opt).slice(0, 32))} weakens confinement and is not allowed`);
+      continue;
+    }
+    if (expectedSeccomp != null || expectedApparmor != null) {
+      const e = securityOptError(opt, { expectedSeccomp, expectedApparmor });
+      if (e) errors.push(e);
+    }
   }
   for (const dev of host.Devices || []) {
     if (!deviceHostPathAllowed(dev && dev.PathOnHost)) errors.push(`Devices host path ${JSON.stringify(dev && dev.PathOnHost)} is not on the allowlist`);
@@ -434,5 +488,5 @@ module.exports = {
   bindHostSource, pathUnderPrefix, validateCreateSpec, validateExecSpec,
   CONTAINER_OWNED_ACTIONS, EXEC_OWNED_ACTIONS,
   ALLOWED_TOP_KEYS, ALLOWED_HOSTCONFIG_KEYS, ALLOWED_CAPS, DEFAULT_ALLOWED_DEVICE_MAJORS,
-  networkModeAllowed, securityOptWeakens, deviceHostPathAllowed, deviceCgroupRuleAllowed, portHostIpAllowed,
+  networkModeAllowed, securityOptWeakens, securityOptError, seccompEquals, deviceHostPathAllowed, deviceCgroupRuleAllowed, portHostIpAllowed,
 };

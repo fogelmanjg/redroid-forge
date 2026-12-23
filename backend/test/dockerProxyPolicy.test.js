@@ -240,15 +240,52 @@ test('wall: unknown top-level and HostConfig keys are refused (PidMode, Networki
   }
 });
 
-test('wall: NetworkMode host / container-join refused; bridge, none and a named net allowed', () => {
+test('wall: NetworkMode host / container-join refused; built-ins always allowed', () => {
   for (const bad of ['host', 'container:abc123', 'ns:/proc/1/ns/net']) {
     assert.equal(policy.networkModeAllowed(bad), false, bad);
   }
-  for (const ok of ['', 'bridge', 'default', 'none', 'redroid-forge-net', 'redroid-forge-net-dev']) {
+  for (const ok of ['', 'bridge', 'default', 'none']) {
     assert.equal(policy.networkModeAllowed(ok), true, ok);
   }
   const r = policy.validateCreateSpec({ HostConfig: { NetworkMode: 'host' } }, { allowedBindPrefixes: PREFIXES });
   assert.equal(r.ok, false);
+});
+
+test('A-02: a named network is allowed only if it is one of the forge\'s own', () => {
+  // without an allowlist, only the built-ins pass -- not an arbitrary existing network.
+  assert.equal(policy.networkModeAllowed('redroid-forge-net'), false);
+  assert.equal(policy.networkModeAllowed('otro-stack_default'), false);
+  // with the forge's own network on the allowlist, it passes; another stack's does not.
+  const nets = ['redroid-forge-net-dev'];
+  assert.equal(policy.networkModeAllowed('redroid-forge-net-dev', nets), true);
+  assert.equal(policy.networkModeAllowed('otro-stack_default', nets), false);
+  // end-to-end through validateCreateSpec
+  const opts = { allowedBindPrefixes: PREFIXES, allowedNetworks: ['redroid-forge-net-dev'] };
+  assert.equal(policy.validateCreateSpec({ HostConfig: { NetworkMode: 'redroid-forge-net-dev' } }, opts).ok, true);
+  assert.equal(policy.validateCreateSpec({ HostConfig: { NetworkMode: 'otro-stack_default' } }, opts).ok, false);
+});
+
+test('A-01: when configured, SecurityOpt is pinned to the known instance profiles', () => {
+  const SECCOMP = JSON.stringify({ defaultAction: 'SCMP_ACT_ERRNO', syscalls: [{ names: ['read'], action: 'SCMP_ACT_ALLOW' }] });
+  const opts = {
+    allowedBindPrefixes: PREFIXES, allowedNetworks: ['redroid-forge-net-dev'],
+    expectedSeccomp: SECCOMP, expectedApparmor: 'redroid-forge-instance-setup',
+  };
+  const create = (so) => policy.validateCreateSpec({ HostConfig: { SecurityOpt: so } }, opts).ok;
+  // the real instance profile + apparmor + no-new-privileges passes (key order / whitespace tolerated)
+  const reformatted = JSON.stringify(JSON.parse(SECCOMP), null, 2);
+  assert.equal(create([`seccomp=${reformatted}`, 'apparmor=redroid-forge-instance-setup', 'no-new-privileges:true']), true);
+  // a profile whose OWN default is permissive (the A-01 PoC) is refused even though it is not literally "unconfined"
+  assert.equal(create([`seccomp=${JSON.stringify({ defaultAction: 'SCMP_ACT_ALLOW' })}`]), false);
+  assert.equal(policy.seccompEquals(reformatted, SECCOMP), true);
+  // wrong apparmor, and any unknown SecurityOpt key, are refused
+  assert.equal(create(['apparmor=otro']), false);
+  assert.equal(create(['label=user:foo']), false);
+  // the VA-API sidecar (only no-new-privileges) still passes
+  assert.equal(create(['no-new-privileges:true']), true);
+  // without the pin configured, behaviour is the old denylist (compat): an arbitrary profile passes
+  const noPin = { allowedBindPrefixes: PREFIXES };
+  assert.equal(policy.validateCreateSpec({ HostConfig: { SecurityOpt: [`seccomp=${JSON.stringify({ defaultAction: 'SCMP_ACT_ALLOW' })}`] } }, noPin).ok, true);
 });
 
 test('wall: CgroupnsMode host refused; private/empty allowed', () => {
@@ -324,7 +361,7 @@ test('wall: a realistic unprivileged sandbox create spec passes end to end', () 
       NetworkMode: 'redroid-forge-net-dev',
     },
   };
-  const r = policy.validateCreateSpec(spec, { allowedBindPrefixes: ['/dev', '/srv/redroid-forge/assets'], ownerId: 'dev' });
+  const r = policy.validateCreateSpec(spec, { allowedBindPrefixes: ['/dev', '/srv/redroid-forge/assets'], ownerId: 'dev', allowedNetworks: ['redroid-forge-net-dev'] });
   assert.equal(r.ok, true, r.errors.join('; '));
   assert.equal(r.body.Labels['redroid-forge.owned'], '1');
   assert.equal(r.body.Labels['redroid-forge.owner'], 'dev');

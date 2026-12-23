@@ -33,6 +33,8 @@ const { execFile } = require('child_process');
 // Pure functions only (slicePath, limitValues) -- same code the forge and its tests use, so the
 // slice path and the cgroup-v2 values can never drift between the two sides.
 const instanceCgroup = require('../backend/src/lib/instanceCgroup');
+// Single source of truth for the instance seccomp file name + apparmor profile the proxy pins to.
+const instanceSandbox = require('../backend/src/lib/instanceSandbox');
 // #71 piece 1: the pure firewall half (rule builders, config render, re-validators) + the I/O half
 // (runs fwknopd + iptables). This helper is the only place either runs now; the forge delegates.
 const fw = require('../backend/src/lib/fwknopFirewall');
@@ -498,6 +500,24 @@ function envList(name) {
 function startDockerProxy() {
   const listenPath = process.env.REDROID_FORGE_DOCKER_PROXY_SOCK;
   if (!listenPath) return null;
+  // The networks an instance may be attached to: the proxy's own env, else the forge's configured
+  // instance network (GHSA-7g32 A-02). bridge/none/default are always fine; any OTHER named network
+  // must be on this list.
+  const allowedNetworks = envList('REDROID_FORGE_DOCKER_PROXY_NETWORKS');
+  const instNet = (process.env.REDROID_FORGE_INSTANCE_NETWORK || '').trim();
+  if (!allowedNetworks.length && instNet) allowedNetworks.push(instNet);
+  // The seccomp profile the proxy pins SecurityOpt to (GHSA-7g32 A-01). Read from the host asset dir;
+  // if it is not readable the pin degrades to the unconfined denylist (safe, just weaker) -- say so.
+  const expectedApparmor = process.env.REDROID_FORGE_INSTANCE_APPARMOR_PROFILE || instanceSandbox.PROFILE_SETUP;
+  let expectedSeccomp = null;
+  const assetDirHost = process.env.REDROID_FORGE_SANDBOX_ASSET_DIR_HOST || process.env.REDROID_FORGE_SANDBOX_ASSET_DIR;
+  if (assetDirHost) {
+    try { expectedSeccomp = fs.readFileSync(path.join(assetDirHost, instanceSandbox.SECCOMP_FILE), 'utf8'); }
+    catch { /* fall through to the warning */ }
+  }
+  if (!expectedSeccomp) {
+    log('docker-proxy: instance seccomp profile not readable -- SecurityOpt seccomp is NOT pinned (set REDROID_FORGE_SANDBOX_ASSET_DIR_HOST)');
+  }
   const proxy = createDockerProxy({
     realSocketPath: process.env.REDROID_FORGE_DOCKER_REAL_SOCK || '/var/run/docker.sock',
     listenPath,
@@ -507,6 +527,9 @@ function startDockerProxy() {
     // Transition only: container-name prefixes accepted as ownership for containers created before
     // the label existed (e.g. right after an upgrade, until the migrator stamps them).
     allowedNamePrefixes: envList('REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES'),
+    allowedNetworks,
+    expectedSeccomp,
+    expectedApparmor,
     log: (m) => log(`docker-proxy: ${m}`),
   });
   proxy.start()

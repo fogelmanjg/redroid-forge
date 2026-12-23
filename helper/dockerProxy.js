@@ -76,6 +76,9 @@ function createDockerProxy({
   allowedVolumePrefixes = [],
   ownerId = '',
   allowedNamePrefixes = [],
+  allowedNetworks = [],
+  expectedSeccomp = null,
+  expectedApparmor = null,
   log = () => {},
 } = {}) {
   // A plain, non-streaming GET against the real daemon, for ownership lookups. Resolves parsed JSON
@@ -211,7 +214,7 @@ function createDockerProxy({
         try { raw = await readBody(client, leftover, len); } catch { deny(client, 400, 'incomplete body'); return; }
         let body;
         try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { deny(client, 400, 'create body is not JSON'); return; }
-        const result = policy.validateCreateSpec(body, { allowedBindPrefixes, ownerId });
+        const result = policy.validateCreateSpec(body, { allowedBindPrefixes, ownerId, allowedNetworks, expectedSeccomp, expectedApparmor });
         if (!result.ok) {
           log(`DENY ${parsed.method} ${parsed.url} -- ${result.errors.join('; ')}`);
           deny(client, 403, result.errors.join('; '));
