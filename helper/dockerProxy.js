@@ -239,9 +239,13 @@ function createDockerProxy({
           deny(client, 403, result.errors.join('; '));
           return;
         }
-        // Forward the body unchanged (no rewrite, unlike create's forced label).
+        // Forward a RE-SERIALIZED body (like create), never the original bytes: validateExecSpec has
+        // refused case-colliding keys, so the daemon parses exactly what was checked -- no lexical
+        // gap between this check and Docker's Go decoder.
+        const newBody = Buffer.from(JSON.stringify(result.body));
+        const head = buildHead(parsed, { 'content-length': newBody.length });
         log(`ALLOW ${parsed.method} ${parsed.url} (exec, validated)`);
-        forward(client, buildHead(parsed), raw, { streamClientBody: false });
+        forward(client, head, newBody, { streamClientBody: false });
         return;
       }
 

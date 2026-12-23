@@ -38,6 +38,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 - **The privileged helper installs to a root-owned directory outside the forge checkout.** New `helper/install-helper.sh` copies the helper, the pure backend libs it imports and the instance sandbox assets into `/opt/redroid-forge-helper` (root-owned) and generates a hardened unit (`ProtectSystem=strict`, among others), so the code that root runs no longer lives in a directory the forge (or a malicious instance binding it) can write. The forge's self-update re-copies the trusted code from the freshly pulled checkout.
 - **The proxy's allowed bind prefixes are narrowed to the exact paths a legit instance mounts** (`/dev/binderfs/`, the VA-API socket dir, and the two per-instance data subdirs) instead of `/dev` + the whole repo. A bind of anything else — including the helper's own code or arbitrary `/dev` nodes — is refused.
 
+> **Known criticals still open in 1.6.10 (closed in 1.6.11).** This hardening pass did **not** include the Go/JS decoder-divergence fixes. In walled mode three vectors still reached host root: a privileged exec via a miscased key (`{"privileged":true}`), a case-colliding key in a nested object (e.g. `Devices: [{PathOnHost, pathOnHost}]`), and a `..` segment in a bind source (`/dev/binderfs/../../etc`). Do not run 1.6.10 as a walled forge; use 1.6.11.
+
+## [1.6.11] - 2026-12-23
+
+### Security
+- **The Docker filtering proxy now canonicalises every create/exec body before it validates and forwards it.** Docker's server decodes JSON with Go's `encoding/json`, which matches object keys case-insensitively and lets the last colliding key win; a JS validator does not. The proxy now (1) refuses any body with keys that fold to the same name at any depth — never something the forge sends, and the signal of a decoder-divergence trick (e.g. `Devices: [{PathOnHost: <allowed>, pathOnHost: <evil>}]`); (2) checks the exec `Privileged` flag case-insensitively, so `{"privileged":true}` is caught like `Privileged`; (3) forwards a **re-serialised** body for exec as it already did for create, never the original bytes, so the daemon parses exactly what was checked; and (4) refuses a `..` segment in any bind source or device host path (a raw prefix check would otherwise accept `/dev/../etc`). One regression test per vector. (Closes the criticals left open in 1.6.10.)
+
 ## [1.6.9] - 2026-12-23
 
 ### Added
