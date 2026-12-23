@@ -190,11 +190,21 @@ root". La forja sigue funcionando (degradada) si el ayudante no está, y en un h
 instalaste corrés el modo legacy privilegiado (el override `prod-privileged`). `redroid` pelado no
 tiene ningún broker de este tipo.
 
-Más allá de ese ayudante, redroid-forge **no** instala paquetes en el host, no edita archivos de
-`/etc`, no crea usuarios ni toca sudoers. La página Doctor te muestra el comando exacto cuando falta
-algo en el host; nunca corre `apt` ni cambia la configuración del host por vos. (Dos módulos opcionales,
-solo para NVIDIA o experimentales, `nvenc` y `venus3d`, necesitan un daemon auxiliar en el host: el
-Doctor muestra la unidad de systemd y los comandos, y los instalás vos, o no.)
+**Lo que el ayudante deja en el host** (para que nada acá sea una sorpresa): la unidad de systemd en
+`/etc/systemd/system` (una por forge); su código instalado en `/opt/redroid-forge-helper` (propiedad de
+root, fuera del checkout del forge — `helper/install-helper.sh` lo pone ahí para que un forge
+comprometido no pueda reescribir el código que corre root, GHSA-7g32 A-03); el directorio de sockets de
+runtime `/run/redroid-forge`; su propio directorio de estado escribible (el override de puertos de
+forge-republish, las llaves/config de fwknop); las cadenas de **iptables** que instala (la cadena de
+aislamiento de instancias por forge, la cadena de ADB de fwknop, la cadena del launcher); cualquier
+**módulo de kernel** que `modprobe`a (p. ej. `mac80211_hwsim`); y el log de self-update bajo el
+directorio de datos del forge. El instalador escribe la unidad en `/etc/systemd/system` y corre
+`systemctl`, y el self-update del forge re-ejecuta el instalador para refrescar ese código — esos son
+los cambios al host que hace el modelo endurecido. Más allá de esto, redroid-forge **no** instala
+paquetes, no crea usuarios ni toca sudoers; la página Doctor te muestra el comando exacto cuando falta
+algo en el host y nunca corre `apt` por vos. (Dos módulos opcionales, solo para NVIDIA o experimentales,
+`nvenc` y `venus3d`, necesitan un daemon auxiliar en el host: el Doctor muestra la unidad de systemd y
+los comandos, y los instalás vos, o no.)
 
 ## Qué descarga, y de dónde
 

@@ -5,8 +5,13 @@
 # (#71 piece 4) running the Docker filtering proxy the forge talks to instead of the raw Docker
 # socket -- so the forge never holds root-equivalent Docker access.
 #
-# This file is a TEMPLATE. Copy it and adjust the deployment-specific values marked below
-# (<REPO>, the node binary, the Environment paths, and the Docker-proxy block), then:
+# PREFER helper/install-helper.sh: it copies the helper to a ROOT-OWNED dir OUTSIDE the forge
+# checkout (so a compromised forge cannot rewrite the code root runs -- GHSA-7g32 A-03) and GENERATES
+# a hardened unit (ProtectSystem=strict, narrowed BIND_PREFIXES, the A-02 network allowlist). This
+# file is a REFERENCE of what that unit looks like, and the fallback for a by-hand install.
+#
+# By hand (NOT recommended -- loses the A-03 relocation): copy it, adjust the deployment-specific
+# values marked below (<REPO>, the node binary, the Environment paths, and the Docker-proxy block):
 #   sudo cp helper/redroid-forge-helper.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now redroid-forge-helper
 #   systemctl status redroid-forge-helper      # -> "listening on /run/redroid-forge/helper.sock"
@@ -24,8 +29,11 @@
 #             reach Docker at all (ENOENT on docker-proxy.sock). Set:
 #               - OWNER_ID: the forge's configured owner id (dev vs prod deployment). The proxy
 #                 scopes every Docker op to containers it owns.
-#               - BIND_PREFIXES: the only host paths a legit instance binds -- /dev plus your <REPO>
-#                 (whose data dir holds the per-instance volumes/meminfo files). Deny-all otherwise.
+#               - BIND_PREFIXES: ONLY the host paths a legit instance binds -- `/dev/binderfs/`, the
+#                 VA-API socket dir (`/dev/vaapi-helper[-dev]`), and the two per-instance data
+#                 subdirs (`<REPO>/backend/data/sandbox-assets`, `<REPO>/backend/data/meminfo-fix`).
+#                 NEVER `/dev` (too broad) or `<REPO>` whole (its code is what the root helper runs).
+#                 Deny-all otherwise. install-helper.sh computes this for you.
 #             A fully privileged forge (legacy) does not use the proxy, but setting it is harmless.
 
 [Unit]
@@ -52,8 +60,10 @@ Environment=REDROID_FORGE_DOCKER_PROXY_SOCK=/run/redroid-forge/docker-proxy.sock
 Environment=REDROID_FORGE_DOCKER_REAL_SOCK=/var/run/docker.sock
 Environment=REDROID_FORGE_DOCKER_PROXY_OWNER_ID=dev
 Environment=REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES=redroid-,redroid-forge-
-Environment=REDROID_FORGE_DOCKER_PROXY_BIND_PREFIXES=/dev,/opt/redroid-forge
+Environment=REDROID_FORGE_DOCKER_PROXY_BIND_PREFIXES=/dev/binderfs/,/dev/vaapi-helper,/opt/redroid-forge/backend/data/sandbox-assets,/opt/redroid-forge/backend/data/meminfo-fix
 Environment=REDROID_FORGE_DOCKER_PROXY_VOLUME_PREFIXES=redroid-forge-
+# The forge's own instance network (A-02): any OTHER named network is refused.
+Environment=REDROID_FORGE_DOCKER_PROXY_NETWORKS=redroid-forge-net
 # Absolute node path (see note above) + the helper entrypoint under <REPO>.
 ExecStart=/usr/bin/node /opt/redroid-forge/helper/redroid-forge-helper.js
 Restart=on-failure
@@ -77,6 +87,10 @@ RuntimeDirectoryPreserve=yes
 # container netns as root, so a private netns bought little isolation in practice.
 NoNewPrivileges=true
 PrivateNetwork=false
+# Whole filesystem read-only except ReadWritePaths below (GHSA-7g32: harden the root helper). /sys/fs/
+# cgroup stays writable via ProtectControlGroups=false; apparmor_parser writes securityfs under /sys,
+# which ProtectSystem does not cover.
+ProtectSystem=strict
 ProtectHome=read-only
 # The helper writes its own generated config to helper/state (the ports override from
 # forge-republish, #71 piece 4) and self-update's log/result to backend/data/self-update

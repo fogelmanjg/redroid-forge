@@ -181,11 +181,19 @@ surface than "the whole forge is root". The forge keeps working (degraded) if th
 and on a host where you have not installed it, you run the legacy privileged mode instead (the
 `prod-privileged` override). Plain `redroid` has no such broker at all.
 
-Beyond that helper, redroid-forge does **not** install packages on the host, edit files in `/etc`,
-create users or touch sudoers. The Doctor page tells you the exact command when something on the host is
-missing; it never runs `apt` or changes host configuration for you. (Two optional, NVIDIA-only or
-experimental modules, `nvenc` and `venus3d`, need a helper daemon on the host: the Doctor shows the
-systemd unit and commands, and you install them yourself, or not.)
+**What the helper leaves on the host** (so nothing here is a surprise): the systemd unit in
+`/etc/systemd/system` (one per forge); its installed code in `/opt/redroid-forge-helper` (root-owned,
+outside the forge checkout — `helper/install-helper.sh` puts it there so a compromised forge cannot
+rewrite the code root runs, GHSA-7g32 A-03); the runtime socket dir `/run/redroid-forge`; the helper's
+own writable state dir (the forge-republish ports override, fwknop keys/config); the **iptables**
+chains it installs (the per-forge instance-isolation chain, the fwknop ADB chain, the launcher chain);
+any **kernel modules** it `modprobe`s (e.g. `mac80211_hwsim`); and the self-update log under the
+forge's data dir. The installer writes the unit into `/etc/systemd/system` and runs `systemctl`, and
+the forge's self-update re-runs the installer to refresh that code — those are the host changes the
+hardened model makes. Beyond this, redroid-forge does **not** install packages, create users or touch
+sudoers; the Doctor page prints the exact command when something on the host is missing and never runs
+`apt` for you. (Two optional, NVIDIA-only or experimental modules, `nvenc` and `venus3d`, need a helper
+daemon on the host: the Doctor shows the systemd unit and commands, and you install them yourself, or not.)
 
 ## What it downloads, and from where
 

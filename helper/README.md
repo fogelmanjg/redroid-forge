@@ -1,16 +1,26 @@
 # redroid-forge privileged helper (#71)
 
 The forge's own container is meant to **stop being root-equivalent** on the host (see
-[`SECURITY.md`](../SECURITY.md) and issue #71). The root operations it genuinely needs are split
-out into small, separate pieces that accept only a **closed** list of operations and validate every
-one again on their side. This is that piece for the two root operations an **unprivileged instance**
-(#70) needs the host for:
+[`SECURITY.md`](../SECURITY.md) and issue #71): instead of handing the forge host root, every root
+operation it needs is a **named, closed, self-validating op** on this helper, which re-checks every
+field itself and never trusts the caller. The set is closed, but it is **not small** — a hardened
+forge delegates a fair amount of host work here. The op families, and the host facility each touches:
 
-| op | what it does |
-|----|--------------|
-| `apply-limits` | writes the real `memory.max` / `memory.swap.max` / `cpuset.cpus` on an instance's parent cgroup slice (`redroid-forge-<hex>.slice`), which lives above the instance's own cgroup namespace so it cannot be raised from inside. The forge's container sees `/sys/fs/cgroup` read-only; this helper, on the host, writes it. |
-| `load-apparmor` | `apparmor_parser -r` on the two instance profiles, so a container can be created referencing them by name. |
-| `ping` | liveness / protocol version (used by Doctor). |
+| op family | what it does on the host |
+|-----------|--------------------------|
+| `apply-limits` | writes `memory.max` / `memory.swap.max` / `cpuset.cpus` / `cpu.max` on an instance's parent cgroup slice (`redroid-forge-<hex>.slice`), above the instance's own cgroup namespace so it cannot be raised from inside. |
+| `load-apparmor` | `apparmor_parser -r` on the two fixed instance profiles. |
+| `fwknopd-ensure`, `fw-*` | runs the `fwknopd` SPA daemon and manages the forge's own **iptables** firewall chain (knock-gated ADB, foreign/bypass detection). |
+| `launcher-fw-*` | opens/closes/sweeps **iptables** rules for the launcher-test port. |
+| `instance-isolation-ensure` | installs the per-forge **iptables** chain that isolates instances on the bridge (GHSA-qvwg / GHSA-7g32 M-02). |
+| `kmod-ensure`, `kmod-reload` | `modprobe` / reloads kernel modules (e.g. `mac80211_hwsim` for fake-WiFi). |
+| `hwsim-*` | moves `mac80211_hwsim` phys between **network namespaces** (`iw`, `ip`) for per-instance fake-WiFi. |
+| `binder-*` | checks/creates **binderfs** nodes under `/dev/binderfs`. |
+| `host-sysctl-enforce` | applies the host sysctls instances need. |
+| `instance-health-snapshot`, `instance-kill-helpers`, `instance-restart-system-server` | reads host cgroup/proc and signals an instance's processes (#81). |
+| `self-update-*`, `forge-republish` | runs `selfUpdate.sh` on the host (git pull / rebuild / recreate the forge, republish on new addresses) — the forge must not do this to itself (it would need the Docker socket). |
+| Docker filtering proxy | serves `docker-proxy.sock`; forwards only owned, policy-checked requests to the real Docker socket (see below). |
+| `ping` | liveness / protocol version (Doctor). |
 
 It listens on a unix socket (`/run/redroid-forge/helper.sock`, root-owned, `0660`). It imports only
 the **pure** path/value helpers from the forge's `instanceCgroup` (no network, no Docker, no backend
