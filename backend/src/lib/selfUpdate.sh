@@ -150,6 +150,29 @@ answers() {   # waits for the forge to answer on its port
     return 1
 }
 
+# After a healthy update, refresh the relocated privileged helper from the freshly pulled checkout
+# and restart it detached (GHSA-7g32 A-03: the helper runs root code from a root-owned install dir,
+# not the forge-writable checkout; after a git pull its code must be re-copied). Best-effort: the
+# forge is already updated and healthy, so a hiccup here must not fail or roll back the update -- it
+# is only logged. A no-op unless this deployment installed the helper via helper/install-helper.sh
+# (which leaves a self-describing .install-env in the install dir).
+refresh_helper() {
+    [ -n "${REDROID_FORGE_HELPER_INSTALL_DIR:-}" ] || return 0
+    envf="$REDROID_FORGE_HELPER_INSTALL_DIR/.install-env"
+    [ -f "$envf" ] || { log "helper refresh skipped: $envf not found"; return 0; }
+    # Run install-helper.sh (code copy + unit + restart) in a TRANSIENT unit a few seconds out. Two
+    # reasons it must not run inline here: (1) this script is a child of the helper unit, so it
+    # inherits ProtectSystem=strict and could not write /etc/systemd or create dirs in /opt; a
+    # transient unit started by PID1 is unconfined. (2) the installer restarts the helper, which would
+    # kill this in-flight script. Best-effort; the forge update already succeeded.
+    if systemd-run --quiet --on-active=3 --unit=redroid-forge-helper-refresh \
+        /bin/sh -c ". '$envf'; exec sh \"\$SRC_DIR/helper/install-helper.sh\"" >>"$LOG" 2>&1; then
+        log "privileged helper refresh scheduled (install-helper.sh, transient unit, ~3s)"
+    else
+        log "could not schedule the helper refresh (forge update is fine) -- re-run helper/install-helper.sh by hand"
+    fi
+}
+
 if [ "$ACTION" = recreate ]; then
     log "recreating the container"
     compose up -d --no-build --force-recreate "$SERVICE" >>"$LOG" 2>&1 || finish failed "docker compose up failed. See the log."
@@ -159,6 +182,7 @@ else
 fi
 
 if answers; then
+    [ "$ACTION" = update ] && refresh_helper
     finish ok "$( [ "$ACTION" = update ] && echo "updated from $FROM to $TO" || echo "$ACTION done at $TO" )"
 fi
 

@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# redroid-forge privileged helper installer (#71 / GHSA-7g32 A-03).
+#
+# Installs the helper to a ROOT-OWNED location OUTSIDE the forge's writable checkout, so a compromised
+# forge (or a malicious instance) cannot rewrite the code the root helper runs. The helper stays part
+# of this repo (it imports the forge's own pure policy modules, so the two can never disagree on what
+# is allowed); this script just copies the pieces it needs -- helper/ + backend/src/lib/ +
+# backend/assets/instance-sandbox/ (no npm deps, only Node builtins) -- into INSTALL_DIR and installs
+# a hardened systemd unit that runs from there.
+#
+# It is re-run on every update (idempotent): the forge's self-update git-pulls the checkout, then this
+# re-copies the trusted code and restarts the unit, so the running helper never lags the forge's
+# policy. The copy source is the git checkout (root/operator-written in the hardened posture, never
+# forge-writable), so copying from it is trusted.
+#
+# Usage (as root):
+#   REDROID_FORGE_PROXY_OWNER_ID=dev \
+#   NODE_BIN=/home/jgustavo/.nvm/versions/node/v20.20.2/bin/node \
+#     helper/install-helper.sh
+#
+# Env knobs (all optional except where noted; sensible defaults for a single dev forge):
+#   SRC_DIR          the checkout to copy FROM          (default: this script's repo root)
+#   INSTALL_DIR      root-owned install target          (default: /opt/redroid-forge-helper)
+#   UNIT_NAME        systemd unit file name             (default: redroid-forge-helper.service)
+#   NODE_BIN         absolute node path                 (default: `command -v node`)
+#   REDROID_FORGE_PROXY_OWNER_ID   forge owner id (dev/prod)          (default: dev)
+#   REDROID_FORGE_INSTANCE_NETWORK the forge's instance network name  (default: redroid-forge-net)
+#   VAAPI_DIR        the VA-API helper socket dir under /dev          (default: /dev/vaapi-helper)
+#   BIND_DATA_DIR    the forge data dir holding per-instance binds    (default: SRC_DIR/backend/data)
+#   HELPER_ADB_RANGE / HELPER_FWKNOP_CHAIN   multi-forge knobs (optional; omitted if unset)
+#   NO_RESTART=1     install the files + unit but do not restart (for staged rollouts)
+set -euo pipefail
+
+die() { echo "install-helper: $*" >&2; exit 1; }
+[ "$(id -u)" = "0" ] || die "run as root (sudo)"
+
+SRC_DIR="${SRC_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+INSTALL_DIR="${INSTALL_DIR:-/opt/redroid-forge-helper}"
+UNIT_NAME="${UNIT_NAME:-redroid-forge-helper.service}"
+NODE_BIN="${NODE_BIN:-$(command -v node || true)}"
+OWNER_ID="${REDROID_FORGE_PROXY_OWNER_ID:-dev}"
+INSTANCE_NETWORK="${REDROID_FORGE_INSTANCE_NETWORK:-redroid-forge-net}"
+VAAPI_DIR="${VAAPI_DIR:-/dev/vaapi-helper}"
+BIND_DATA_DIR="${BIND_DATA_DIR:-$SRC_DIR/backend/data}"
+
+[ -n "$NODE_BIN" ] && [ -x "$NODE_BIN" ] || die "NODE_BIN is not an executable node path (got '$NODE_BIN'); set NODE_BIN="
+[ -f "$SRC_DIR/helper/redroid-forge-helper.js" ] || die "SRC_DIR '$SRC_DIR' is not a redroid-forge checkout"
+[ -f "$SRC_DIR/backend/assets/instance-sandbox/redroid-forge-instance.seccomp.json" ] || die "instance sandbox assets missing under SRC_DIR"
+
+# The only host paths a legitimate instance binds (GHSA-7g32 A-03/A-04): binder nodes, the VA-API
+# socket dir, and the two per-instance data subdirs. Deliberately NOT /dev (too broad) and NOT the
+# checkout root (its helper/ + backend/src/ are the code the root helper runs).
+BIND_PREFIXES="/dev/binderfs/,${VAAPI_DIR},${BIND_DATA_DIR}/sandbox-assets,${BIND_DATA_DIR}/meminfo-fix"
+
+echo "install-helper: SRC_DIR=$SRC_DIR -> INSTALL_DIR=$INSTALL_DIR (unit=$UNIT_NAME, owner=$OWNER_ID)"
+
+# 1. Copy the trusted code atomically: build a staging dir, then swap it in. Preserve the helper/ +
+#    backend/ layout so the helper's `require('../backend/src/lib/..')` resolves inside INSTALL_DIR.
+STAGE="${INSTALL_DIR}.new.$$"
+rm -rf "$STAGE"
+mkdir -p "$STAGE/helper" "$STAGE/backend/src/lib" "$STAGE/backend/assets"
+cp -a "$SRC_DIR/helper/." "$STAGE/helper/"
+cp -a "$SRC_DIR/backend/src/lib/." "$STAGE/backend/src/lib/"
+cp -a "$SRC_DIR/backend/assets/instance-sandbox" "$STAGE/backend/assets/"
+# the helper's writable state dir travels with the install (ports-override from forge-republish).
+mkdir -p "$STAGE/helper/state"
+# never ship the installer's own copy of test material or node_modules (there are none, but be safe).
+rm -rf "$STAGE/helper/"*.test.js "$STAGE/backend/src/lib/"*.test.js 2>/dev/null || true
+chown -R root:root "$STAGE"
+find "$STAGE" -type d -exec chmod 0755 {} +
+find "$STAGE" -type f -exec chmod 0644 {} +
+chmod 0700 "$STAGE/helper/state"
+
+if [ -d "$INSTALL_DIR" ]; then rm -rf "${INSTALL_DIR}.old"; mv "$INSTALL_DIR" "${INSTALL_DIR}.old"; fi
+mv "$STAGE" "$INSTALL_DIR"
+rm -rf "${INSTALL_DIR}.old"
+echo "install-helper: code installed at $INSTALL_DIR (root-owned, read-only to the forge)"
+
+# 2. Generate the hardened unit. ProtectSystem=strict makes the whole fs read-only except the few
+#    ReadWritePaths; INSTALL_DIR is writable only so this same script (run by the self-updater) can
+#    refresh the code -- the FORGE cannot reach it (root-owned, not mounted into the forge container).
+APPARMOR_DIR="$INSTALL_DIR/backend/assets/instance-sandbox"
+SELF_UPDATE_DIR="$BIND_DATA_DIR/self-update"
+UNIT_PATH="/etc/systemd/system/$UNIT_NAME"
+
+extra_env=""
+[ -n "${HELPER_ADB_RANGE:-}" ]   && extra_env+="Environment=REDROID_FORGE_HELPER_ADB_RANGE=${HELPER_ADB_RANGE}"$'\n'
+[ -n "${HELPER_FWKNOP_CHAIN:-}" ] && extra_env+="Environment=REDROID_FORGE_HELPER_FWKNOP_CHAIN=${HELPER_FWKNOP_CHAIN}"$'\n'
+
+if [ -f "$UNIT_PATH" ]; then cp -a "$UNIT_PATH" "${UNIT_PATH}.bak-$(date +%Y%m%d-%H%M%S)"; fi
+
+cat > "$UNIT_PATH" <<UNIT
+# redroid-forge privileged helper (#71). GENERATED by helper/install-helper.sh -- edit that, re-run.
+# Runs from a ROOT-OWNED copy outside the forge checkout (GHSA-7g32 A-03), hardened with
+# ProtectSystem=strict. See helper/README.md.
+[Unit]
+Description=redroid-forge privileged helper ($OWNER_ID) -- cgroup/apparmor/health + Docker filtering proxy
+Documentation=https://github.com/fogelmanjg/redroid-forge/blob/main/helper/README.md
+After=local-fs.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+Environment=REDROID_FORGE_HELPER_SOCK=/run/redroid-forge/helper.sock
+Environment=REDROID_FORGE_HELPER_APPARMOR_DIR=$APPARMOR_DIR
+Environment=REDROID_FORGE_DOCKER_PROXY_SOCK=/run/redroid-forge/docker-proxy.sock
+Environment=REDROID_FORGE_DOCKER_REAL_SOCK=/var/run/docker.sock
+Environment=REDROID_FORGE_DOCKER_PROXY_OWNER_ID=$OWNER_ID
+Environment=REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES=redroid-,redroid-forge-
+Environment=REDROID_FORGE_DOCKER_PROXY_BIND_PREFIXES=$BIND_PREFIXES
+Environment=REDROID_FORGE_DOCKER_PROXY_VOLUME_PREFIXES=redroid-forge-
+Environment=REDROID_FORGE_DOCKER_PROXY_NETWORKS=$INSTANCE_NETWORK
+Environment=REDROID_FORGE_INSTANCE_NETWORK=$INSTANCE_NETWORK
+# Lets selfUpdate.sh find and re-run this installer after a git pull (self-describing .install-env).
+Environment=REDROID_FORGE_HELPER_INSTALL_DIR=$INSTALL_DIR
+Environment=REDROID_FORGE_HELPER_UNIT=$UNIT_NAME
+${extra_env}ExecStart=$NODE_BIN $INSTALL_DIR/helper/redroid-forge-helper.js
+Restart=on-failure
+RestartSec=2
+User=root
+RuntimeDirectory=redroid-forge
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=true
+PrivateNetwork=false
+ProtectSystem=strict
+ProtectHome=read-only
+# Writable: the helper's own state (ports override), the forge's self-update log dir, and INSTALL_DIR
+# itself so the self-updater can refresh the code. ProtectControlGroups=false keeps /sys/fs/cgroup
+# writable (the slice-ceiling op needs it). apparmor_parser writes securityfs under /sys, unaffected.
+ReadWritePaths=$INSTALL_DIR $SELF_UPDATE_DIR
+ProtectControlGroups=false
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+echo "install-helper: unit written to $UNIT_PATH"
+echo "install-helper:   BIND_PREFIXES=$BIND_PREFIXES"
+
+# Self-describing reinstall params, so the forge's self-update can re-run THIS installer identically
+# after a git pull (helper/selfUpdate.sh refresh_helper), refreshing the trusted code + restarting.
+cat > "$INSTALL_DIR/.install-env" <<ENV
+SRC_DIR='$SRC_DIR'
+INSTALL_DIR='$INSTALL_DIR'
+UNIT_NAME='$UNIT_NAME'
+NODE_BIN='$NODE_BIN'
+REDROID_FORGE_PROXY_OWNER_ID='$OWNER_ID'
+REDROID_FORGE_INSTANCE_NETWORK='$INSTANCE_NETWORK'
+VAAPI_DIR='$VAAPI_DIR'
+BIND_DATA_DIR='$BIND_DATA_DIR'
+HELPER_ADB_RANGE='${HELPER_ADB_RANGE:-}'
+HELPER_FWKNOP_CHAIN='${HELPER_FWKNOP_CHAIN:-}'
+ENV
+chmod 0600 "$INSTALL_DIR/.install-env"
+
+systemctl daemon-reload
+if [ "${NO_RESTART:-}" = "1" ]; then
+  echo "install-helper: NO_RESTART=1 -- not restarting; run: systemctl restart $UNIT_NAME"
+  exit 0
+fi
+systemctl enable "$UNIT_NAME" >/dev/null 2>&1 || true
+systemctl restart "$UNIT_NAME"
+sleep 1
+if systemctl is-active --quiet "$UNIT_NAME"; then
+  echo "install-helper: $UNIT_NAME is active"
+else
+  echo "install-helper: WARNING $UNIT_NAME is not active -- check: journalctl -u $UNIT_NAME -n50" >&2
+  exit 1
+fi
