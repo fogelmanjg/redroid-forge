@@ -96,8 +96,14 @@ function gpuDevices(env = process.env, readdir = fs.readdirSync, dir = '/dev/dri
 //   container: null, or { running, fingerprint, owner } from its labels/state
 //   socketAnswers: someone listens on the socket path right now
 //   mine: this app's fingerprint; me: this app's container name
-// Returns 'reuse' | 'adopt' | 'replace' | 'create' | 'adopt-legacy'.
-function decide({ container, socketAnswers, mine, me }) {
+//   hasDevices: the host has at least one VA-API render node (or a forced DRM node) to give it
+// Returns 'reuse' | 'adopt' | 'replace' | 'create' | 'adopt-legacy' | 'skip' | 'remove-idle'.
+function decide({ container, socketAnswers, mine, me, hasDevices = true }) {
+  // No VA-API render node on this host: the daemon would open no GPU, log that it has "nothing to
+  // do" and exit -- and Docker's `restart: unless-stopped` would crash-loop it forever. Run none
+  // here. Tear down our OWN leftover container so the loop stops; never touch another forge's (same
+  // ownership rule as 'adopt' below), and there is nothing to create.
+  if (!hasDevices) return container && container.owner === me ? 'remove-idle' : 'skip';
   if (!container) {
     // A daemon without a container of its own: an older forge's in-process one. Adopted, never
     // replaced (unlinking its socket would leave it running but unreachable) -- same rule as before.
