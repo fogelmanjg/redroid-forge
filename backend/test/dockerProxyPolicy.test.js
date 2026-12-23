@@ -227,3 +227,24 @@ test('validateCreateSpec: a forged owned-label on a bad spec does not save it', 
   }, { allowedBindPrefixes: PREFIXES });
   assert.equal(r.ok, false);
 });
+
+// ---- exec: a privileged exec is refused (H-03) ------------------------------------------------
+
+test('decide: exec-create (POST /containers/{id}/exec) is owned AND body-validated', () => {
+  const v = policy.decide('POST', '/v1.43/containers/abc123/exec');
+  assert.equal(v.allow, true);
+  assert.equal(v.ownership, 'container');
+  assert.equal(v.validateExec, true);
+  // Starting the exec (POST /exec/{id}/start) stays an owned exec action, no body validation.
+  const start = policy.decide('POST', '/v1.43/exec/def456/start');
+  assert.equal(start.ownership, 'exec');
+  assert.ok(!start.validateExec);
+});
+
+test('validateExecSpec: Privileged:true is refused; a plain exec passes', () => {
+  assert.equal(policy.validateExecSpec({ Privileged: true, Cmd: ['sh'] }).ok, false);
+  assert.match(policy.validateExecSpec({ Privileged: true }).errors.join(' '), /privileged exec is not allowed/);
+  assert.equal(policy.validateExecSpec({ Cmd: ['sh'], AttachStdout: true, Tty: true, User: 'root' }).ok, true);
+  assert.equal(policy.validateExecSpec({ Privileged: false }).ok, true);
+  assert.equal(policy.validateExecSpec({}).ok, true);
+});

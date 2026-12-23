@@ -224,6 +224,24 @@ function createDockerProxy({
         return;
       }
 
+      if (verdict.validateExec) {
+        const len = Number(parsed.headers['content-length'] || 0);
+        let raw;
+        try { raw = await readBody(client, leftover, len); } catch { deny(client, 400, 'incomplete body'); return; }
+        let body;
+        try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { deny(client, 400, 'exec body is not JSON'); return; }
+        const result = policy.validateExecSpec(body);
+        if (!result.ok) {
+          log(`DENY ${parsed.method} ${parsed.url} -- ${result.errors.join('; ')}`);
+          deny(client, 403, result.errors.join('; '));
+          return;
+        }
+        // Forward the body unchanged (no rewrite, unlike create's forced label).
+        log(`ALLOW ${parsed.method} ${parsed.url} (exec, validated)`);
+        forward(client, buildHead(parsed), raw, { streamClientBody: false });
+        return;
+      }
+
       // Everything else: forward the head as-is (Connection: close forced) plus whatever body
       // bytes we already read, then splice. Streamed bodies (putArchive) and hijacks ride the pipe.
       log(`ALLOW ${parsed.method} ${parsed.url}${verdict.ownership ? ' (owned)' : ''}`);

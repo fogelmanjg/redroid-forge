@@ -26,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.9] - 2026-12-23
+
+### Security
+- **The filtering proxy now validates the exec-create body too.** `POST /containers/{id}/exec` was ownership-checked but its body was forwarded unvalidated, so a `Privileged: true` exec could run with all capabilities regardless of the instance's dropped-capability sandbox. A forge behind the proxy now refuses a privileged exec with a `403`; the rest of the exec body (command, env, tty, in-container user) is forwarded unchanged. New `validateExecSpec`; new tests.
+
 ## [1.6.8] - 2026-12-23
 
 ### Fixed
