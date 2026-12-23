@@ -363,6 +363,17 @@ test('validateCreateSpec: the ownership label is forced on, keeping the forge\'s
   assert.equal(r.body.Labels['redroid-forge.role'], 'instance');
 });
 
+test('M-01: PortBindings must name a specific host interface, not 0.0.0.0/empty', () => {
+  const bad = (ip) => policy.validateCreateSpec({ HostConfig: { PortBindings: { '5555/tcp': [{ HostIp: ip, HostPort: '5700' }] } } }, { allowedBindPrefixes: ['/dev'] }).ok;
+  assert.equal(bad('0.0.0.0'), false);
+  assert.equal(bad('::'), false);
+  assert.equal(bad(''), false);
+  assert.equal(bad('127.0.0.1'), true, 'loopback is fine');
+  assert.equal(bad('192.168.1.5'), true, 'a specific declared interface is fine');
+  assert.equal(policy.portHostIpAllowed('0.0.0.0'), false);
+  assert.equal(policy.portHostIpAllowed('100.73.0.22'), true);
+});
+
 test('validateCreateSpec: a forged owned-label on a bad spec does not save it', () => {
   // An attacker setting the label themselves still fails the bind check -- the label is not trust.
   const r = policy.validateCreateSpec({
