@@ -43,6 +43,15 @@ $$('.nav-group').forEach((btn) => btn.addEventListener('click', () => {
   switchTab(lastTabOfGroup[group] || (first && first.dataset.tab));
 }));
 
+// #105: Settings sub-tabs -- one form, three panels. Just toggle which panel is visible; the single
+// Save still submits every field (hidden inputs included), so switching tabs never drops an edit.
+// Its own data-attribute/class (not .tab-btn/data-tab) so the top-level nav handler above ignores it.
+$$('.settings-subnav button[data-settings-tab]').forEach((btn) => btn.addEventListener('click', () => {
+  const tab = btn.dataset.settingsTab;
+  $$('.settings-subnav button[data-settings-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+  $$('#settings-form .settings-tab-panel').forEach((p) => { p.hidden = p.dataset.settingsPanel !== tab; });
+}));
+
 async function api(path, opts) {
   const res = await fetch(`/api${path}`, {
     headers: { 'Content-Type': 'application/json' },
@@ -3845,9 +3854,22 @@ $('#settings-form').addEventListener('submit', async (ev) => {
       if (chk.checked === heuristic) delete networkInterfaceOverrides[chk.dataset.iface];
       else networkInterfaceOverrides[chk.dataset.iface] = chk.checked;
     }
-    const appBindHosts = $$('#settings-app-bind-hosts-list input[type="checkbox"]')
-      .filter((chk) => chk.checked && chk.dataset.address !== '127.0.0.1')
-      .map((chk) => chk.dataset.address);
+    // Carry-forward, same reason (and same CURRENT source) as networkInterfaceOverrides above:
+    // this panel only renders interfaces present on the host right now, so a stored bind-host whose
+    // interface is temporarily absent (e.g. a VPN/Tailscale that is down) has no checkbox this time.
+    // Reading appBindHosts from the checkboxes alone would silently drop it -- and because every
+    // Save submits appBindHosts, saving ANY setting would then unpublish that address on the next
+    // republish. Rendered checkboxes stay authoritative (an unchecked present interface is a real
+    // removal); saved addresses that have no checkbox to carry them forward are preserved.
+    const bindChecks = $$('#settings-app-bind-hosts-list input[type="checkbox"]');
+    const renderedBindAddrs = new Set(bindChecks.map((chk) => chk.dataset.address));
+    const appBindHosts = [...new Set([
+      ...bindChecks
+        .filter((chk) => chk.checked && chk.dataset.address !== '127.0.0.1')
+        .map((chk) => chk.dataset.address),
+      ...(current.appBindHosts || [])
+        .filter((addr) => addr !== '127.0.0.1' && !renderedBindAddrs.has(addr)),
+    ])];
     const vcpusVal = $('#settings-pool-max-vcpus').value;
     const memVal = $('#settings-pool-max-memory-mb').value;
     const adbStartVal = $('#settings-adb-port-start').value;
