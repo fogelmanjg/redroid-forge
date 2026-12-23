@@ -20,6 +20,7 @@ const loopReservation = require('./loopReservation');
 const forgeHelper = require('./forgeHelper');
 const payloadAssembly = require('./payloadAssembly');
 const settings = require('./settings');
+const forgeMode = require('./forgeMode');
 
 // Where per-instance /system payloads are assembled. This path is used BOTH as an fs write target
 // (the forge assembles here) AND, via instanceSandbox.assetBinds, as a Docker bind SOURCE for the
@@ -47,6 +48,9 @@ const DEFAULT_MODE = 'default';
 // current value on its next boot, never a value frozen at create. settings.get() swallows read
 // errors (returns {}), so this never throws.
 function globalDefaultUnprivileged() {
+  // A walled forge (behind the proxy) is unprivileged-only, full stop -- the setting/env cannot
+  // relax that, because the proxy would refuse a privileged create anyway. See forgeMode.js.
+  if (forgeMode.isWalled()) return true;
   const ui = settings.get().defaultUnprivileged;
   if (typeof ui === 'boolean') return ui;
   return /^(1|true|yes|on)$/i.test(String(process.env.REDROID_FORGE_DEFAULT_UNPRIVILEGED || ''));
@@ -60,6 +64,14 @@ function parseMode(raw) {
   if (!UNPRIVILEGED_MODES.includes(raw)) {
     const e = new Error(`"unprivileged" must be one of ${UNPRIVILEGED_MODES.map((m) => `"${m}"`).join(', ')} (got ${JSON.stringify(raw)}) -- a bare true/false is rejected on purpose, say which mode you mean`);
     e.httpStatus = 400; // routes/instances.js sendError reads this
+    throw e;
+  }
+  // A walled forge cannot run privileged instances -- refuse the pin here with a clear message
+  // instead of letting it reach the proxy and come back as a bare 403. Switching the whole forge to
+  // privileged mode is an operator action (a different, no-proxy deployment), not a per-instance pin.
+  if (raw === 'privileged' && forgeMode.isWalled()) {
+    const e = new Error('This forge runs in unprivileged mode (behind the hardened proxy); it cannot create privileged instances. To run privileged instances, switch the whole forge to privileged mode (a separate, no-proxy deployment).');
+    e.httpStatus = 409;
     throw e;
   }
   return raw;
@@ -78,6 +90,10 @@ function modeOf(instance) {
 // themselves; 'default' defers to the global. This is what the (re)start path branches on, so a
 // 'default' instance migrates the day the global flips, on its next boot.
 function isUnprivileged(instance) {
+  // A walled forge forces every instance unprivileged -- even one pinned 'privileged' on a legacy
+  // record: it recreates unprivileged on its next (re)start (the active-vs-target cross-over below),
+  // which is how switching the forge into walled mode migrates all its instances at once.
+  if (forgeMode.isWalled()) return true;
   const mode = modeOf(instance);
   if (mode === 'unprivileged') return true;
   if (mode === 'privileged') return false;

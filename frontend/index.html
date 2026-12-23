@@ -269,6 +269,20 @@ gunzip -c image.tar.gz | docker load</pre>
             <input type="number" min="0" max="4096" step="1" id="settings-video-memory" />
           </label>
           <p class="muted" data-i18n="settings.videoMemory.hint"></p>
+          <fieldset class="display-fields" id="settings-forge-mode-fieldset" style="grid-template-columns: 1fr;">
+            <legend data-i18n="settings.forgeMode.legend">Forge mode</legend>
+            <p class="muted" data-i18n="settings.forgeMode.hint"></p>
+            <p id="settings-forge-mode-current"></p>
+            <div class="toolbar-group">
+              <button type="button" id="settings-forge-mode-switch" class="secondary" data-i18n="settings.forgeMode.switch">Switch mode…</button>
+              <button type="button" id="settings-forge-mode-recreate" class="secondary" data-i18n="settings.forgeMode.recreate">Recreate all instances now</button>
+            </div>
+            <div id="settings-forge-mode-switch-help" class="muted" hidden style="border:1px solid var(--border,#444);border-radius:6px;padding:.6em;margin-top:.5em;">
+              <p data-i18n="settings.forgeMode.switchHelp"></p>
+              <pre><code id="settings-forge-mode-switch-cmd" style="white-space:pre-wrap;"></code></pre>
+            </div>
+            <p id="settings-forge-mode-recreate-result" class="muted" hidden></p>
+          </fieldset>
           <fieldset class="display-fields" style="grid-template-columns: 1fr;">
             <legend data-i18n="settings.defaultSandbox.legend">Default isolation for new / "forge default" instances</legend>
             <p class="muted" data-i18n="settings.defaultSandbox.hint"></p>
