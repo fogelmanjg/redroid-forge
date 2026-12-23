@@ -26,10 +26,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
-## [Unreleased]
+## [1.6.7] - 2026-12-23
 
-### Added
+### Fixed
 - **Each Android instance now records which forge owns it (`ownerForgeId`), so two forges' instances on one host are no longer indistinguishable.** With a dev and a prod forge on the same machine, every instance container only carried `redroid-forge.owned=1` + `role=instance` — nothing said *which* forge created it, so from the host you could not tell a dev instance from a prod one (a real hazard when cleaning up "dev" instances next to live prod ones). Instance creation already stamps the forge's id onto the container (`dockerProxyPolicy` `redroid-forge.owner` label, from `REDROID_FORGE_ID`) when that id is set; this adds the same identity to the stored instance record (`ownerForgeId`), exposed through the instances API. It is **self-healing and backward-compatible** (same posture as the `ownerId`/`createdId` migration): a forge only ever reads its own `instances.json`, so on load any instance missing a forge owner is stamped with this forge's id — only when missing (a set value is never reassigned), and only once an id exists. The Docker label backfills on the instance's next recreate (no forced restart). New tests in `store.test.js`.
+
+## [1.6.6] - 2026-12-23
 
 ### Changed
 - **Settings is split into three sub-tabs instead of one long scroll.** The view's fieldsets grew to cover very different concerns stacked in one column; they are now grouped under **Network** (declared interfaces, this app's bind hosts + republish, the instance-panel interface filter, the ADB knock provider, ADB port range, ADB client address), **Resources** (video-session memory, forge-wide default sandbox mode, the operator quota pool) and **Maintenance** (default backup folder + retention, the H.264 encoder backend + daemon, Docker ownership labels, self-update). It stays one `<form>` with one **Save**, so switching tabs never drops an unsaved edit (every field, visible or not, is still submitted). UI-only reorganization, no behaviour or settings change.
