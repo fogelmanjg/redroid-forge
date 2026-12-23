@@ -142,8 +142,12 @@ test('decide: images -- read is open, pull is allowed, build/push/remove denied'
   assert.equal(policy.decide('DELETE', '/images/redroid').allow, false);
 });
 
-test('decide: volumes -- create/list open, inspect/remove scoped, prune denied', () => {
-  assert.equal(policy.decide('POST', '/volumes/create').allow, true);
+test('decide: volumes -- create and prune denied, list open, inspect/remove scoped', () => {
+  // create is refused (H-02): the forge never creates volumes, and a bind-backed one would mount an
+  // arbitrary host path through a named volume the bind-source check cannot see.
+  const create = policy.decide('POST', '/volumes/create');
+  assert.equal(create.allow, false);
+  assert.match(create.reason, /volume create is not allowed/);
   const insp = policy.decide('GET', '/volumes/redroid-data');
   assert.equal(insp.allow, true);
   assert.equal(insp.ownership, 'volume');

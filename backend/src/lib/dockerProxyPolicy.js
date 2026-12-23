@@ -186,7 +186,13 @@ function decide(method, url) {
       return { allow: false, reason: `image action ${JSON.stringify(c.action)} is not allowed`, classified: c };
 
     case 'volume':
-      if (c.action === 'create') return { allow: true, ownership: null, validateCreate: false, classified: c };
+      // Volume CREATE is refused: the forge never creates a volume directly -- the per-instance
+      // /data volume is auto-created by the daemon as part of /containers/create (a named-volume
+      // bind), and removeVolume/inspectVolume work by name-ownership, not a created label. Allowing
+      // it would let a `local` driver with DriverOpts { o: bind, device: /host/path } mount an
+      // arbitrary host directory through a named volume -- the one bind-source check cannot see
+      // (bindHostSource treats a name as a Docker-managed volume). So: deny, nothing to validate.
+      if (c.action === 'create') return { allow: false, reason: 'volume create is not allowed (the forge does not create volumes directly; a bind-backed volume would mount an arbitrary host path)', classified: c };
       if (c.action === 'list') return { allow: true, ownership: null, validateCreate: false, classified: c };
       if (c.action === 'prune') return { allow: false, reason: 'volumes prune is not allowed', classified: c };
       if (c.action === 'inspect' || c.action === 'remove') return { allow: true, ownership: 'volume', validateCreate: false, classified: c };

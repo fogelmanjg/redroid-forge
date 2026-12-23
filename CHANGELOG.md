@@ -26,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.9] - 2026-12-23
+
+### Security
+- **The filtering proxy now refuses `POST /volumes/create`.** The forge never creates a volume directly — the per-instance `/data` volume is auto-created by the daemon as part of the container create, and the forge inspects/removes its volumes by name. Allowing a volume create let a `local`-driver volume with `DriverOpts { o: bind, device: /host/path }` back a named volume with an arbitrary host directory, which the container bind-source check cannot catch (it treats a name as a Docker-managed volume). Denying it outright closes that bind bypass; volume list / inspect / remove are unchanged.
+
 ## [1.6.8] - 2026-12-23
 
 ### Fixed
