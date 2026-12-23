@@ -26,7 +26,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
-## [Unreleased]
+## [1.6.8] - 2026-12-23
 
 ### Fixed
 - **Doctor no longer reports "this host has no GPU" when the real cause is that the forge runs in a container that can't see one.** A bridge/unprivileged forge (#71) runs in its own container with `/dev/dri` not mapped in, so its GPU check saw nothing and said the host had no GPU acceleration — even on a host that *does* have a usable GPU, where hw encode then silently stayed off (`vaapiSidecar.decide()` returns `skip`, #109) with nothing explaining why. The `gpu` check now distinguishes a containerised forge (publish mode `docker`, or `/.dockerenv` present) from bare metal: when containerised with no visible `/dev/dri` it warns that this does **not** mean the host lacks a GPU and points at `REDROID_FORGE_DRM_NODE` (the hwenc sidecar is created on the host via the Docker API and reaches the host render node directly — the forge container itself never needs `/dev/dri` mapped in); if `REDROID_FORGE_DRM_NODE` is already set it reports OK. Bare-metal behaviour (a missing `/dev/dri` really means no GPU → install drivers) is unchanged. Found on n02. New tests in `doctorGpu.test.js`.
