@@ -1033,6 +1033,25 @@ function checkLoopbackTrust({ authMode = require('./auth').AUTH_MODE, trust = re
   };
 }
 
+// H-04a: surface the no-login state in the UI, not just the startup log. Auth mode "none" means
+// every request is a full admin with no login -- fine as a first-boot bootstrap, a standing risk if
+// an install is ever left that way. auth.js logs a loud banner for the same state; this makes it
+// visible (and self-explaining) wherever Doctor runs.
+function checkAuthentication({ authMode = require('./auth').AUTH_MODE } = {}) {
+  if (authMode !== 'none') {
+    return { status: 'ok', detail: `Login is on (auth mode "${authMode}"): every request needs a session cookie or an API token.` };
+  }
+  return {
+    status: 'warn',
+    detail: 'No authentication: every request to this forge has full admin access with no login. '
+      + 'This is only meant as a first-boot setup state -- anyone who can reach the app is an admin, '
+      + 'and instances have no owners.',
+    fix: 'Open the Identities setup wizard, create an admin account and choose a real auth mode '
+      + '(local, OIDC, or both), then restart.',
+    actions: [action.open('identities', 'doctor.action.openIdentities')],
+  };
+}
+
 // #59: which sites may embed the UI in a frame.
 function checkFrameAncestors({ fa = require('./frameAncestors') } = {}) {
   const p = fa.policy();
@@ -1243,6 +1262,7 @@ async function runAll() {
     { id: 'adb-port-range', label: 'ADB port range availability', ...adbPortRange },
     { id: 'locked-instances', label: 'Locked instances', ...checkLockedInstances() },
     { id: 'host-sysctl', label: 'Host kernel settings that Android overwrites', ...hostSysctlCheck },
+    { id: 'authentication', label: 'Authentication', ...checkAuthentication() },
     { id: 'instance-owners', label: 'Instance owners that no longer exist', ...checkInstanceOwners() },
     { id: 'loopback-trust', label: 'Local requests without login (legacy)', ...checkLoopbackTrust() },
     { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },
@@ -1290,4 +1310,4 @@ async function runForUser(instances, { all = runAll } = {}) {
 module.exports = {
   checkGpu,
   checkInstanceOwners, imagesPresentChecks,
-  checkLoopbackTrust, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances, checkAdbExposedWithoutKnock };
+  checkLoopbackTrust, checkAuthentication, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances, checkAdbExposedWithoutKnock };
