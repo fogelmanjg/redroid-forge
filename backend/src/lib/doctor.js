@@ -260,16 +260,40 @@ async function checkHwsim() {
   }
 }
 
-function checkGpu() {
+function checkGpu({ env = process.env, existsSync = fs.existsSync, readdirSync = fs.readdirSync } = {}) {
   const dri = '/dev/dri';
-  if (!fs.existsSync(dri)) {
+  const forced = env.REDROID_FORGE_DRM_NODE;
+  if (!existsSync(dri)) {
+    // A forge running in its OWN container (bridge/unprivileged publish, #71) sees no /dev/dri even
+    // when the HOST has a GPU -- the device simply is not mapped into this container. In that mode
+    // the VA-API hwenc sidecar is created on the host via the Docker API, so it reaches the host
+    // render node directly; the forge only needs to be TOLD the path, via REDROID_FORGE_DRM_NODE
+    // (#91), or hw encode silently stays off (vaapiSidecar.decide() returns 'skip', #109). Found on
+    // n02 (23/12/2026): a containerised forge on a host WITH a usable GPU reported "no GPU" and ran
+    // without hw encode, and nothing said why. So a containerised forge with no visible /dev/dri
+    // must NOT be reported as "this host has no GPU" -- distinguish it from a bare-metal forge,
+    // where a missing /dev/dri genuinely does mean no GPU.
+    if (forced) {
+      return {
+        status: 'ok',
+        detail: `${dri} is not visible inside this forge's container, but REDROID_FORGE_DRM_NODE=${forced} is set — the VA-API sidecar is created on the host and uses that render node directly.`,
+      };
+    }
+    const containerised = env.REDROID_FORGE_PUBLISH === 'docker' || existsSync('/.dockerenv');
+    if (containerised) {
+      return {
+        status: 'warn',
+        detail: `${dri} is not visible from inside this forge's container, so GPU acceleration is off — but this does NOT mean the host has no GPU; the device is just not mapped into the container.`,
+        fix: 'If the HOST has a GPU, set REDROID_FORGE_DRM_NODE to its render node (e.g. REDROID_FORGE_DRM_NODE=/dev/dri/renderD128) in .env and restart the forge. The VA-API hwenc sidecar is created on the host via the Docker API, so it reaches that node directly — the forge container itself does not need /dev/dri mapped in. If the host genuinely has no GPU, this warning is expected and can be ignored.',
+      };
+    }
     return {
       status: 'warn',
       detail: `${dri} does not exist on this host — no GPU acceleration is available.`,
       fix: 'Only relevant for instances with gpuMode=host. Install the corresponding GPU drivers on the host (mesa-utils for Intel/AMD, or NVIDIA\'s proprietary driver) and confirm that nodes appear in /dev/dri.',
     };
   }
-  const entries = fs.readdirSync(dri);
+  const entries = readdirSync(dri);
   return {
     status: 'ok',
     detail: `${dri} present (${entries.join(', ')}). The real compatibility of gpuMode=host depends on the installed driver — it cannot be confirmed in the abstract, try an instance and check the container's logs.`,
@@ -1264,5 +1288,6 @@ async function runForUser(instances, { all = runAll } = {}) {
 }
 
 module.exports = {
+  checkGpu,
   checkInstanceOwners, imagesPresentChecks,
   checkLoopbackTrust, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances, checkAdbExposedWithoutKnock };
