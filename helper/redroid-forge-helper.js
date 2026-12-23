@@ -506,17 +506,21 @@ function startDockerProxy() {
   const allowedNetworks = envList('REDROID_FORGE_DOCKER_PROXY_NETWORKS');
   const instNet = (process.env.REDROID_FORGE_INSTANCE_NETWORK || '').trim();
   if (!allowedNetworks.length && instNet) allowedNetworks.push(instNet);
-  // The seccomp profile the proxy pins SecurityOpt to (GHSA-7g32 A-01). Read from the host asset dir;
-  // if it is not readable the pin degrades to the unconfined denylist (safe, just weaker) -- say so.
+  // The seccomp profile the proxy pins SecurityOpt to (GHSA-7g32 A-01). Read from the TRUSTED sandbox
+  // assets dir (the same read-only, git-/image-provided backend/assets/instance-sandbox the helper
+  // loads the AppArmor profiles from), NOT the runtime-materialised sandbox-assets dir -- that one is
+  // forge-writable, so pinning to it would let a compromised forge rewrite both the profile it sends
+  // AND the baseline, defeating the pin. If unreadable the pin degrades to the unconfined denylist
+  // (safe, just weaker) -- say so.
   const expectedApparmor = process.env.REDROID_FORGE_INSTANCE_APPARMOR_PROFILE || instanceSandbox.PROFILE_SETUP;
   let expectedSeccomp = null;
-  const assetDirHost = process.env.REDROID_FORGE_SANDBOX_ASSET_DIR_HOST || process.env.REDROID_FORGE_SANDBOX_ASSET_DIR;
-  if (assetDirHost) {
-    try { expectedSeccomp = fs.readFileSync(path.join(assetDirHost, instanceSandbox.SECCOMP_FILE), 'utf8'); }
+  const trustedAssetsDir = process.env.REDROID_FORGE_HELPER_APPARMOR_DIR;
+  if (trustedAssetsDir) {
+    try { expectedSeccomp = fs.readFileSync(path.join(trustedAssetsDir, instanceSandbox.SECCOMP_FILE), 'utf8'); }
     catch { /* fall through to the warning */ }
   }
   if (!expectedSeccomp) {
-    log('docker-proxy: instance seccomp profile not readable -- SecurityOpt seccomp is NOT pinned (set REDROID_FORGE_SANDBOX_ASSET_DIR_HOST)');
+    log('docker-proxy: instance seccomp profile not readable -- SecurityOpt seccomp is NOT pinned (check REDROID_FORGE_HELPER_APPARMOR_DIR holds the instance assets)');
   }
   const proxy = createDockerProxy({
     realSocketPath: process.env.REDROID_FORGE_DOCKER_REAL_SOCK || '/var/run/docker.sock',
