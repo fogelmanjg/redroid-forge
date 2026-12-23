@@ -150,6 +150,7 @@ const EXEC_OWNED_ACTIONS = new Set(['start', 'resize', 'inspect', 'json']);
 // The verdict the proxy acts on:
 //   allow: false            -> 403 immediately (reason explains)
 //   validateCreate: true    -> parse the body and run validateCreateSpec before forwarding
+//   validateExec: true      -> parse the body and run validateExecSpec before forwarding
 //   ownership: 'container'|'exec'|'volume' -> resolve the target's owner and refuse if not owned
 //   ownership: null         -> forward as-is (read-only / harmless endpoints)
 function decide(method, url) {
@@ -171,6 +172,10 @@ function decide(method, url) {
       if (c.action === 'create') return { allow: true, ownership: null, validateCreate: true, classified: c };
       if (c.action === 'list') return { allow: true, ownership: null, validateCreate: false, classified: c };
       if (c.action === 'prune') return { allow: false, reason: 'containers prune is not allowed (would touch containers the forge does not own)', classified: c };
+      // Exec-create (POST /containers/{id}/exec) carries its own body, and an exec with
+      // Privileged:true runs with ALL capabilities regardless of the container's CapDrop -- a straight
+      // escape from an unprivileged instance's sandbox. Own the container AND validate that body.
+      if (c.action === 'exec' && m === 'POST') return { allow: true, ownership: 'container', validateExec: true, validateCreate: false, classified: c };
       if (CONTAINER_OWNED_ACTIONS.has(c.action)) return { allow: true, ownership: 'container', validateCreate: false, classified: c };
       return { allow: false, reason: `container action ${JSON.stringify(c.action)} is not on the allowlist`, classified: c };
 
@@ -369,12 +374,26 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
   return { ok: errors.length === 0, errors, body: labeledBody };
 }
 
+// Validate a `POST /containers/{id}/exec` body. The one thing never allowed: Privileged:true -- a
+// privileged exec runs with ALL capabilities regardless of the container's CapDrop, so it would
+// escape an unprivileged instance's sandbox. The same stance as validateCreateSpec's Privileged
+// check; the rest of an exec body (Cmd, Env, Tty, User inside the container, ...) is forwarded
+// unchanged. Returns { ok, errors } -- no body rewrite, so the proxy forwards the original bytes.
+function validateExecSpec(body) {
+  const spec = body && typeof body === 'object' ? body : {};
+  const errors = [];
+  if (spec.Privileged) {
+    errors.push('a privileged exec is not allowed: it would run with all capabilities, escaping the instance sandbox');
+  }
+  return { ok: errors.length === 0, errors };
+}
+
 module.exports = {
   OWNER_LABEL, ROLE_LABEL, OWNER_ID_LABEL, ROLES, ownerLabels, isOwned,
   nameOwned, ownershipOk, needsOwnershipLabel,
   DENIED_BIND_SOURCES,
   parseRequest, classify, decide,
-  bindHostSource, pathUnderPrefix, validateCreateSpec,
+  bindHostSource, pathUnderPrefix, validateCreateSpec, validateExecSpec,
   CONTAINER_OWNED_ACTIONS, EXEC_OWNED_ACTIONS,
   ALLOWED_TOP_KEYS, ALLOWED_HOSTCONFIG_KEYS, ALLOWED_CAPS, DEFAULT_ALLOWED_DEVICE_MAJORS,
   networkModeAllowed, securityOptWeakens, deviceHostPathAllowed, deviceCgroupRuleAllowed,
