@@ -26,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.9] - 2026-12-23
+
+### Added
+- **Instances are isolated from each other on a dedicated network in hardened mode.** Until now a hardened/unprivileged forge (#71) and all of its instances sat on the default `docker0` bridge with inter-container communication on, so any instance could open a connection to any other instance (e.g. its in-container ADB on `5555`) or to the forge's own API across that bridge. The forge and its instances now share a dedicated bridge created with `enable_icc=false`, which fails **closed**: nothing on it can reach anything else on it. The privileged helper (#71) opens the one path that must work — the forge reaching each instance's ADB — via a small, re-asserted iptables rule set (within the bridge: ACCEPT the forge's fixed IP + established replies, DROP everything else), so instance↔instance and instance→forge-API traffic is dropped while the forge→instance management path keeps working. If the helper is absent the bridge simply stays fully fenced (the forge cannot reach its instances, which Doctor reports) — a loud, safe failure, never a silent opening. Enabled by default in the base `docker-compose.yml` (`REDROID_FORGE_INSTANCE_NETWORK`, `REDROID_FORGE_INSTANCE_SUBNET`, `REDROID_FORGE_INSTANCE_BRIDGE`, `REDROID_FORGE_SELF_IP`); a privileged/non-migrated host (`docker-compose.prod-privileged.yml`, `network_mode: host`) keeps instances on the default bridge as before — it is root-equivalent by design, with nothing to isolate. Re-asserted at forge startup, after each instance create, and on a slow safety-net timer (`REDROID_FORGE_ISOLATION_REASSERT_MS`). **Multi-forge on one host:** give each forge its own network name/subnet/bridge/IP in that forge's override. New tests in `instanceNetwork.test.js`, `instanceIsolation.test.js`, `instanceIsolationClient.test.js`.
+
 ## [1.6.8] - 2026-12-23
 
 ### Fixed

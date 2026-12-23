@@ -121,6 +121,13 @@ async function instanceRestartSystemServer(container, opts = {}) {
   return request({ op: 'instance-restart-system-server', container }, opts);
 }
 
+// #1.6.9: (re)assert the forge->instance firewall rules on the isolated bridge (enable_icc=false).
+// The helper reads the real bridge + this forge's IP from Docker; we only name the network and this
+// forge's own container. Idempotent -- called at startup and after each instance create.
+async function ensureInstanceIsolation(networkName, selfContainer, opts = {}) {
+  return request({ op: 'instance-isolation-ensure', networkName, selfContainer }, opts);
+}
+
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
@@ -128,4 +135,5 @@ module.exports = {
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
   hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes, binderEnsureNodes,
   instanceHealthSnapshot, instanceKillHelpers, instanceRestartSystemServer,
+  ensureInstanceIsolation,
 };

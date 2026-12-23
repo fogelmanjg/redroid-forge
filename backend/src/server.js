@@ -131,6 +131,9 @@ require('./lib/knownDbUpdate').startScheduler();
 // Port-knocking daemon (docs/ROADMAP.md Phase 9) -- idle until an instance actually opts an
 // interface into knockRequiredHosts; see lib/fwknop.js for why this is safe to always run.
 require('./lib/fwknop').start();
+// #1.6.9: (re)assert the forge->instance firewall on the isolated bridge (helper-enforced), and arm
+// the slow periodic re-assert. No-op when no isolated network is configured (legacy/privileged).
+require('./lib/instanceIsolationClient').start();
 
 // Android overwrites host kernel settings (/proc/sys) when a privileged instance boots: put the
 // host's own values back every minute (lib/hostSysctl.js; REDROID_FORGE_HOST_SYSCTL_GUARD=0 = off).
@@ -164,6 +167,7 @@ process.on('uncaughtException', (err) => console.error('uncaughtException:', err
 // against that leftover on the NEXT start, but better to not rely on that every time).
 function shutdown() {
   require('./lib/fwknop').stop();
+  require('./lib/instanceIsolationClient').stop();
   process.exit(0);
 }
 process.on('SIGTERM', shutdown);
