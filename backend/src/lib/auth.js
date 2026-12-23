@@ -65,21 +65,46 @@ function oidcPathOpen() {
   return oidc.listProviders().length > 0;
 }
 
-let AUTH_MODE = RAW_AUTH_MODE;
-if (RAW_AUTH_MODE === 'local' && !localPathOpen()) {
+// Resolve the mode the app will actually run under. There are exactly three ways to end up at the
+// "none" (no-login, every-request-is-admin) state, and ALL of them are first-boot states, never a
+// steady-state production config:
+//   1. the bootstrap default -- nothing configured anywhere (settings.authMode unset AND
+//      REDROID_FORGE_AUTH unset), which is RAW_AUTH_MODE's `|| 'none'` fallback;
+//   2. "local" configured but no local account exists yet and no bootstrap admin env vars either;
+//   3. "both" configured but neither a local account nor an OIDC provider is usable yet.
+// (2) and (3) are self-heal downgrades: "local"/"both" with no way in would otherwise be a
+// permanent lockout, since the Identities setup wizard only shows itself under "none". This keeps
+// those two downgrade CONDITIONS exactly as the app always had them; what changed (H-04a) is that
+// the single loud banner below now fires for ALL THREE -- the plain bootstrap default used to reach
+// the always-admin path silently, which read like an insecure default even though settings.authMode
+// wins in any configured install. Resolving once at require time is the same "restart to apply a
+// config change" rule as every other env var here (see oidc.js's comment on why that is fine).
+function resolveActiveMode(raw) {
+  if (raw === 'local' && !localPathOpen()) {
+    return { mode: 'none', reason: 'REDROID_FORGE_AUTH=local but no local account exists yet and REDROID_FORGE_LOCAL_ADMIN_USER/_PASSWORD are not set' };
+  }
+  if (raw === 'both' && !localPathOpen() && !oidcPathOpen()) {
+    return { mode: 'none', reason: 'REDROID_FORGE_AUTH=both but neither a local account nor an OIDC provider is usable yet' };
+  }
+  if (raw === 'none') {
+    const explicit = (CONFIGURED_AUTH_MODE !== null && CONFIGURED_AUTH_MODE !== undefined) || !!process.env.REDROID_FORGE_AUTH;
+    return { mode: 'none', reason: explicit ? 'auth mode is set to "none"' : 'no auth mode is configured yet (fresh-install default)' };
+  }
+  return { mode: raw, reason: null };
+}
+const { mode: AUTH_MODE, reason: NONE_REASON } = resolveActiveMode(RAW_AUTH_MODE);
+
+// One unmistakable banner whenever the app ends up unauthenticated, so "no login" can never be a
+// quiet surprise. "none" means EVERY request is a full admin with no login -- only ever meant as a
+// first-boot setup state. Doctor's "authentication" check surfaces the same thing in the UI, and it
+// self-heals: choose a real mode in the Identities wizard and restart.
+if (AUTH_MODE === 'none') {
   console.warn(
-    'redroid-forge: REDROID_FORGE_AUTH=local but no local account exists yet and '
-    + 'REDROID_FORGE_LOCAL_ADMIN_USER/_PASSWORD are not set -- running as "none" (no login) for '
-    + 'now so the Identities setup wizard is reachable. Create an admin there, then restart.',
+    'redroid-forge: \u26a0 RUNNING WITH NO AUTHENTICATION -- every request has full admin access, no '
+    + `login required (${NONE_REASON}). This is a first-boot setup state only: open the Identities `
+    + 'setup wizard, create an admin and choose a real auth mode, then restart. The forge keeps '
+    + 'running unprotected until you do.',
   );
-  AUTH_MODE = 'none';
-} else if (RAW_AUTH_MODE === 'both' && !localPathOpen() && !oidcPathOpen()) {
-  console.warn(
-    'redroid-forge: REDROID_FORGE_AUTH=both but neither a local account nor an OIDC provider is '
-    + 'usable yet -- running as "none" (no login) for now so the Identities setup wizard is '
-    + 'reachable. Create an admin there, then restart.',
-  );
-  AUTH_MODE = 'none';
 }
 
 const LOCAL_ENABLED = AUTH_MODE === 'local' || AUTH_MODE === 'both';

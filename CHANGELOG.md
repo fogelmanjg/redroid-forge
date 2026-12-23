@@ -26,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.9] - 2026-12-23
+
+### Security
+- **Running with no authentication is now impossible to miss.** Auth mode `none` — every request is a full admin with no login — is only ever meant as a first-boot setup state, but the plain fresh-install default used to reach it silently (only the self-heal downgrades logged anything). It now always logs one loud startup banner, and a new Doctor **"Authentication"** check surfaces the same thing in the UI with a link to the setup wizard. The mode-resolution logic is consolidated into a single documented path; the actual precedence and downgrade behavior are unchanged (a configured `settings.authMode` still wins).
+
 ## [1.6.8] - 2026-12-23
 
 ### Fixed
