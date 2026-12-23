@@ -119,6 +119,7 @@ async function daemonStatus() {
       rssKb,
       socketPath: SOCKET_PATH,
       container: c ? SIDECAR_NAME : null,
+      hwAvailable: sidecarLib.gpuDevices().length > 0,
     };
   }
   const own = daemonProcess !== null && !daemonProcess.killed;
@@ -138,6 +139,7 @@ async function daemonStatus() {
     startedAt: own && daemonStartedAt ? new Date(daemonStartedAt).toISOString() : null,
     rssKb,
     socketPath: SOCKET_PATH,
+    hwAvailable: sidecarLib.gpuDevices().length > 0,
   };
 }
 
@@ -354,9 +356,23 @@ async function ensureSidecarDaemon({ force = false } = {}) {
   const env = myDaemonEnv();
   const mine = myFingerprint(env);
   const current = await sidecar().inspectByName(SIDECAR_NAME);
-  const action = force && current
+  const hasDevices = sidecarLib.gpuDevices().length > 0;
+  const action = force && current && hasDevices
     ? 'replace'
-    : sidecarLib.decide({ container: current, socketAnswers: current ? true : await socketAnswers(), mine, me: SELF_CONTAINER });
+    : sidecarLib.decide({ container: current, socketAnswers: current ? true : await socketAnswers(), mine, me: SELF_CONTAINER, hasDevices });
+
+  // No VA-API render node on this host: run no daemon (it would only crash-loop). Remove our own
+  // leftover container if one is looping; 'skip' means there is nothing of ours to clean up.
+  if (action === 'skip' || action === 'remove-idle') {
+    if (action === 'remove-idle') {
+      warn(`no VA-API render node on this host (no /dev/dri/renderD* and no REDROID_FORGE_DRM_NODE): removing the forge's VA-API daemon container ${SIDECAR_NAME} instead of crash-looping it -- hardware encode/decode is unavailable here`);
+      await sidecar().remove(SIDECAR_NAME);
+    } else if (!sidecarReady) {
+      log('no VA-API render node on this host: running without a hardware-accel daemon (encode/decode requests are rejected until a GPU is available)');
+    }
+    sidecarReady = true;
+    return;
+  }
 
   if (action === 'reuse' || action === 'adopt') {
     if (!sidecarReady) {

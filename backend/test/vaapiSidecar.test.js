@@ -33,6 +33,23 @@ test('decide: a stopped container is replaced, whoever created it', () => {
   assert.strictEqual(sc.decide({ container, socketAnswers: false, mine: 'a', me: ME }), 'replace');
 });
 
+test('decide: no VA-API device on the host -> never run the daemon (it would crash-loop)', () => {
+  // Nothing of ours there: there is nothing to create or clean up.
+  assert.strictEqual(sc.decide({ container: null, socketAnswers: false, mine: 'a', me: ME, hasDevices: false }), 'skip');
+  // A legacy daemon answers but there is no device: do not adopt a daemon that cannot encode.
+  assert.strictEqual(sc.decide({ container: null, socketAnswers: true, mine: 'a', me: ME, hasDevices: false }), 'skip');
+  // Our own container (running or stopped) is crash-looping on a GPU-less host: tear it down.
+  assert.strictEqual(sc.decide({ container: { running: true, fingerprint: 'a', owner: ME }, socketAnswers: true, mine: 'a', me: ME, hasDevices: false }), 'remove-idle');
+  assert.strictEqual(sc.decide({ container: { running: false, fingerprint: 'a', owner: ME }, socketAnswers: false, mine: 'a', me: ME, hasDevices: false }), 'remove-idle');
+  // Another forge's container is never touched from here, device or not.
+  assert.strictEqual(sc.decide({ container: { running: true, fingerprint: 'a', owner: 'redroid-forge-prod' }, socketAnswers: true, mine: 'a', me: ME, hasDevices: false }), 'skip');
+});
+
+test('decide: hasDevices defaults to true -> existing behaviour is unchanged', () => {
+  assert.strictEqual(sc.decide({ container: null, socketAnswers: false, mine: 'a', me: ME }),
+    sc.decide({ container: null, socketAnswers: false, mine: 'a', me: ME, hasDevices: true }));
+});
+
 test('fingerprint: changes with the binary, the libraries and the env, not with their order', () => {
   const files = { '/bin/d': 'v1', '/usr/lib/libavcodec.so.62': 'c', '/usr/lib/libavutil.so.60': 'u' };
   const readFile = (p) => { if (!(p in files)) throw new Error('ENOENT'); return Buffer.from(files[p]); };
