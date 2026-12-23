@@ -128,6 +128,13 @@ require('./routes/viewerExpanded').registerUpgrade();
 // Checks (never applies) whether a newer combinations database exists: on
 // open and once a day. Can be turned off with REDROID_FORGE_DB_CHECK=0.
 require('./lib/knownDbUpdate').startScheduler();
+// Probe once whether we are behind the #71 filtering proxy (the "wall"). Derived, not configured;
+// when true the forge is the unprivileged posture (unprivilegedLifecycle forces it). Fire-and-cache:
+// the result is a fact about the deployment, not something that changes at runtime (forgeMode.js).
+require('./lib/forgeMode').detect().then((walled) => {
+  console.log(`[forge-mode] ${walled ? 'walled (behind the filtering proxy): unprivileged-only' : 'direct docker socket: privileged instances allowed'}`);
+}).catch(() => { /* probe failure -> treat as not walled; the proxy, if any, still enforces */ });
+
 // Port-knocking daemon (docs/ROADMAP.md Phase 9) -- idle until an instance actually opts an
 // interface into knockRequiredHosts; see lib/fwknop.js for why this is safe to always run.
 require('./lib/fwknop').start();

@@ -650,6 +650,32 @@ router.post('/migrate-ownership', async (req, res) => {
   }
 });
 
+// Forge-mode: recreate every RUNNING instance now so it picks up the forge's current mode (walled ->
+// unprivileged), instead of waiting for each one's next (re)start. restartInstanceRuntime already
+// does the active-vs-target cross-over recreate, so this just drives it across the fleet. Stopped
+// instances need nothing -- their next start resolves the mode on its own. Admin only.
+router.post('/apply-forge-mode', async (req, res) => {
+  if (!permissions.canManageSettings(req.user)) return res.status(403).json({ error: 'Admin only' });
+  const report = {
+    mode: require('../lib/forgeMode').isWalled() ? 'unprivileged' : 'privileged',
+    recreated: [], skipped: [], failed: [],
+  };
+  for (const inst of store.readAll()) {
+    const label = { id: inst.id, name: inst.name };
+    try {
+      if (inst.locked) { report.skipped.push({ ...label, reason: 'locked' }); continue; }
+      const info = await runtime.inspect(inst.containerId).catch(() => null);
+      if (!(info && info.State && info.State.Running)) { report.skipped.push({ ...label, reason: 'stopped' }); continue; }
+      await restartInstanceRuntime(inst);
+      report.recreated.push(label);
+    } catch (e) {
+      report.failed.push({ ...label, error: e.message });
+    }
+  }
+  console.log(`[apply-forge-mode] mode=${report.mode} recreated=${report.recreated.length} skipped=${report.skipped.length} failed=${report.failed.length}`);
+  res.json(report);
+});
+
 // The app's own start / stop, shared by their routes and by the "stop, back up, start again" backup
 // (1.0.0-beta.8). Callers check permissions and the lock first.
 async function startInstanceRuntime(instance) {

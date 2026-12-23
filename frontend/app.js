@@ -3795,6 +3795,7 @@ async function loadSettings() {
     // #70 forge-wide default sandbox: true/false/null -> unprivileged/privileged/automatic(env).
     $('#settings-default-unprivileged').value = settings.defaultUnprivileged === true ? 'unprivileged'
       : settings.defaultUnprivileged === false ? 'privileged' : '';
+    renderForgeMode(settings);
     // #71 ADB knock provider: null -> '' (automatic/env); else the chosen word.
     $('#settings-knock-provider').value = settings.knockProvider || '';
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
@@ -3805,6 +3806,48 @@ async function loadSettings() {
     alert(e.message);
   }
 }
+
+// #71 / forge-mode: show the forge's security posture (walled = unprivileged-only, behind the
+// filtering proxy; or direct = privileged allowed). When walled, the per-instance default is forced
+// unprivileged, so the dropdown is locked. The mode is DERIVED from the deployment (forgeMode.js),
+// so there is no toggle here -- switching is an operator action on the host (the Switch button shows
+// the command), never something the forge does to itself (that is what keeps the wall a wall).
+function renderForgeMode(settings) {
+  const walled = !!(settings.forgeMode && settings.forgeMode.walled);
+  const cur = $('#settings-forge-mode-current');
+  cur.innerHTML = `<strong>${t(walled ? 'settings.forgeMode.walled' : 'settings.forgeMode.direct')}</strong>`;
+  $('#settings-forge-mode-switch-cmd').textContent = walled
+    ? t('settings.forgeMode.cmdToPrivileged')
+    : t('settings.forgeMode.cmdToWalled');
+  // Lock the per-instance default when walled -- it is forced unprivileged either way.
+  const sel = $('#settings-default-unprivileged');
+  sel.disabled = walled;
+  if (walled) sel.value = 'unprivileged';
+}
+
+$('#settings-forge-mode-switch').addEventListener('click', () => {
+  const help = $('#settings-forge-mode-switch-help');
+  help.hidden = !help.hidden;
+});
+$('#settings-forge-mode-recreate').addEventListener('click', async () => {
+  const btn = $('#settings-forge-mode-recreate');
+  const out = $('#settings-forge-mode-recreate-result');
+  if (!confirm(t('settings.forgeMode.recreateConfirm'))) return;
+  btn.disabled = true;
+  out.hidden = false;
+  out.textContent = t('settings.forgeMode.recreating');
+  try {
+    const r = await api('/instances/apply-forge-mode', { method: 'POST' });
+    out.textContent = t('settings.forgeMode.recreateDone', {
+      recreated: r.recreated.length, skipped: r.skipped.length, failed: r.failed.length,
+    });
+    loadInstances({ silent: true });
+  } catch (e) {
+    out.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 // Both fields checked together regardless of which one the admin just edited -- unlike a
 // single-port check (wireLivePortCheck above), a range is only meaningful as a pair. The

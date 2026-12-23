@@ -47,6 +47,10 @@ router.get('/', (req, res) => {
     ...redactSettings(settings.get()),
     backupDirOptions: settings.allowedBackupDirs(),
     publishMode: httpListeners.publishMode(),
+    // #71 / forge-mode: is this forge the walled (unprivileged-only) posture, derived from being
+    // behind the filtering proxy? The UI shows the mode, offers the operator the switch command, and
+    // locks the per-instance default when walled (it is forced unprivileged -- see forgeMode.js).
+    forgeMode: { walled: require('../lib/forgeMode').isWalled() },
   });
 });
 

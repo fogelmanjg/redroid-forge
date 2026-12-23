@@ -26,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.9] - 2026-12-23
+
+### Added
+- **Forge mode (privileged vs unprivileged) is now shown and enforced forge-wide.** A forge running behind the filtering proxy is the unprivileged, *walled* posture: it detects this at startup (it asks the Docker socket whether it is the proxy, so the posture is derived from the deployment, not a spoofable setting), forces every instance unprivileged, and refuses a per-instance privileged pin up front with a clear `409` instead of letting it come back as a bare proxy `403`. A forge on the direct (no-proxy) socket keeps allowing privileged instances. There is no mix within one forge — to run both, run two forges on the host. Settings shows the current mode; "Switch mode…" explains that switching is an operator action on the host (it prints the exact `docker compose` command to run with sudo — the forge never switches itself, which is what keeps the wall a wall); and "Recreate all instances now" (`POST /api/instances/apply-forge-mode`) restarts every running instance so it adopts the mode immediately instead of on its next start. New `forgeMode` lib; new tests.
+
 ## [1.6.8] - 2026-12-23
 
 ### Fixed
