@@ -153,7 +153,7 @@ function instanceHealth() { if (!healthRuntime) healthRuntime = instanceHealthHo
 
 // #1.6.9: one instance-isolation firewall runtime per helper process. Lazily created.
 let isoRuntime = null;
-function instanceIso() { if (!isoRuntime) isoRuntime = instanceIsolationHost.createInstanceIsolation(); return isoRuntime; }
+function instanceIso() { if (!isoRuntime) isoRuntime = instanceIsolationHost.createInstanceIsolation({ log: (m) => log(`instance-isolation: ${m}`) }); return isoRuntime; }
 
 function assertInt(v, name, { min, max }) {
   if (!Number.isInteger(v) || v < min || v > max) {

@@ -11,7 +11,7 @@
 
 const iso = require('../backend/src/lib/instanceIsolation');
 
-function createInstanceIsolation({ exec } = {}) {
+function createInstanceIsolation({ exec, log = () => {} } = {}) {
   const run = exec || require('child_process').execFile;
 
   function execFileAsync(file, args) {
@@ -33,14 +33,25 @@ function createInstanceIsolation({ exec } = {}) {
     if (typeof selfContainer !== 'string' || !selfContainer) throw iso.isoError('missing self container name');
 
     const out = await execFileAsync('docker', ['network', 'inspect', networkName]);
-    const { bridge, forgeIp } = iso.parseNetworkInspect(out, selfContainer);
+    const { bridge, forgeIp, forgeMac } = iso.parseNetworkInspect(out, selfContainer);
+
+    // Resolve the forge's host-side veth so rule 2 matches the (unspoofable) bridge port, not just
+    // the source IP (GHSA-7g32 M-02). Fail SOFT: if anything about resolution breaks, fall back to
+    // the source-IP rule and log loudly -- keeping forge<->instance working beats a hard outage.
+    const resolvedVeth = await resolveForgeVeth({ selfContainer, forgeMac, bridge });
 
     // Dedicated chain, created once then rebuilt from scratch every call (idempotent, no stacking).
     await iptablesSafe(['-N', iso.CHAIN]);
-    await execFileAsync('iptables', ['-F', iso.CHAIN]);
-    for (const rule of iso.chainRuleArgs(forgeIp)) {
-      // eslint-disable-next-line no-await-in-loop
-      await execFileAsync('iptables', ['-A', ...rule]);
+    // Install the chain with the physdev rule; if iptables rejects it (e.g. xt_physdev missing on
+    // this host), fall back to the source-IP-only rule rather than leave isolation half-built.
+    let forgeVeth = resolvedVeth;
+    try {
+      await installChain(forgeIp, forgeVeth);
+    } catch (e) {
+      if (forgeVeth == null) throw e;
+      log(`installing the physdev rule failed (${e.message}) -- is xt_physdev available? falling back to the source-IP rule`);
+      forgeVeth = null;
+      await installChain(forgeIp, null);
     }
 
     // Hook it at the TOP of FORWARD so it precedes Docker's own enable_icc=false DROP for this
@@ -52,7 +63,35 @@ function createInstanceIsolation({ exec } = {}) {
     await removeForwardHooks();
     await execFileAsync('iptables', ['-I', 'FORWARD', '1', ...hook.slice(1)]);
 
-    return { ensured: true, bridge, forgeIp };
+    return { ensured: true, bridge, forgeIp, forgeVeth };
+  }
+
+  // (Re)build the dedicated chain from scratch: flush then append each rule. Throws if iptables
+  // rejects a rule (the caller retries without the veth).
+  async function installChain(forgeIp, forgeVeth) {
+    await execFileAsync('iptables', ['-F', iso.CHAIN]);
+    for (const rule of iso.chainRuleArgs(forgeIp, forgeVeth)) {
+      // eslint-disable-next-line no-await-in-loop
+      await execFileAsync('iptables', ['-A', ...rule]);
+    }
+  }
+
+  // Best-effort: the forge container's host-side veth on the instance bridge, or null on any failure.
+  // Uses nsenter into the forge's netns (the helper is privileged on the host) to read the container
+  // interfaces, matches the forge's endpoint MAC, then finds the host veth with the peer ifindex.
+  async function resolveForgeVeth({ selfContainer, forgeMac, bridge }) {
+    if (!forgeMac) { log('network inspect gave no forge MAC -- rule falls back to source IP only'); return null; }
+    try {
+      const pid = (await execFileAsync('docker', ['inspect', '-f', '{{.State.Pid}}', selfContainer])).trim();
+      if (!/^\d+$/.test(pid) || pid === '0') throw new Error(`bad forge pid ${JSON.stringify(pid)}`);
+      const containerLinks = await execFileAsync('nsenter', ['-t', pid, '-n', 'ip', '-o', 'link']);
+      const hostLinks = await execFileAsync('ip', ['-o', 'link']);
+      const veth = iso.forgeVethFromLinks(containerLinks, hostLinks, forgeMac, bridge);
+      return veth;
+    } catch (e) {
+      log(`could not resolve the forge veth (${e.message}) -- rule falls back to source IP only; an instance with NET_ADMIN could spoof it until the next successful ensure`);
+      return null;
+    }
   }
 
   // Delete every FORWARD jump carrying our comment (whatever bridge it names) -- a crashed run or a

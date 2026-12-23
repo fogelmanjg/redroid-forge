@@ -12,8 +12,17 @@
 // The rules live in a dedicated chain hooked from FORWARD for traffic that STAYS within the bridge
 // (`-i <br> -o <br>`), so instance->internet (NAT, `-o` the host uplink) is never touched:
 //   1. ESTABLISHED,RELATED -> ACCEPT   (replies to a forge-initiated connection flow back)
-//   2. -s <forge fixed IP> -> ACCEPT   (the forge may open connections to any instance)
+//   2. the forge's traffic -> ACCEPT   (the forge may open connections to any instance)
 //   3. everything else     -> DROP     (instance<->instance, instance->forge-initiated)
+//
+// Rule 2 must identify "the forge" by something an instance cannot forge. An instance has NET_ADMIN
+// (Android needs it), so it can SPOOF both its source IP and its MAC -- matching `-s <forge IP>`
+// alone (the pre-GHSA-7g32 rule) let a malicious app set src=forge-IP and reach its neighbours. The
+// one thing it cannot forge is which bridge PORT its frames physically enter on: its veth is plugged
+// into its own port, not the forge's. So rule 2 matches `-m physdev --physdev-in <forge veth>` (plus
+// -s as a readable belt-and-braces). The forge's host-side veth name is dynamic (Docker renames it
+// on every recreate), so the host side resolves it each ensure (see forgeVethFromLinks). If it
+// cannot be resolved we fall back to the -s rule and log loudly -- availability over the spoof-gap.
 
 const CHAIN = 'REDROID_FORGE_ISO';
 const FW_COMMENT = 'redroid-forge-instance-isolation';
@@ -53,14 +62,19 @@ function forwardHookArgs(bridge) {
   return ['FORWARD', '-i', bridge, '-o', bridge, '-m', 'comment', '--comment', FW_COMMENT, '-j', CHAIN];
 }
 
-// The ordered contents of the chain itself (one delete/append arg list each). forgeIp is the only
-// caller-influenced value and it is validated as a bare IPv4.
-function chainRuleArgs(forgeIp) {
+// The ordered contents of the chain itself (one delete/append arg list each). forgeIp is validated
+// as a bare IPv4; forgeVeth, when given, is validated as an interface name and makes rule 2 match the
+// bridge port the frame entered on (unspoofable) as well as the source IP. When forgeVeth is null
+// (resolution failed) rule 2 falls back to the source-IP-only match (the pre-GHSA-7g32 behaviour).
+function chainRuleArgs(forgeIp, forgeVeth = null) {
   assertIpv4(forgeIp);
   const tag = ['-m', 'comment', '--comment', FW_COMMENT];
+  const forgeAccept = forgeVeth == null
+    ? [CHAIN, '-s', forgeIp, ...tag, '-j', 'ACCEPT']
+    : [CHAIN, '-s', forgeIp, '-m', 'physdev', '--physdev-in', assertBridgeIface(forgeVeth), ...tag, '-j', 'ACCEPT'];
   return [
     [CHAIN, '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', ...tag, '-j', 'ACCEPT'],
-    [CHAIN, '-s', forgeIp, ...tag, '-j', 'ACCEPT'],
+    forgeAccept,
     [CHAIN, ...tag, '-j', 'DROP'],
   ];
 }
@@ -86,11 +100,57 @@ function parseNetworkInspect(jsonText, selfContainer) {
   const raw = String(endpoint.IPv4Address || '');
   const forgeIp = raw.split('/')[0];
   if (!forgeIp) throw isoError('the forge has no IPv4 on the instance network');
-  return { bridge: assertBridgeIface(bridge), forgeIp: assertIpv4(forgeIp) };
+  const forgeMac = String(endpoint.MacAddress || '').toLowerCase() || null;
+  return { bridge: assertBridgeIface(bridge), forgeIp: assertIpv4(forgeIp), forgeMac };
+}
+
+const MAC_RE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
+
+// Parse `ip -o link` output into [{ ifindex, name, peerIfindex, mac, master }]. A veth line looks
+// like `7: vethABC@if2: <...> master br-x ... link/ether 02:42:... brd ...`; inside a container the
+// container end shows `2: eth0@if7: ...` where @if7 is the HOST-side peer's ifindex.
+function parseLinks(text) {
+  const links = [];
+  for (const line of String(text == null ? '' : text).split('\n')) {
+    const head = line.match(/^\s*(\d+):\s*([^:@\s]+)(?:@(\S+))?:/);
+    if (!head) continue;
+    const peer = (head[3] || '').match(/^if(\d+)$/);
+    const mac = (line.match(/link\/ether\s+([0-9a-fA-F:]{17})/) || [])[1];
+    const master = (line.match(/\bmaster\s+(\S+)/) || [])[1];
+    links.push({
+      ifindex: Number(head[1]),
+      name: head[2],
+      peerIfindex: peer ? Number(peer[1]) : null,
+      mac: mac ? mac.toLowerCase() : null,
+      master: master || null,
+    });
+  }
+  return links;
+}
+
+// Resolve the forge's HOST-side veth name from the forge container's `ip -o link` (containerLinks)
+// and the host's `ip -o link` (hostLinks): find the container interface whose MAC is the forge's
+// endpoint MAC (that is the one on the instance network, even if the forge has several), take its
+// peer ifindex, and find the host interface with that ifindex. Verified to be enslaved to the
+// expected bridge. Throws ISO_BAD_REQUEST on any gap -- the caller then falls back to the -s rule.
+function forgeVethFromLinks(containerLinks, hostLinks, forgeMac, bridge) {
+  const mac = String(forgeMac == null ? '' : forgeMac).toLowerCase();
+  if (!MAC_RE.test(mac)) throw isoError(`invalid forge MAC ${JSON.stringify(forgeMac)}`);
+  const cIface = parseLinks(containerLinks).find((l) => l.mac === mac);
+  if (!cIface || cIface.peerIfindex == null) {
+    throw isoError('could not find the forge interface on the instance network by MAC');
+  }
+  const host = parseLinks(hostLinks).find((l) => l.ifindex === cIface.peerIfindex);
+  if (!host) throw isoError(`host veth with ifindex ${cIface.peerIfindex} not found`);
+  if (bridge && host.master && host.master !== bridge) {
+    throw isoError(`resolved veth ${host.name} is enslaved to ${host.master}, not the instance bridge ${bridge}`);
+  }
+  return assertBridgeIface(host.name);
 }
 
 module.exports = {
   CHAIN, FW_COMMENT, NETWORK_NAME_RE, IFACE_RE,
   isoError, assertNetworkName, assertBridgeIface, assertIpv4,
   forwardHookArgs, chainRuleArgs, parseNetworkInspect,
+  parseLinks, forgeVethFromLinks, MAC_RE,
 };
