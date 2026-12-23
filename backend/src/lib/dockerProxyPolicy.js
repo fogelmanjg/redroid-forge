@@ -221,34 +221,142 @@ function pathUnderPrefix(p, prefix) {
   return a === b || a.startsWith(`${b}/`);
 }
 
-// Validate a `POST /containers/create` body. `allowedBindPrefixes` are host-path prefixes a bind
-// source may live under (the forge data dir, asset dir, /dev, ...) -- supplied by the proxy from
-// its env, deployment-specific. Returns { ok, errors, body } where body has the ownership label
-// forced on (the forge cannot create an unlabelled container to dodge scoping). The check is
-// deliberately coarse for a privileged instance (Privileged:true is legitimate for an instance);
-// the one thing never allowed is a bind that re-grants host root (the docker socket) or escapes the
-// allowed prefixes.
-function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '' } = {}) {
+// A forge behind the proxy is the UNPRIVILEGED posture -- the wall (see docs/SECURITY-MODEL.md and
+// the "forge mode" design): it never asks Docker for a privileged container or a host namespace, and
+// only for the specific devices/caps/binds an Android sandbox instance (or the VA-API sidecar, or an
+// ephemeral helper) needs. So the create check is an ALLOWLIST, not a denylist. Any top-level or
+// HostConfig key the forge does not set is refused -- PidMode, IpcMode, UTSMode, UsernsMode,
+// NetworkingConfig, Sysctls, Runtime, GroupAdd, Mounts and the rest die simply by not being listed,
+// which is why those escape vectors need no case of their own. The few risky keys the forge DOES set
+// are value-checked below. A forge that needs privileged instances runs on the no-proxy raw-socket
+// deployment, where this policy is not in the path at all.
+
+// Top-level create keys the forge sends (dockerRuntime, instanceSandbox, vaapiSidecar). `name` is
+// usually a query param, harmless in the body too.
+const ALLOWED_TOP_KEYS = new Set([
+  'name', 'Image', 'Entrypoint', 'Cmd', 'Env', 'Labels', 'HostConfig', 'ExposedPorts', 'Tty',
+]);
+
+// HostConfig keys the forge sends. Note: NOT Mounts (the forge only uses Binds -- so a Mounts-based
+// bind is refused outright), and NOT PidMode/IpcMode/UTSMode/UsernsMode (never host-shared).
+const ALLOWED_HOSTCONFIG_KEYS = new Set([
+  'Binds', 'PortBindings',
+  'RestartPolicy', 'AutoRemove', 'LogConfig',
+  // resource caps -- harmless; the privileged branch sets them, the unprivileged one puts them on
+  // the parent slice instead, but accept them either way.
+  'Memory', 'MemorySwap', 'CpusetCpus', 'NanoCpus', 'PidsLimit',
+  // the sandbox's own hardening knobs -- each value-checked below.
+  'Privileged', 'CapDrop', 'CapAdd', 'SecurityOpt', 'CgroupnsMode', 'CgroupParent',
+  'Devices', 'DeviceCgroupRules', 'NetworkMode',
+]);
+
+// CapAdd allowlist -- kept in sync with instanceSandbox.CAPS (the proxy keeps its own copy rather
+// than trust the forge module). A cap here the sandbox does not use is only a wider grant; a cap the
+// sandbox uses but missing here would break creation (a test asserts the two match).
+const ALLOWED_CAPS = new Set([
+  'AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD', 'NET_BIND_SERVICE',
+  'NET_RAW', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT',
+  'AUDIT_CONTROL', 'BLOCK_SUSPEND', 'DAC_READ_SEARCH', 'IPC_LOCK', 'NET_ADMIN', 'SYSLOG',
+  'SYS_ADMIN', 'SYS_NICE', 'SYS_PTRACE', 'SYS_RESOURCE', 'WAKE_ALARM',
+]);
+
+// Host device nodes an instance legitimately gets (sandbox: loop-control, render node, dma_heap,
+// kmsg; vaapi: render nodes). Exact paths + dir prefixes; /dev/mem, /dev/sda, ... are refused.
+const DEVICE_ALLOW_EXACT = new Set(['/dev/loop-control', '/dev/kmsg']);
+const DEVICE_ALLOW_PREFIXES = Object.freeze(['/dev/dri/', '/dev/dma_heap/']);
+
+// DeviceCgroupRules the forge grants: binderfs (char 238), legacy misc/binder (char 10) and loop
+// (block 7). A rule is `<c|b> <major>:<minor> <perms>`; the major must be numeric and on this list,
+// so `a ...`, a `*` major and dangerous majors (1=mem, 8=sd, ...) are refused -- the minor may be a
+// number or `*`. Configurable because a host's binderfs major can differ from 238.
+const DEFAULT_ALLOWED_DEVICE_MAJORS = Object.freeze([7, 10, 238]);
+const DEVICE_CGROUP_RULE_RE = /^([cb]) (\d+):(\d+|\*) ([rwm]+)$/;
+
+// NetworkMode: block only the two modes that break the container boundary -- `host` (shares the
+// host's network namespace) and `container:<id>`/`ns:<path>` (joins another's). bridge / none /
+// default / a named network (the #71 isolated instance net) are fine; the proxy separately refuses
+// network *creation*, so the forge can only ever attach to a network that already exists.
+function networkModeAllowed(mode) {
+  const m = String(mode == null ? '' : mode);
+  if (m === 'host') return false;
+  if (m.startsWith('container:') || m.startsWith('ns:')) return false;
+  return true;
+}
+
+// A SecurityOpt entry that WEAKENS confinement (turns a profile off). The sandbox only ever sends a
+// real seccomp profile, an apparmor profile name and no-new-privileges:true -- never these.
+function securityOptWeakens(opt) {
+  const s = String(opt).toLowerCase().replace(/\s+/g, '');
+  return s === 'seccomp=unconfined' || s === 'seccomp:unconfined'
+    || s === 'apparmor=unconfined' || s === 'apparmor:unconfined'
+    || s === 'label=disable' || s === 'label:disable'
+    || s === 'systempaths=unconfined'
+    || s === 'no-new-privileges=false' || s === 'no-new-privileges:false';
+}
+
+function deviceHostPathAllowed(p) {
+  const s = String(p == null ? '' : p);
+  return DEVICE_ALLOW_EXACT.has(s) || DEVICE_ALLOW_PREFIXES.some((pre) => s.startsWith(pre));
+}
+
+function deviceCgroupRuleAllowed(rule, allowedMajors = DEFAULT_ALLOWED_DEVICE_MAJORS) {
+  const m = DEVICE_CGROUP_RULE_RE.exec(String(rule || '').trim());
+  if (!m) return false;
+  return allowedMajors.includes(Number(m[2]));
+}
+
+// Validate a `POST /containers/create` body against the allowlist. `allowedBindPrefixes` are
+// host-path prefixes a bind source may live under (forge data dir, asset dir, /dev, ...), supplied
+// by the proxy from its env; `allowedDeviceMajors` likewise, defaulting to the common set. Returns
+// { ok, errors, body } where body has the ownership label forced on (the forge cannot create an
+// unlabelled container to dodge scoping). The one thing never negotiable: no privileged container,
+// no host namespace, no docker-socket bind -- the wall.
+function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allowedDeviceMajors = DEFAULT_ALLOWED_DEVICE_MAJORS } = {}) {
   const errors = [];
   const spec = body && typeof body === 'object' ? body : {};
   const host = spec.HostConfig && typeof spec.HostConfig === 'object' ? spec.HostConfig : {};
 
-  const checkHostSource = (src, where) => {
-    if (src == null) return;
-    if (DENIED_BIND_SOURCES.includes(src)) {
-      errors.push(`${where} mounts ${JSON.stringify(src)} -- the docker socket is never allowed (it re-grants host root)`);
-      return;
-    }
-    if (!allowedBindPrefixes.some((p) => pathUnderPrefix(src, p))) {
-      errors.push(`${where} host path ${JSON.stringify(src)} is not under an allowed prefix`);
-    }
-  };
-
-  for (const bind of host.Binds || []) {
-    checkHostSource(bindHostSource(bind), 'Binds');
+  // Key allowlists: an unknown key is the whole point of a wall -- refuse it rather than forward it.
+  for (const k of Object.keys(spec)) {
+    if (!ALLOWED_TOP_KEYS.has(k)) errors.push(`top-level field ${JSON.stringify(k)} is not on the create allowlist`);
   }
-  for (const mnt of host.Mounts || []) {
-    if (mnt && mnt.Type === 'bind') checkHostSource(mnt.Source, 'Mounts');
+  for (const k of Object.keys(host)) {
+    if (!ALLOWED_HOSTCONFIG_KEYS.has(k)) errors.push(`HostConfig field ${JSON.stringify(k)} is not on the create allowlist`);
+  }
+
+  // The wall itself.
+  if (host.Privileged) {
+    errors.push('Privileged is not allowed: this forge runs in unprivileged mode -- privileged instances need the no-proxy deployment');
+  }
+  if (host.CgroupnsMode != null && !['', 'private'].includes(String(host.CgroupnsMode))) {
+    errors.push(`CgroupnsMode ${JSON.stringify(host.CgroupnsMode)} is not allowed`);
+  }
+  if (host.NetworkMode != null && !networkModeAllowed(host.NetworkMode)) {
+    errors.push(`NetworkMode ${JSON.stringify(host.NetworkMode)} is not allowed (host/container network namespaces are refused)`);
+  }
+
+  for (const cap of host.CapAdd || []) {
+    if (!ALLOWED_CAPS.has(String(cap))) errors.push(`CapAdd ${JSON.stringify(cap)} is not on the allowlist`);
+  }
+  for (const opt of host.SecurityOpt || []) {
+    if (securityOptWeakens(opt)) errors.push(`SecurityOpt ${JSON.stringify(String(opt).slice(0, 32))} weakens confinement and is not allowed`);
+  }
+  for (const dev of host.Devices || []) {
+    if (!deviceHostPathAllowed(dev && dev.PathOnHost)) errors.push(`Devices host path ${JSON.stringify(dev && dev.PathOnHost)} is not on the allowlist`);
+  }
+  for (const rule of host.DeviceCgroupRules || []) {
+    if (!deviceCgroupRuleAllowed(rule, allowedDeviceMajors)) errors.push(`DeviceCgroupRules entry ${JSON.stringify(rule)} is not on the allowlist`);
+  }
+
+  // Bind sources: the docker socket never, every host path under an allowed prefix (unchanged).
+  for (const bind of host.Binds || []) {
+    const src = bindHostSource(bind);
+    if (src == null) continue; // named volume
+    if (DENIED_BIND_SOURCES.includes(src)) {
+      errors.push(`Binds mounts ${JSON.stringify(src)} -- the docker socket is never allowed (it re-grants host root)`);
+    } else if (!allowedBindPrefixes.some((p) => pathUnderPrefix(src, p))) {
+      errors.push(`Binds host path ${JSON.stringify(src)} is not under an allowed prefix`);
+    }
   }
 
   // Force the ownership label (and, when the proxy is configured with an id, the owner id) on. We
@@ -268,4 +376,6 @@ module.exports = {
   parseRequest, classify, decide,
   bindHostSource, pathUnderPrefix, validateCreateSpec,
   CONTAINER_OWNED_ACTIONS, EXEC_OWNED_ACTIONS,
+  ALLOWED_TOP_KEYS, ALLOWED_HOSTCONFIG_KEYS, ALLOWED_CAPS, DEFAULT_ALLOWED_DEVICE_MAJORS,
+  networkModeAllowed, securityOptWeakens, deviceHostPathAllowed, deviceCgroupRuleAllowed,
 };

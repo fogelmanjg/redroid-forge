@@ -26,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.9] - 2026-12-23
+
+### Security
+- **The Docker filtering proxy now checks container-create requests against an allowlist instead of a denylist.** Previously it validated only bind sources and forwarded every other field of the create spec unchanged. It now accepts only the top-level and `HostConfig` keys a forge instance (or the VA-API sidecar / an ephemeral helper) actually sets, and value-checks the sensitive ones: a forge behind the proxy (the unprivileged, hardened deployment) refuses to create a privileged container, one that shares a host namespace (`PidMode`/`IpcMode`/`UTSMode`/`UsernsMode`/`NetworkMode: host` or a `container:`-join), one adding a capability outside the sandbox's set, one weakening `SecurityOpt`, or one mapping host devices / device-cgroup majors outside the small set an Android instance needs. `Mounts` is refused outright (the forge only uses `Binds`). Unknown keys are refused rather than forwarded, so the check fails closed. A forge that needs privileged instances runs on the no-proxy deployment, where this policy is not in the path. The proxy's capability allowlist is asserted in tests to match `instanceSandbox.CAPS` exactly.
+
 ## [1.6.8] - 2026-12-23
 
 ### Fixed
