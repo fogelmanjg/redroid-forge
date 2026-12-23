@@ -62,6 +62,10 @@ the forge ships, and from version 5 the launcher itself warns when a link needs 
   that port (and, when it has iptables access, a temporary firewall rule for it) only while a test
   runs, and closes both right after. A VPN, a router or a firewall between you and the host can still
   block it — and then it would block the instances' ADB ports too.
+- **Two forges on one host:** the test port is published to the host, so a second forge on the same
+  machine needs its own `REDROID_FORGE_LAUNCHER_TEST_PORT` — one of its per-forge settings, like its
+  id, ADB range, helper ranges and VA-API directory. Both default to **15599**, so without a distinct
+  value the second forge's container fails to start with Docker's "port is already allocated".
 - The launcher writes everything it does to `~/.cache/redroid-forge-launcher/launcher.log`.
 
 Uninstall: `bash install.sh --uninstall` (and turn the feature off in the browser — it cannot tell by

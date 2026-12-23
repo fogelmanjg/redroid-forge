@@ -64,6 +64,11 @@ propio lanzador avisa cuando un link necesita un lanzador más nuevo.
   forge abre ese puerto (y, si tiene acceso a iptables, una regla temporal de firewall) solo mientras
   dura la prueba, y cierra las dos cosas enseguida. Una VPN, un router o un firewall entre vos y el
   host igual pueden bloquearlo — y entonces también bloquearían los puertos ADB de las instancias.
+- **Dos forjas en un mismo host:** el puerto de prueba se publica al host, así que una segunda forja
+  en la misma máquina necesita su propio `REDROID_FORGE_LAUNCHER_TEST_PORT` — uno más de sus ajustes
+  por forja, como su id, el rango ADB, los rangos del ayudante y el directorio VA-API. Las dos
+  defaultean a **15599**, así que sin un valor distinto el contenedor de la segunda forja no arranca
+  con el "port is already allocated" de Docker.
 - El lanzador anota todo lo que hace en `~/.cache/redroid-forge-launcher/launcher.log`.
 
 Desinstalar: `bash install.sh --uninstall` (y desactivá la función en el navegador — no puede darse
