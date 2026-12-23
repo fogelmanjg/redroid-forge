@@ -189,7 +189,6 @@ test('validateCreateSpec: a host bind outside every allowed prefix is rejected',
 test('validateCreateSpec: binds under an allowed prefix, named volumes, and devices pass', () => {
   const r = policy.validateCreateSpec({
     HostConfig: {
-      Privileged: true, // legitimate for a privileged instance -- not an error by itself
       Binds: [
         'redroid-data-1:/data', // named volume
         '/srv/redroid-forge/assets/busybox:/bb:ro',
@@ -201,12 +200,145 @@ test('validateCreateSpec: binds under an allowed prefix, named volumes, and devi
   assert.equal(r.ok, true, r.errors.join('; '));
 });
 
-test('validateCreateSpec: a bind-type Mount source is checked too', () => {
+test('validateCreateSpec: Mounts is not on the allowlist -- a Mounts-based bind cannot slip past', () => {
+  // The forge only ever uses Binds, so the whole Mounts key is refused (closes the Mounts bypasses).
   const r = policy.validateCreateSpec({
     HostConfig: { Mounts: [{ Type: 'bind', Source: '/root/.ssh', Target: '/x' }] },
   }, { allowedBindPrefixes: PREFIXES });
   assert.equal(r.ok, false);
   assert.match(r.errors.join(' '), /Mounts/);
+});
+
+// ---- validateCreateSpec: the wall (allowlist) -------------------------------------------------
+
+test('wall: Privileged:true is refused', () => {
+  const r = policy.validateCreateSpec({ HostConfig: { Privileged: true } }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(' '), /Privileged is not allowed/);
+});
+
+test('wall: unknown top-level and HostConfig keys are refused (PidMode, NetworkingConfig, Sysctls, Runtime)', () => {
+  const r1 = policy.validateCreateSpec({ NetworkingConfig: { x: 1 }, HostConfig: {} }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r1.ok, false);
+  assert.match(r1.errors.join(' '), /NetworkingConfig.*not on the create allowlist/);
+  for (const bad of ['PidMode', 'IpcMode', 'UTSMode', 'UsernsMode', 'Sysctls', 'Runtime', 'GroupAdd']) {
+    const r = policy.validateCreateSpec({ HostConfig: { [bad]: 'host' } }, { allowedBindPrefixes: PREFIXES });
+    assert.equal(r.ok, false, bad);
+    assert.match(r.errors.join(' '), new RegExp(`${bad}.*not on the create allowlist`), bad);
+  }
+});
+
+test('wall: NetworkMode host / container-join refused; bridge, none and a named net allowed', () => {
+  for (const bad of ['host', 'container:abc123', 'ns:/proc/1/ns/net']) {
+    assert.equal(policy.networkModeAllowed(bad), false, bad);
+  }
+  for (const ok of ['', 'bridge', 'default', 'none', 'redroid-forge-net', 'redroid-forge-net-dev']) {
+    assert.equal(policy.networkModeAllowed(ok), true, ok);
+  }
+  const r = policy.validateCreateSpec({ HostConfig: { NetworkMode: 'host' } }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r.ok, false);
+});
+
+test('wall: CgroupnsMode host refused; private/empty allowed', () => {
+  assert.equal(policy.validateCreateSpec({ HostConfig: { CgroupnsMode: 'host' } }, { allowedBindPrefixes: PREFIXES }).ok, false);
+  assert.equal(policy.validateCreateSpec({ HostConfig: { CgroupnsMode: 'private' } }, { allowedBindPrefixes: PREFIXES }).ok, true);
+});
+
+test('wall: CapAdd allowlist matches instanceSandbox.CAPS exactly', () => {
+  const sandboxCaps = new Set(require('../src/lib/instanceSandbox').CAPS);
+  // every sandbox cap is permitted...
+  for (const c of sandboxCaps) assert.ok(policy.ALLOWED_CAPS.has(c), `missing ${c}`);
+  // ...and the proxy permits nothing the sandbox does not use (kept in lockstep).
+  assert.equal(policy.ALLOWED_CAPS.size, sandboxCaps.size);
+  // a cap outside the set (e.g. SYS_MODULE) is refused.
+  const r = policy.validateCreateSpec({ HostConfig: { CapAdd: ['SYS_MODULE'] } }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(' '), /CapAdd.*SYS_MODULE/);
+});
+
+test('wall: SecurityOpt that turns a profile off is refused; real profiles pass', () => {
+  for (const bad of ['seccomp=unconfined', 'apparmor=unconfined', 'label:disable', 'systempaths=unconfined', 'no-new-privileges:false']) {
+    assert.equal(policy.securityOptWeakens(bad), true, bad);
+  }
+  for (const ok of ['seccomp={"defaultAction":"SCMP_ACT_ERRNO"}', 'apparmor=redroid-forge-instance-setup', 'no-new-privileges:true']) {
+    assert.equal(policy.securityOptWeakens(ok), false, ok);
+  }
+});
+
+test('wall: Devices restricted to the instance device set', () => {
+  for (const ok of ['/dev/loop-control', '/dev/kmsg', '/dev/dri/renderD128', '/dev/dma_heap/system']) {
+    assert.equal(policy.deviceHostPathAllowed(ok), true, ok);
+  }
+  for (const bad of ['/dev/mem', '/dev/sda', '/dev/kmem', '/dev/port', '/dev']) {
+    assert.equal(policy.deviceHostPathAllowed(bad), false, bad);
+  }
+  const r = policy.validateCreateSpec({ HostConfig: { Devices: [{ PathOnHost: '/dev/sda', PathInContainer: '/dev/sda', CgroupPermissions: 'rwm' }] } }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r.ok, false);
+});
+
+test('wall: DeviceCgroupRules limited to allowed majors; wildcard/all and mem/disk majors refused', () => {
+  for (const ok of ['c 238:* rmw', 'b 7:216 rmw', 'c 10:54 rwm']) {
+    assert.equal(policy.deviceCgroupRuleAllowed(ok), true, ok);
+  }
+  for (const bad of ['a *:* rwm', 'c *:* rmw', 'c 1:1 rwm', 'b 8:0 rwm', 'c 1:* rmw', 'garbage']) {
+    assert.equal(policy.deviceCgroupRuleAllowed(bad), false, bad);
+  }
+  const r = policy.validateCreateSpec({ HostConfig: { DeviceCgroupRules: ['a *:* rwm'] } }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r.ok, false);
+});
+
+test('wall: a realistic unprivileged sandbox create spec passes end to end', () => {
+  const spec = {
+    name: 'redroid-x', Image: 'redroid/redroid:15.0.0-latest',
+    Entrypoint: ['/.redroid-forge/busybox', 'sh'], Cmd: ['/init'],
+    Labels: { 'redroid-forge.role': 'instance' },
+    ExposedPorts: { '5555/tcp': {} },
+    HostConfig: {
+      Privileged: false, CapDrop: ['ALL'], CapAdd: [...require('../src/lib/instanceSandbox').CAPS],
+      SecurityOpt: ['seccomp={"defaultAction":"SCMP_ACT_ALLOW"}', 'apparmor=redroid-forge-instance-setup'],
+      CgroupnsMode: 'private', CgroupParent: 'redroid-forge-abc.slice', RestartPolicy: { Name: 'no' },
+      Devices: [
+        { PathOnHost: '/dev/loop-control', PathInContainer: '/dev/loop-control', CgroupPermissions: 'rwm' },
+        { PathOnHost: '/dev/dri/renderD128', PathInContainer: '/dev/dri/renderD128', CgroupPermissions: 'rwm' },
+        { PathOnHost: '/dev/dma_heap/system', PathInContainer: '/dev/dma_heap/system', CgroupPermissions: 'rwm' },
+        { PathOnHost: '/dev/kmsg', PathInContainer: '/dev/kmsg', CgroupPermissions: 'rwm' },
+      ],
+      DeviceCgroupRules: ['c 238:* rmw', 'b 7:216 rmw', 'b 7:217 rmw'],
+      Binds: [
+        '/dev/binderfs/binder11:/dev/binder', 'redroid-forge-x:/data',
+        '/srv/redroid-forge/assets/busybox:/.redroid-forge/busybox:ro',
+      ],
+      PortBindings: { '5555/tcp': [{ HostIp: '127.0.0.1', HostPort: '5803' }] },
+      NetworkMode: 'redroid-forge-net-dev',
+    },
+  };
+  const r = policy.validateCreateSpec(spec, { allowedBindPrefixes: ['/dev', '/srv/redroid-forge/assets'], ownerId: 'dev' });
+  assert.equal(r.ok, true, r.errors.join('; '));
+  assert.equal(r.body.Labels['redroid-forge.owned'], '1');
+  assert.equal(r.body.Labels['redroid-forge.owner'], 'dev');
+});
+
+test('wall: the vaapi sidecar and an ephemeral helper spec pass', () => {
+  const vaapi = {
+    name: 'redroid-forge-vaapi', Image: 'redroid-forge:latest', Entrypoint: ['/vaapi'], Cmd: [],
+    Env: ['REDROID_FORGE_VAAPI_SOCKET=/run/x.sock'], Labels: { 'redroid-forge.role': 'vaapi-daemon' },
+    HostConfig: {
+      Privileged: false, SecurityOpt: ['no-new-privileges:true'], NetworkMode: 'none',
+      Devices: [{ PathOnHost: '/dev/dri/renderD128', PathInContainer: '/dev/dri/renderD128', CgroupPermissions: 'rw' }],
+      Binds: ['/srv/redroid-forge/vaapi:/srv/redroid-forge/vaapi'],
+      RestartPolicy: { Name: 'unless-stopped' }, LogConfig: { Type: 'json-file', Config: { 'max-size': '10m' } },
+    },
+  };
+  assert.equal(policy.validateCreateSpec(vaapi, { allowedBindPrefixes: ['/dev', '/srv/redroid-forge/vaapi'] }).ok, true);
+  const ephemeral = { Image: 'redroid-forge:latest', Cmd: ['sh'], Tty: true, Labels: {}, HostConfig: { Binds: ['/srv/redroid-forge/data/x:/x'], AutoRemove: false } };
+  assert.equal(policy.validateCreateSpec(ephemeral, { allowedBindPrefixes: ['/srv/redroid-forge/data'] }).ok, true);
+});
+
+test('wall: the H-01 escape spec (privileged + host pid namespace) is refused on both counts', () => {
+  const r = policy.validateCreateSpec({ HostConfig: { Privileged: true, PidMode: 'host' } }, { allowedBindPrefixes: PREFIXES });
+  assert.equal(r.ok, false);
+  assert.match(r.errors.join(' '), /Privileged is not allowed/);
+  assert.match(r.errors.join(' '), /PidMode.*not on the create allowlist/);
 });
 
 test('validateCreateSpec: the ownership label is forced on, keeping the forge\'s own labels', () => {
