@@ -514,6 +514,9 @@ router.post('/', async (req, res) => {
         killTimeoutMs,
         ownerId: req.user && req.user.id ? [req.user.id] : [],
         createdId: (req.user && req.user.id) || null,
+        // #111: which forge owns this. store.upsert() self-heals a missing value from the same env,
+        // but set it here too so the create RESPONSE carries it, like every GET does.
+        ownerForgeId: process.env.REDROID_FORGE_ID || null,
         androidId: null,
         androidIdRegisteredAt: null,
         createdAt: new Date().toISOString(),
@@ -596,6 +599,8 @@ router.post('/', async (req, res) => {
       // must be a non-empty array of ids' (1.0.0-rc.3). No owner at all instead -- admins see it.
       ownerId: req.user && req.user.id ? [req.user.id] : [],
       createdId: (req.user && req.user.id) || null,
+      // #111: see the other create path -- carry the forge owner in the response too.
+      ownerForgeId: process.env.REDROID_FORGE_ID || null,
       androidId: null,
       androidIdRegisteredAt: null,
       createdAt: new Date().toISOString(),

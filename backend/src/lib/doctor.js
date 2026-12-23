@@ -191,26 +191,35 @@ function checkExt4Module() {
 // per container's own devtmpfs, so this is reliable from inside any container without needing
 // the /proc/1/root trick binder.js uses for /dev itself. A kernel with loop built in (not a
 // module) may have no /sys/module/loop entry either, so a real loop0 device also counts.
-function checkLoopDevices() {
+function checkLoopDevices({ env = process.env, existsSync = fs.existsSync } = {}) {
+  // A containerised/unprivileged forge (#71) runs in its own container that does NOT get the host's
+  // /dev/loop-control, /dev/loop0 or /sys/module/loop mapped in, so this check cannot see the host's
+  // real loop state from inside -- it would read "missing" even on a host where loop is loaded and
+  // the instances (created on the host via the Docker API) work fine. Same shape as the GPU check
+  // (#112): downgrade a negative to a warning that says it could not be verified from in here,
+  // instead of a false FAIL. On bare metal the check is authoritative, so it still fails.
+  const containerised = env.REDROID_FORGE_PUBLISH === 'docker' || existsSync('/.dockerenv');
+  const negative = (detail, fix) => (containerised
+    ? {
+      status: 'warn',
+      detail: `${detail} This was checked from inside a containerised forge, which does not see the host's /dev or /sys, so it may be a false alarm -- verify on the host with "ls /dev/loop-control /dev/loop0".`,
+      fix,
+    }
+    : { status: 'fail', detail, fix });
   const ctrlPath = '/dev/loop-control';
-  if (!fs.existsSync(ctrlPath)) {
-    return {
-      status: 'fail',
-      detail: `${ctrlPath} does not exist.`,
-      fix: 'Run on the HOST: sudo modprobe loop',
-    };
+  if (!existsSync(ctrlPath)) {
+    return negative(`${ctrlPath} does not exist.`, 'Run on the HOST: sudo modprobe loop');
   }
-  const moduleLoaded = fs.existsSync('/sys/module/loop') || fs.existsSync('/dev/loop0');
+  const moduleLoaded = existsSync('/sys/module/loop') || existsSync('/dev/loop0');
   if (!moduleLoaded) {
-    return {
-      status: 'fail',
-      detail: `${ctrlPath} exists but the loop driver is not loaded (no /dev/loop0, no /sys/module/loop) -- `
+    return negative(
+      `${ctrlPath} exists but the loop driver is not loaded (no /dev/loop0, no /sys/module/loop) -- `
         + 'opening it fails with ENODEV. Typical symptom: an instance boots and dies within seconds, '
         + 'reboot reason "bootstrap-apexd-failed" (apexd-bootstrap could not create loop devices for the APEXes).',
-      fix: 'Run on the HOST: sudo modprobe loop\n'
+      'Run on the HOST: sudo modprobe loop\n'
         + 'To survive a reboot, add to /etc/modules-load.d/loop-redroid.conf (create it, this is its entire content):\n'
         + '  loop',
-    };
+    );
   }
   return { status: 'ok', detail: `${ctrlPath} present, loop driver loaded.` };
 }
@@ -1310,4 +1319,4 @@ async function runForUser(instances, { all = runAll } = {}) {
 module.exports = {
   checkGpu,
   checkInstanceOwners, imagesPresentChecks,
-  checkLoopbackTrust, checkAuthentication, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances, checkAdbExposedWithoutKnock };
+  checkLoopbackTrust, checkAuthentication, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances, checkAdbExposedWithoutKnock, checkLoopDevices };

@@ -41,6 +41,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ### Changed
 - **The security model docs now match the shipped model.** `docs/SECURITY-MODEL.md` (+ `.es`) and `SECURITY.md` describe the filtering proxy as an **allowlist** (the fields a sandboxed instance may set, everything else refused — container create, `exec` and volume create alike), the **forge-wide mode** (a forge is either walled/unprivileged or privileged — not a per-instance toggle, and the two do not mix on one host), and the **instance-to-instance isolation** on the hardened network. No behavior change — documentation catching up to the code.
+- **The "Test local scrcpy" port is documented as a per-forge setting.** HOWTO (en + es) now notes that a second forge on one host needs its own `REDROID_FORGE_LAUNCHER_TEST_PORT` (both default to 15599), so its container does not fail to start with a port clash.
+
+### Fixed
+- **Doctor's "Loop devices" check no longer FAILs falsely inside a containerised forge.** A bridge/unprivileged forge does not get the host's `/dev/loop-control`, `/dev/loop0` or `/sys/module/loop` mapped in, so the check read "missing" and failed even on a host where the loop driver is loaded and instances work. It now warns (could not verify from in here — check on the host) when containerised, and stays an authoritative FAIL on bare metal. Same shape as the GPU check.
+- **The privileged helper warns when its allowed ADB range only partially covers the forge's.** The helper clamps the forge's requested knock range to its own `REDROID_FORGE_HELPER_ADB_RANGE` (default 5555-5595); a zero-overlap request already errored, but a partial clamp was silent, so instances on a port above the helper's range could never be knock-opened with nothing saying why. It now logs a loud warning naming the gap and the env to widen.
+- **A freshly created instance now reports its `ownerForgeId` in the create response**, matching every other read (the store already self-healed the field on load; only the create response omitted it). Cosmetic.
 
 ## [1.6.8] - 2026-12-23
 
