@@ -57,6 +57,8 @@ const launcherFirewallHost = require('./launcherFirewallHost');
 const binderHost = require('./binderHost');
 // #81 piece 2: read-only host-side health snapshot of an instance (for the wedge watchdog).
 const instanceHealthHost = require('./instanceHealthHost');
+// #1.6.9: installs the forge->instance firewall rules on the isolated bridge (enable_icc=false).
+const instanceIsolationHost = require('./instanceIsolationHost');
 
 const VERSION = 1;
 const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge/helper.sock';
@@ -146,6 +148,10 @@ function binderHostRt() { if (!binderRuntime) binderRuntime = binderHost.createB
 // #81 piece 2: one instance-health host reader per helper process. Lazily created.
 let healthRuntime = null;
 function instanceHealth() { if (!healthRuntime) healthRuntime = instanceHealthHost.createInstanceHealthHost(); return healthRuntime; }
+
+// #1.6.9: one instance-isolation firewall runtime per helper process. Lazily created.
+let isoRuntime = null;
+function instanceIso() { if (!isoRuntime) isoRuntime = instanceIsolationHost.createInstanceIsolation(); return isoRuntime; }
 
 function assertInt(v, name, { min, max }) {
   if (!Number.isInteger(v) || v < min || v > max) {
@@ -389,6 +395,17 @@ async function instanceRestartSystemServer(req, deps = {}) {
   return rt.restartSystemServer({ containerId: req.container });
 }
 
+// #1.6.9: (re)assert the forge->instance firewall rules on the isolated bridge. The forge passes its
+// instance network name and its own container name; the host side reads the real bridge + forge IP
+// from Docker (never the caller's word) and rebuilds the rules. Idempotent -- safe to call at forge
+// startup and after every instance create.
+async function instanceIsolationEnsure(req, deps = {}) {
+  const rt = deps.runtime || instanceIso();
+  const r = await rt.ensure({ networkName: req.networkName, selfContainer: req.selfContainer });
+  log(`instance-isolation-ensure: net=${req.networkName}, bridge=${r.bridge}, forge=${r.forgeIp}`);
+  return r;
+}
+
 const OPS = {
   ping: async () => ({ version: VERSION }),
   'apply-limits': applyLimits,
@@ -422,6 +439,7 @@ const OPS = {
   'instance-health-snapshot': instanceHealthSnapshot,
   'instance-kill-helpers': instanceKillHelpers,
   'instance-restart-system-server': instanceRestartSystemServer,
+  'instance-isolation-ensure': instanceIsolationEnsure,
 };
 
 async function handle(reqRaw) {
@@ -433,7 +451,7 @@ async function handle(reqRaw) {
     const result = await OPS[op](req);
     return { ok: true, ...result };
   } catch (e) {
-    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST' || e.code === 'BINDER_BAD_REQUEST' || e.code === 'IH_BAD_REQUEST') return { ok: false, error: e.message };
+    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST' || e.code === 'BINDER_BAD_REQUEST' || e.code === 'IH_BAD_REQUEST' || e.code === 'ISO_BAD_REQUEST') return { ok: false, error: e.message };
     log(`op ${op} failed: ${e.message}${e.stderr ? ` -- ${e.stderr}` : ''}`);
     return { ok: false, error: `op failed: ${e.message}` };
   }

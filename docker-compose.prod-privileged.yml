@@ -14,11 +14,18 @@ services:
     privileged: true
     pid: host
     network_mode: host
+    # #1.6.9: clear the base's isolated-network attachment -- network_mode and networks cannot
+    # coexist, and this root-equivalent host uses the host network. `!reset null` drops the key the
+    # base set (Compose v2.24+/v5 override tag). Its instances stay on docker0 (INSTANCE_NETWORK
+    # emptied below), exactly as before #1.6.9.
+    networks: !reset null
     environment:
       # Back to the raw Docker socket + host-loopback ADB (no proxy, no bridge target).
       - DOCKER_HOST=
       - REDROID_FORGE_DOCKER_SOCK=/var/run/docker.sock
       - REDROID_FORGE_ADB_VIA_BRIDGE=0
+      # No isolated network in the privileged path -> instances on the default bridge (legacy).
+      - REDROID_FORGE_INSTANCE_NETWORK=
       # network:host -> the app listens on the host's own 127.0.0.1 directly (no published port).
       - REDROID_FORGE_BIND_HOST=${REDROID_FORGE_BIND_HOST:-127.0.0.1}
       # network:host -> the app binds the chosen host addresses itself; no Docker port-publishing,

@@ -16,6 +16,22 @@ const docker = new Docker({ socketPath: process.env.REDROID_FORGE_DOCKER_SOCK ||
 // the match when both sides are configured.
 function forgeOwner() { return process.env.REDROID_FORGE_ID || undefined; }
 
+// #1.6.9 (instance isolation): the dedicated Docker network the hardened forge puts instances on.
+// It is created with inter-container communication disabled (compose: enable_icc=false) so a
+// malicious app inside one instance cannot reach another instance's ADB -- or the forge API -- over
+// the shared docker0 bridge (the old default). The forge keeps a FIXED IP on this network and the
+// privileged helper is the ONE thing allowed to open the forge->instance path through it; everything
+// else within the bridge is dropped. The forge does NOT (and by dockerProxyPolicy cannot) manage
+// networks itself: this network is provisioned by compose and the firewall by the helper.
+//
+// Empty/unset -> legacy behavior: instances land on the default bridge. That is the privileged /
+// non-migrated path, where the forge is root-equivalent by design and host isolation is not claimed
+// anyway (docs/SECURITY-MODEL.md), so there is nothing to isolate instances FROM.
+function instanceNetwork(env = process.env) {
+  const n = (env.REDROID_FORGE_INSTANCE_NETWORK || '').trim();
+  return n || null;
+}
+
 async function listLocalImageTags() {
   const images = await docker.listImages();
   const tags = new Set();
@@ -81,6 +97,9 @@ async function create({
         ...sandbox.hostConfig({ instanceId, loopRules, renderNode, binderRules }),
         Binds: [...binds, ...sandbox.assetBinds({ payloadDir })],
         PortBindings,
+        // #1.6.9: isolate this instance onto the dedicated, inter-container-isolated network when the
+        // host is configured for it (see instanceNetwork()). Unset -> default bridge (legacy).
+        ...(instanceNetwork() ? { NetworkMode: instanceNetwork() } : {}),
         // NO Memory/MemorySwap/CpusetCpus here: those go on the parent slice (above this
         // instance's cgroup namespace), which the instance cannot reach -- see instanceCgroup.js.
       },
@@ -96,6 +115,10 @@ async function create({
         Privileged: true,
         Binds: binds,
         PortBindings,
+        // #1.6.9: same isolated-network attach as the unprivileged branch when configured. A
+        // privileged instance is root-equivalent anyway, but isolating it still blocks the
+        // instance->instance and instance->forge-API bridge paths when the host opts in.
+        ...(instanceNetwork() ? { NetworkMode: instanceNetwork() } : {}),
         RestartPolicy: { Name: 'unless-stopped' },
         // MemorySwap == Memory (not left to Docker's own default, and not -1/unlimited): a cap
         // with unlimited swap behind it is not really a hard cap -- Android can keep growing
@@ -295,9 +318,24 @@ async function getPid(containerId) {
   return String(info.State.Pid);
 }
 
+// The IP the forge uses to reach an instance's in-container ADB (adbTarget.js, REDROID_FORGE_ADB_
+// VIA_BRIDGE). #1.6.9: an instance may now live on the dedicated isolated network instead of the
+// default `bridge`, so read that one first; fall back to `bridge` (legacy / non-migrated hosts) and
+// then to whatever single network the container is on. The name is historical ("bridge IP") -- it
+// is the container's own network-scoped IP, whichever bridge that is.
+// Pure IP picker (testable without a live daemon): given a container's NetworkSettings.Networks map
+// and the configured isolated network name, return the IP the forge should dial. Prefer the isolated
+// network, then `bridge` (legacy), then any single attached network.
+function pickInstanceIp(networks = {}, preferredNet = null) {
+  if (preferredNet && networks[preferredNet]?.IPAddress) return networks[preferredNet].IPAddress;
+  if (networks.bridge?.IPAddress) return networks.bridge.IPAddress;
+  for (const n of Object.values(networks)) if (n?.IPAddress) return n.IPAddress;
+  return undefined;
+}
+
 async function getBridgeIp(containerId) {
   const info = await inspect(containerId);
-  return info.NetworkSettings?.Networks?.bridge?.IPAddress;
+  return pickInstanceIp(info.NetworkSettings?.Networks || {}, instanceNetwork());
 }
 
 // Default exec environment: a bare `docker exec` does NOT inherit the PATH an Android
@@ -416,4 +454,5 @@ module.exports = {
   docker, listLocalImageTags, create, start, stop, restart, restartContainer, remove, removeVolume, rename,
   inspect, inspectVolume, getImageDigest, getPid, getBridgeIp, exec, runEphemeral,
   readLogs, readFile, writeFile, updateResources, expectStart, consumeExpectedStart,
+  instanceNetwork, pickInstanceIp,
 };

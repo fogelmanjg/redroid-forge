@@ -539,6 +539,9 @@ router.post('/', async (req, res) => {
       bindHosts,
       ...resources,
     });
+    // #1.6.9: the container is now attached to the isolated network -- (re)assert the forge->instance
+    // firewall so it governs this new instance at once (fire-and-forget; also done at startup/periodically).
+    require('../lib/instanceIsolationClient').ensure().catch(() => {});
 
     // Stage 4: between create() and start() -- the only window in which /vendor is
     // writable (see docs/ARCHITECTURE.md). If a module fails here, start() is not
@@ -821,6 +824,8 @@ async function bootUnprivileged({
         renderNode,
         payloadDir,
       });
+      // #1.6.9: container attached to the isolated network -- (re)assert the forge->instance firewall.
+      require('../lib/instanceIsolationClient').ensure().catch(() => {});
       try {
         await moduleRunner.integrate(injectIds, cid, payloadCtx);
         // cpuFix: copy the CPU-list file into /vendor (NO .rc -- setup.sh does the bind under the
@@ -1014,6 +1019,8 @@ async function recreatePrivilegedRuntime(instance) {
     bindHosts,
     ...resources,
   });
+  // #1.6.9: container attached to the isolated network -- (re)assert the forge->instance firewall.
+  require('../lib/instanceIsolationClient').ensure().catch(() => {});
   try {
     await moduleRunner.integrate(requiredModuleIds, containerId, {
       display: { width: display.width, height: display.height },
@@ -1507,6 +1514,8 @@ router.post('/:id/display', async (req, res) => {
       cpusetCpus: instance.cpusetCpus,
       cpus: instance.cpus,
     });
+    // #1.6.9: container attached to the isolated network -- (re)assert the forge->instance firewall.
+    require('../lib/instanceIsolationClient').ensure().catch(() => {});
 
     try {
       await moduleRunner.integrate(requiredModuleIds, containerId, {

@@ -23,9 +23,20 @@ services:
     # (e.g. prod until it is migrated) layers docker-compose.prod-privileged.yml to get back the old
     # root-equivalent behaviour. See docs/SECURITY-MODEL.md.
     #
-    # On the default bridge (docker0) -- the same network the instance containers are on -- so the
-    # forge can reach their bridge IPs; its own HTTP port is published to the host's loopback only.
-    network_mode: bridge
+    # #1.6.9 instance isolation (hardened default): the forge and every instance share a DEDICATED
+    # bridge (the top-level `networks:` at the end of this file) created with inter-container
+    # communication OFF (enable_icc=false), so a malicious app inside one instance cannot reach
+    # another instance's ADB -- or this forge's own API -- across it (the old docker0 default let it,
+    # see docs/SECURITY-MODEL.md). The forge keeps a FIXED IP here; the privileged helper opens the
+    # single forge->instance path (helper/instanceIsolationHost.js) and nothing else within the bridge
+    # is allowed. The forge's HTTP port is still published to the host loopback only (`ports:` above).
+    # A privileged/non-migrated host clears this and uses network:host instead
+    # (docker-compose.prod-privileged.yml) -- it is root-equivalent by design, nothing to isolate.
+    # MULTI-FORGE on one host: give each forge its OWN network name/subnet/IP/bridge in that forge's
+    # override (these defaults suit a single-forge host); see docs/SECURITY-MODEL.md.
+    networks:
+      redroid-forge-net:
+        ipv4_address: ${REDROID_FORGE_SELF_IP:-10.88.0.2}
     ports:
       - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
       # #94: the "Test local scrcpy" port. Its ADB test device listens inside this container only
@@ -51,6 +62,11 @@ services:
       - REDROID_FORGE_DOCKER_SOCK=${REDROID_FORGE_DOCKER_SOCK:-/run/redroid-forge/docker-proxy.sock}
       - DOCKER_HOST=${DOCKER_HOST:-unix:///run/redroid-forge/docker-proxy.sock}
       - REDROID_FORGE_ADB_VIA_BRIDGE=${REDROID_FORGE_ADB_VIA_BRIDGE:-1}
+      # #1.6.9: the name of the isolated network above that instances are placed on at create time
+      # (backend/src/lib/dockerRuntime.js instanceNetwork()). MUST match the `name:` of the top-level
+      # network below. Empty -> instances land on the default bridge (legacy; the privileged override
+      # leaves it empty, so its instances stay on docker0 as before).
+      - REDROID_FORGE_INSTANCE_NETWORK=${REDROID_FORGE_INSTANCE_NETWORK:-redroid-forge-net}
       # Display-only (26/10/2026, setup wizard) -- the directory `docker compose` was run from
       # is where .env and this very file live, by Compose's own convention (same assumption the
       # BACKUPS_DIR/MEMINFO_FIX_DIR defaults further down already make). The running container
@@ -256,3 +272,23 @@ services:
       options:
         max-size: "20m"
         max-file: "3"
+
+# #1.6.9 instance isolation (see the forge service's `networks:` above). A user-defined bridge with
+# INTER-CONTAINER COMMUNICATION DISABLED: by itself it fails CLOSED -- with icc off, NOTHING on this
+# bridge can talk to anything else on it, instances to each other AND the forge to instances. The
+# privileged helper (helper/instanceIsolationHost.js) is what opens the ONE allowed path: traffic
+# from the forge's fixed IP, plus the established replies back. So instance<->instance and
+# instance->forge-API are dropped, while forge->instance ADB works. If the helper is absent the
+# forge simply cannot reach its instances (Doctor flags it) -- a loud, safe failure, never a silent
+# hole. The fixed bridge NAME (com.docker.network.bridge.name) is what the helper's iptables rules
+# target, so it must be stable. MULTI-FORGE: override every value here per forge.
+networks:
+  redroid-forge-net:
+    name: ${REDROID_FORGE_INSTANCE_NETWORK:-redroid-forge-net}
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
+      com.docker.network.bridge.name: ${REDROID_FORGE_INSTANCE_BRIDGE:-rdfnet0}
+    ipam:
+      config:
+        - subnet: ${REDROID_FORGE_INSTANCE_SUBNET:-10.88.0.0/24}
