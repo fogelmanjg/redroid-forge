@@ -19,6 +19,19 @@ function normalize(instance) {
     instance.createdId = instance.ownerId[0] || null;
     changed = true;
   }
+  // Self-healing backfill (23/12/2026): which FORGE owns this instance (its REDROID_FORGE_ID),
+  // distinct from ownerId/createdId (which PEOPLE own it). Instances created before the forge had
+  // an id -- or before this field existed -- also carry no owner on their Docker container label
+  // (dockerRuntime stamps dockerProxyPolicy.OWNER_ID_LABEL only when REDROID_FORGE_ID is set), so
+  // from the host two forges' instances were indistinguishable (the dev/prod mix on one box). A
+  // forge only ever reads its OWN instances.json, so any instance here without a forge owner is
+  // this forge's: stamp our id. Only fills when missing (never reassigns a set value, so a legit
+  // cross-forge move keeps its stamp), and only once we actually have an id -- the Docker label
+  // itself self-heals on the instance's next recreate, where create() already stamps it.
+  if ((instance.ownerForgeId === undefined || instance.ownerForgeId === null) && process.env.REDROID_FORGE_ID) {
+    instance.ownerForgeId = process.env.REDROID_FORGE_ID;
+    changed = true;
+  }
   return changed;
 }
 
