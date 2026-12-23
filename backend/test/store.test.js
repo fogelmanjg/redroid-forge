@@ -55,3 +55,39 @@ test('get/upsert: go through the same migration as readAll', () => {
   assert.deepEqual(updated.ownerId, ['alice', 'bob']);
   assert.deepEqual(store.get('i1', file).ownerId, ['alice', 'bob']);
 });
+
+// ownerForgeId self-healing backfill (23/12/2026): which FORGE owns the instance.
+function withForgeId(id, fn) {
+  const prev = process.env.REDROID_FORGE_ID;
+  if (id === undefined) delete process.env.REDROID_FORGE_ID;
+  else process.env.REDROID_FORGE_ID = id;
+  try { fn(); } finally {
+    if (prev === undefined) delete process.env.REDROID_FORGE_ID;
+    else process.env.REDROID_FORGE_ID = prev;
+  }
+}
+
+test('readAll: an instance with no ownerForgeId is stamped with this forge id and persisted', () => {
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify([{ id: 'i1', ownerId: ['alice'], createdId: 'alice' }]));
+  withForgeId('prod', () => {
+    assert.equal(store.readAll(file)[0].ownerForgeId, 'prod');
+  });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf-8'))[0].ownerForgeId, 'prod');
+});
+
+test('readAll: an already-set ownerForgeId is never reassigned, even to a different forge id', () => {
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify([{ id: 'i1', ownerId: ['alice'], createdId: 'alice', ownerForgeId: 'dev' }]));
+  withForgeId('prod', () => {
+    assert.equal(store.readAll(file)[0].ownerForgeId, 'dev');
+  });
+});
+
+test('readAll: with no REDROID_FORGE_ID set, a missing ownerForgeId stays unset (filled later, once an id exists)', () => {
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify([{ id: 'i1', ownerId: ['alice'], createdId: 'alice' }]));
+  withForgeId(undefined, () => {
+    assert.equal(store.readAll(file)[0].ownerForgeId, undefined);
+  });
+});
