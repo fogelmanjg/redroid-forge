@@ -233,12 +233,20 @@ function validatedKnockTarget(req) {
 
 async function fwknopdEnsure(req, deps = {}) {
   const rt = deps.runtime || fwknop();
+  const emit = deps.log || log;
   // Clamp the forge-requested OPEN_PORTS range to the helper's own allowed range (intersection), so
   // fwknopd never opens a port outside what this helper is configured to manage.
   const allowed = helperAdbRange();
   const start = Math.max(allowed.start, Number.isInteger(req.start) ? req.start : allowed.start);
   const end = Math.min(allowed.end, Number.isInteger(req.end) ? req.end : allowed.end);
   if (start > end) throw new BadRequest(`requested range ${req.start}-${req.end} does not intersect the helper's allowed range ${allowed.start}-${allowed.end}`);
+  // A PARTIAL clamp (the forge's range extends past this helper's allowed range) used to be silent:
+  // fwknopd then gated only the overlap, so instances landing on a port above this helper's end
+  // could never be knock-opened, with nothing saying why. Warn loudly and name the gap so the
+  // operator widens REDROID_FORGE_HELPER_ADB_RANGE to cover the forge's ADB range.
+  if (Number.isInteger(req.start) && Number.isInteger(req.end) && (start > req.start || end < req.end)) {
+    emit(`WARNING: the forge asked to knock-open ADB ports ${req.start}-${req.end}, but this helper is only allowed to manage ${allowed.start}-${allowed.end} (REDROID_FORGE_HELPER_ADB_RANGE). Opening ${start}-${end} only; ports outside that are NOT gated and cannot be knock-opened. Set REDROID_FORGE_HELPER_ADB_RANGE to cover the forge's ADB range.`);
+  }
   const provider = req.provider == null ? 'builtin' : req.provider;
   if (!fw.KNOCK_PROVIDERS.includes(provider)) throw new BadRequest(`"provider" must be one of ${fw.KNOCK_PROVIDERS.join(', ')}`);
   const r = await rt.ensureDaemon({ start, end }, provider);

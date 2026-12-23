@@ -131,6 +131,21 @@ test('fwknopd-ensure clamps the requested range to the helper allowed range', as
   assert.deepEqual(rt.calls[0], ['ensureDaemon', allowed]);
 });
 
+test('fwknopd-ensure warns on a PARTIAL clamp but not on an in-range request', async () => {
+  const allowed = helper.helperAdbRange(); // 5555-5595 by default
+  // forge range extends past the helper's end -> partial clamp -> loud warning naming the gap.
+  let msgs = [];
+  const rt1 = fakeFwRuntime();
+  await helper.fwknopdEnsure({ start: allowed.start, end: allowed.end + 110 }, { runtime: rt1, log: (m) => msgs.push(m) });
+  assert.equal(msgs.length, 1);
+  assert.match(msgs[0], /NOT gated|REDROID_FORGE_HELPER_ADB_RANGE/);
+  // fully inside the allowed range -> no warning.
+  msgs = [];
+  const rt2 = fakeFwRuntime();
+  await helper.fwknopdEnsure({ start: allowed.start + 1, end: allowed.end - 1 }, { runtime: rt2, log: (m) => msgs.push(m) });
+  assert.equal(msgs.length, 0);
+});
+
 test('fw detectors forward through the runtime', async () => {
   const rt = fakeFwRuntime();
   assert.deepEqual((await helper.fwDetectForeign({}, { runtime: rt })).foreign, ['foreign-line']);
