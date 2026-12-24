@@ -1,6 +1,6 @@
 {
   "name": "redroid-forge",
-  "version": "1.6.13",
+  "version": "1.6.14",
   "description": "App standalone (instancias + diagnostico de host + aceleracion HW) para imagenes redroid",
   "private": true,
   "main": "src/server.js",

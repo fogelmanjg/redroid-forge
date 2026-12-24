@@ -26,6 +26,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.14] - 2026-12-24
+
+### Security
+- **The walled (hardened) posture is now secure by default and by the documentation.** 1.6.13 added the correct mechanism to hold the instance `meminfo` and sandbox assets root-owned, but it was opt-in behind four env flags that nothing in the repo set, and the documented install produced the *vulnerable* config — so the v1.6.12 bind-source TOCTOU (GHSA-pwxr) was still reachable by following the README + `helper/README.md`. `install-helper.sh` — already the required walled step (without the helper nothing starts) — now merges the walled vars into the forge's `.env` (`REDROID_FORGE_*_VIA_HELPER=1`, the root-owned meminfo/asset dirs, `*_MOUNT=/dev/null`) inside an idempotent managed block, so a plain `docker compose up` binds the **root-owned** dirs, not the forge-writable `backend/data/*` ones. `helper/README.md` now installs via the script (not a by-hand `cp` of the committed unit), and the committed `redroid-forge-helper.service` reference is realigned to the installer's relocated, root-owned layout (no forge-writable bind prefix) and clearly marked read-only — a by-hand install reintroduced the TOCTOU. (Closes GHSA-xf7j C-01/O-01.)
+- **The helper accepts only pinned bytes for the sandbox bind assets (busybox + `setup.sh`).** Both are the first process in an unprivileged instance and enter under the weak `-setup` AppArmor profile with `CAP_SYS_ADMIN`; `setup.sh` does the `change_profile` to the strict one. A compromised forge could otherwise ship — via `sandbox-asset-ensure`, whose hash check only proved self-consistency — a `setup.sh`/busybox that never switches, keeping `CAP_SYS_ADMIN` under the permissive profile. The helper now refuses any asset whose sha256 is not the one pinned in `helper/sandbox-asset-pins.json` (root-owned, read-only to the forge); a test keeps the `setup.sh` pin in step with the repo bytes. (Closes GHSA-xf7j R-01 at the injection point — the forge can only deliver the trusted bytes.)
+- **A helper code refresh no longer drops the forge-uploaded busybox.** The static busybox lives in the install dir, not the checkout, so a plain `install-helper.sh` re-run (e.g. self-update) would lose it until the next instance create re-uploaded it — and a restart of an existing instance in between would fail on the missing `:ro` bind source. The installer now carries it across the staging swap (kept executable, root-owned); if the pin later changes, the next create's hash probe re-uploads it.
+
 ## [1.6.13] - 2026-12-24
 
 ### Security
