@@ -520,3 +520,16 @@ test('M-01: a wildcard minor on misc major 10 is refused; exact minor ok; loop/b
   assert.equal(policy.deviceCgroupRuleAllowed('b 7:* rmw'), true);
   assert.equal(policy.deviceCgroupRuleAllowed('c 1:* rwm'), false); // mem major never allowed anyway
 });
+
+// GHSA-38p6: a non-ASCII key (long-s U+017F, Kelvin U+212A) folds to an ASCII key in Go's
+// encoding/json but not in JS toLowerCase(), so a nested-object twin could slip an evil value past
+// the collision check. Any non-ASCII key is refused; legit ASCII keys like "5555/tcp" still pass.
+test('GHSA-38p6: a non-ASCII (long-s) key in a nested object is refused; ASCII port keys still pass', () => {
+  const evil = { HostConfig: { Devices: [{ PathOnHost: '/dev/dri/renderD128', 'PathOnHo\u017ft': '/dev/sda', PathInContainer: '/dev/x', CgroupPermissions: 'rwm' }] } };
+  assert.equal(policy.validateCreateSpec(evil, { allowedBindPrefixes: ['/dev'] }).ok, false);
+  // Kelvin-sign twin of a PortBindings HostIp key
+  const evil2 = { HostConfig: { PortBindings: { '5555/tcp': [{ HostIp: '127.0.0.1', HostPort: '5700' }] }, Devices: [{ PathOnHost: '/dev/dri/renderD128', 'PathOnHost\u212a': 'x' }] } };
+  assert.equal(policy.validateCreateSpec(evil2, { allowedBindPrefixes: ['/dev'] }).ok, false);
+  // a normal PortBindings with the ASCII "5555/tcp" key (has '/') is NOT flagged by the non-ASCII check
+  assert.deepEqual(policy.caseCollisions({ PortBindings: { '5555/tcp': [{ HostIp: '127.0.0.1' }] } }), []);
+});

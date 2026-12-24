@@ -251,6 +251,14 @@ function pathUnderPrefix(p, prefix) {
 // something the forge sends -- refuse it, at every depth. This is what lets the proxy forward a
 // re-serialized parse safely: once no object has case-colliding keys, "what we checked" and "what
 // Docker runs" are the same bytes.
+//
+// A collision needs the SAME fold the daemon uses. JS `toLowerCase()` does NOT fold the way Go's
+// `encoding/json` does (GHSA-38p6): Go uses `unicode.SimpleFold`, so `ſ` (long s, U+017F) folds to
+// `s` and `K` (Kelvin, U+212A) to `k` -- `PathOnHoſt` would be the SAME key as `PathOnHost` to Docker
+// but a distinct one to `toLowerCase()`, slipping an evil value past the collision check in a nested
+// object (which has no key allowlist). Rather than reimplement Go's fold, refuse any key with a
+// NON-ASCII character outright: the forge only ever sends ASCII keys (PascalCase, or `5555/tcp` in
+// PortBindings), and every JS/Go fold divergence requires a non-ASCII char. That closes the class.
 function caseCollisions(value, path = '') {
   const out = [];
   if (Array.isArray(value)) {
@@ -258,6 +266,9 @@ function caseCollisions(value, path = '') {
   } else if (value && typeof value === 'object') {
     const seen = new Map();
     for (const k of Object.keys(value)) {
+      if (/[^\x00-\x7f]/.test(k)) {
+        out.push(`${path || '(root)'}: key ${JSON.stringify(k)} has a non-ASCII character (Docker's Unicode case-fold could collide it with an approved key)`);
+      }
       const lk = k.toLowerCase();
       if (seen.has(lk)) out.push(`${path || '(root)'}: keys ${JSON.stringify(seen.get(lk))} and ${JSON.stringify(k)} differ only in case`);
       else seen.set(lk, k);
