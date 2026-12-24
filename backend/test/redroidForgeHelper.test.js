@@ -272,14 +272,18 @@ test('sandbox-asset-ensure probes absent, then writes the pinned content atomica
 // runs the TRUSTED sandbox-prepare.sh (helper's own copy, via stdin) as root. It MUST re-validate
 // ownership before nsentering (or the forge could point it at an arbitrary host PID), and must feed
 // its own script, never the container's.
-const OWNED = { State: { Running: true, Pid: 4242 }, Config: { Labels: { 'redroid-forge.owned': '1' } }, Name: '/redroid-x' };
-function prepareDeps(inspectJson, { scriptBytes = '#!/bin/sh\necho prep\n' } = {}) {
+const OWNED = { Id: 'abc123def4567890', State: { Running: true, Pid: 4242, StartedAt: '2026-12-24T17:00:00Z' }, Config: { Labels: { 'redroid-forge.owned': '1' } }, Name: '/redroid-x' };
+function prepareDeps(inspectJson, { scriptBytes = '#!/bin/sh\necho prep\n', cgroup, preparedSet } = {}) {
   const calls = { run: [], stdin: [] };
+  const id = (inspectJson && typeof inspectJson === 'object') ? inspectJson.Id : undefined;
+  // O-02: the helper reads /proc/<pid>/cgroup and requires the container's full Id in it. Default to a
+  // cgroup that contains the Id (happy path); a test can override `cgroup` to simulate pid reuse.
+  const cgroupContent = cgroup != null ? cgroup : `0::/system.slice/docker-${id || 'x'}.scope\n`;
   return {
     calls,
     deps: {
-      ownerId: '', namePrefixes: [],
-      fs: { readFileSync: () => scriptBytes },
+      ownerId: '', namePrefixes: [], preparedSet,
+      fs: { readFileSync: (p) => (String(p).includes('/cgroup') ? cgroupContent : scriptBytes) },
       run: async (file, args) => { calls.run.push([file, ...args]); return typeof inspectJson === 'string' ? inspectJson : JSON.stringify(inspectJson); },
       runStdin: async (file, args, input) => { calls.stdin.push({ file, args, input }); return { stdout: '', stderr: '' }; },
     },
@@ -329,4 +333,34 @@ test('sandbox-prepare nsenters the instance ns and feeds the TRUSTED script to t
   assert.deepEqual(args, ['-t', '4242', '-m', '-p', '-C', '--', '/.redroid-forge/busybox', 'sh']);
   // the script fed on stdin is the helper's OWN trusted copy, not anything from the container
   assert.equal(input, 'TRUSTED-PREPARE-SCRIPT');
+});
+
+test('sandbox-prepare refuses when the pid is not in the container cgroup (O-02 pid reuse, no nsenter)', async () => {
+  // docker inspect says pid 4242, but /proc/4242/cgroup belongs to some other (host) process now.
+  const { deps, calls } = prepareDeps(OWNED, { cgroup: '0::/system.slice/sshd.service\n' });
+  await assert.rejects(helper.sandboxPrepare({ containerId: 'redroid-x' }, deps), /not in container .* cgroup \(pid reuse\?\)/);
+  assert.equal(calls.stdin.length, 0, 'must not nsenter when the pid no longer belongs to the container');
+});
+
+test('sandbox-prepare is a once-guard per boot: a second prepare is refused without re-nsentering (C-01)', async () => {
+  const set = new Set();
+  const { deps, calls } = prepareDeps(OWNED, { preparedSet: set });
+  const r1 = await helper.sandboxPrepare({ containerId: 'redroid-x' }, deps);
+  assert.equal(r1.prepared, true);
+  assert.equal(calls.stdin.length, 1);
+  // second call, same boot (same Id + StartedAt) -> refused, no second nsenter
+  await assert.rejects(helper.sandboxPrepare({ containerId: 'redroid-x' }, deps), /already prepared this boot/);
+  assert.equal(calls.stdin.length, 1, 'the re-invocation must not run the in-container binary again');
+});
+
+test('sandbox-prepare allows a real re-prepare after a restart (new StartedAt)', async () => {
+  const set = new Set();
+  const { deps } = prepareDeps(OWNED, { preparedSet: set });
+  await helper.sandboxPrepare({ containerId: 'redroid-x' }, deps);
+  // same container Id, but a new boot (restart) -> new StartedAt -> allowed again
+  const rebooted = { ...OWNED, State: { ...OWNED.State, StartedAt: '2026-12-24T18:30:00Z' } };
+  const { deps: deps2, calls: calls2 } = prepareDeps(rebooted, { preparedSet: set });
+  const r2 = await helper.sandboxPrepare({ containerId: 'redroid-x' }, deps2);
+  assert.equal(r2.prepared, true);
+  assert.equal(calls2.stdin.length, 1, 'a genuine re-prepare after restart must proceed');
 });

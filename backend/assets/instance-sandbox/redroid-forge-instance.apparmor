@@ -56,6 +56,25 @@ profile redroid-forge-instance flags=(attach_disconnected,mediate_deleted) {
   deny mount -> /sys/{[^f]*,f[^s]*,fs?*}/**,
   deny mount -> /sys/fs/{[^cb]*,c[^g]*,cg[^r]*,b[^p]*,bp[^f]*}/**,
 
+  # --- the helper's trusted launcher assets (GHSA-vh59 C-01). /.redroid-forge/busybox is the binary
+  # the privileged helper exec's as host root via `nsenter` for sandbox-prepare; the instance (which
+  # holds CAP_SYS_ADMIN) must never be able to swap those bytes. The :ro bind stops writes but not an
+  # overmount, so deny every mount/umount/move/remount whose target is under /.redroid-forge -- then
+  # the helper always runs its own trusted, immutable bytes, re-invocation or not. The helper itself
+  # runs in the host's AppArmor context, not this profile, so its prepare mounts are unaffected. ---
+  deny mount -> /.redroid-forge,
+  deny mount -> /.redroid-forge/,
+  deny mount -> /.redroid-forge/**,
+  deny mount /.redroid-forge -> /**,
+  deny mount /.redroid-forge/ -> /**,
+  deny mount /.redroid-forge/** -> /**,
+  deny remount /.redroid-forge,
+  deny remount /.redroid-forge/,
+  deny remount /.redroid-forge/**,
+  deny umount /.redroid-forge,
+  deny umount /.redroid-forge/,
+  deny umount /.redroid-forge/**,
+
   # --- filesystems that are global to the host, at any path ---
   deny mount fstype=sysfs,
   deny mount fstype=debugfs,
@@ -66,26 +85,67 @@ profile redroid-forge-instance flags=(attach_disconnected,mediate_deleted) {
   deny mount fstype=binfmt_misc,
   deny mount fstype=fusectl,
   deny mount fstype=configfs,
+
+  # --- foreign/block filesystem parsers (GHSA-vh59 O-01). A CAP_SYS_ADMIN instance can stage a crafted
+  # image on a loop device and mount it -- one syscall into each kernel parser. Android's runtime needs
+  # only ext4 (apexd's APEX images + /data; the acknowledged residual kernel surface), tmpfs, overlay,
+  # binder, cgroup/cgroup2, mqueue, bpf and devpts -- all still allowed by the broad `mount,` above.
+  # Everything below is a parser Android never mounts; denying them shrinks the attack surface to ext4.
+  # (A pure fstype allowlist was considered and deferred: removing the broad `mount,` would force
+  # re-enumerating every bind/move/remount/propagation shape Android's zygote does per app, which is
+  # boot-fragile; denying the foreign parsers reaches the same surface with no boot risk.) ---
+  deny mount fstype=vfat,
+  deny mount fstype=msdos,
+  deny mount fstype=exfat,
+  deny mount fstype=ntfs,
+  deny mount fstype=ntfs3,
+  deny mount fstype=fuseblk,
+  deny mount fstype=xfs,
+  deny mount fstype=btrfs,
+  deny mount fstype=f2fs,
+  deny mount fstype=jfs,
+  deny mount fstype=reiserfs,
+  deny mount fstype=gfs2,
+  deny mount fstype=ocfs2,
+  deny mount fstype=nilfs2,
+  deny mount fstype=ext2,
+  deny mount fstype=ext3,
+  deny mount fstype=iso9660,
+  deny mount fstype=udf,
+  deny mount fstype=hfs,
+  deny mount fstype=hfsplus,
+  deny mount fstype=squashfs,
+  deny mount fstype=erofs,
+  deny mount fstype=cramfs,
+  deny mount fstype=romfs,
+  deny mount fstype=minix,
+  deny mount fstype=sysv,
+  deny mount fstype=bfs,
+  deny mount fstype=befs,
+  deny mount fstype=ufs,
+  deny mount fstype=vxfs,
+  deny mount fstype=hpfs,
+  deny mount fstype=qnx4,
+  deny mount fstype=qnx6,
+  deny mount fstype=adfs,
+  deny mount fstype=affs,
+  deny mount fstype=jffs2,
+  deny mount fstype=ubifs,
+  deny mount fstype=9p,
+  deny mount fstype=nfs,
+  deny mount fstype=nfs4,
+  deny mount fstype=cifs,
+  deny mount fstype=smb3,
+  deny mount fstype=ceph,
+  deny mount fstype=afs,
+  deny mount fstype=ncpfs,
+  deny mount fstype=coda,
+  deny mount fstype=gadgetfs,
+  deny mount fstype=functionfs,
 }
 
-# The forge's own start-up script, before Android: mounts the instance's /proc (with Android's
-# hidepid) and the copies of /proc/sys, then execs Android's init under the profile above.
-profile redroid-forge-instance-setup flags=(attach_disconnected,mediate_deleted) {
-  #include <abstractions/base>
-  network,
-  capability,
-  file,
-  umount,
-  mount,
-  signal,
-  ptrace (read,readby),
-  unix,
-  change_profile -> redroid-forge-instance,
-  @{PROC}/@{pid}/attr/{apparmor/,}exec w,
-  deny @{PROC}/sysrq-trigger rwl,
-  deny @{PROC}/kcore rwl,
-  deny mount fstype=sysfs,
-  deny mount fstype=debugfs,
-  deny mount fstype=tracefs,
-  deny mount fstype=securityfs,
-}
+# NOTE: the old redroid-forge-instance-setup profile is gone. Instances used to enter under that weak
+# profile (CAP_SYS_ADMIN, no mount denials) and only setup.sh would change_profile to the strict one
+# above; that pre-switch window was the whole R-01 family (GHSA-xf7j/qv26/c486). Since v1.6.16 the
+# instance enters DIRECTLY under redroid-forge-instance and the privileged helper prepares the mount
+# namespace from outside, so there is no weak window and no second profile to load.

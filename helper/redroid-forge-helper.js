@@ -534,6 +534,15 @@ async function sandboxAssetEnsure(req, deps = {}) {
 // Ownership is re-validated here (same check as the proxy): we refuse to nsenter a container that is
 // not this forge's, so the forge cannot point us at an arbitrary host PID.
 const CONTAINER_NAME_OR_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+// GHSA-vh59 C-01 defense-in-depth: a once-guard keyed by the container's immutable Id + this boot's
+// StartedAt (both from the daemon via `docker inspect`, not forge-supplied). sandbox-prepare must run
+// exactly once per boot, before Android's init -- a re-invocation after boot is the attack shape (the
+// instance overmounts something and tries to get the helper to run it again). The strict profile now
+// makes /.redroid-forge immutable so a re-run would only re-exec the trusted bytes, but refusing the
+// second call removes the attempt entirely. A restart gives a new StartedAt, so a real re-prepare is
+// still allowed. In-memory is authoritative here (root process); a helper restart resets it, which is
+// safe because the AppArmor immutability -- not this guard -- is the actual barrier.
+const PREPARED = new Set();
 async function sandboxPrepare(req, deps = {}) {
   const io = deps.fs || fs;
   const run = deps.run || execFileAsync;
@@ -560,6 +569,25 @@ async function sandboxPrepare(req, deps = {}) {
   if (!c.State || !c.State.Running || !Number.isInteger(pid) || pid <= 1) {
     throw Object.assign(new Error(`container ${cid} is not running (pid ${JSON.stringify(pid)})`), { code: 'SANDBOX_BAD_REQUEST' });
   }
+  // O-02 -- PID-reuse TOCTOU guard. `docker inspect` gave us State.Pid, but between that read and the
+  // nsenter below the pid could be freed (PID1 exits) and reused by a host process; nsenter -t would
+  // then enter the WRONG process's namespaces and run the mount script there as root. Verify the pid
+  // still belongs to THIS container by its cgroup (the daemon-assigned full Id appears in the cgroup
+  // path): a host process that stole the pid is not in the container's cgroup. Read right before the
+  // nsenter to keep the window minimal.
+  const fullId = c.Id || cid;
+  let cgroup = '';
+  try { cgroup = io.readFileSync(`/proc/${pid}/cgroup`, 'utf8'); }
+  catch (e) { throw Object.assign(new Error(`cannot read /proc/${pid}/cgroup for ${cid}: ${e.message}`), { code: 'SANDBOX_BAD_REQUEST' }); }
+  if (!fullId || !cgroup.includes(fullId)) {
+    throw Object.assign(new Error(`refusing sandbox-prepare: pid ${pid} is not in container ${cid}'s cgroup (pid reuse?)`), { code: 'SANDBOX_BAD_REQUEST' });
+  }
+  // C-01 once-guard: refuse a second prepare for this boot (see PREPARED above).
+  const preparedSet = deps.preparedSet || PREPARED;
+  const bootKey = `${fullId}:${(c.State && c.State.StartedAt) || ''}`;
+  if (preparedSet.has(bootKey)) {
+    throw Object.assign(new Error(`refusing sandbox-prepare: ${cid} already prepared this boot`), { code: 'SANDBOX_ALREADY_PREPARED' });
+  }
   // The trusted script: the helper's OWN root-owned copy, never the container's bind.
   const scriptPath = path.join(APPARMOR_DIR, instanceSandbox.PREPARE_FILE);
   let script;
@@ -569,6 +597,7 @@ async function sandboxPrepare(req, deps = {}) {
   const nsArgs = ['-t', String(pid), '-m', '-p', '-C', '--', instanceSandbox.C_BUSYBOX, 'sh'];
   try {
     const { stderr } = await runStdin('nsenter', nsArgs, script);
+    preparedSet.add(bootKey);
     return { prepared: true, pid, stderr: (stderr || '').trim().slice(-2000) };
   } catch (e) {
     throw new Error(`sandbox-prepare nsenter failed for ${cid} (pid ${pid}): ${e.message}${e.stderr ? ` -- ${String(e.stderr).trim().slice(-2000)}` : ''}`);
