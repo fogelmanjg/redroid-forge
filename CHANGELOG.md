@@ -26,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.20] - 2026-12-24
+
+### Security
+- **A walled instance can no longer read the host kernel ring buffer (GHSA-89hw L-04).** The unprivileged sandbox used to add `CAP_SYSLOG` and map the host's `/dev/kmsg` (char 1:11) into the instance, so redroid's init could log its boot into the ring buffer "like a privileged container". But `/dev/kmsg` is **not namespaced** — it is the global host kernel log — so a process inside the instance could read host device/path names, network events and, most importantly, **other instances' activity** (their AppArmor `DENIED` lines, `runc` operations): a cross-boundary information leak useful for reconnaissance. Not a host escape (no code-exec or write on the host), but it broke the isolation the walled mode claims. The instance no longer maps `/dev/kmsg` (`backend/src/lib/instanceSandbox.js`) and `CAP_SYSLOG` is dropped (the `syslog()`/`klogctl` syscall was already seccomp-denied, so the cap had no legitimate use left); the Docker-proxy allowlist (`backend/src/lib/dockerProxyPolicy.js`) drops both in lockstep so a compromised forge cannot re-request them. redroid still creates its own `/dev/kmsg` node, but with no matching device-cgroup rule any open is refused (`EPERM`); init's kmsg logging is best-effort and Android boots fine without it (verified live: `boot_completed=1`, a host-side sentinel written to `/dev/kmsg` is not readable inside the instance). Found in the live audit phase.
+
 ## [1.6.19] - 2026-12-24
 
 ### Security
