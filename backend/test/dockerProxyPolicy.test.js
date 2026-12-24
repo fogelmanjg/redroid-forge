@@ -339,12 +339,12 @@ test('wall: DeviceCgroupRules limited to allowed majors; wildcard/all and mem/di
 test('wall: a realistic unprivileged sandbox create spec passes end to end', () => {
   const spec = {
     name: 'redroid-x', Image: 'redroid/redroid:15.0.0-latest',
-    Entrypoint: ['/.redroid-forge/busybox'], Cmd: ['sh', '/.redroid-forge/setup.sh', 'qemu=1', 'androidboot.hardware=redroid'],
+    Entrypoint: ['/.redroid-forge/busybox'], Cmd: ['sh', '/.redroid-forge/wait-init.sh', 'qemu=1', 'androidboot.hardware=redroid'],
     Labels: { 'redroid-forge.role': 'instance' },
     ExposedPorts: { '5555/tcp': {} },
     HostConfig: {
       Privileged: false, CapDrop: ['ALL'], CapAdd: [...require('../src/lib/instanceSandbox').CAPS],
-      SecurityOpt: ['seccomp={"defaultAction":"SCMP_ACT_ALLOW"}', 'apparmor=redroid-forge-instance-setup'],
+      SecurityOpt: ['seccomp={"defaultAction":"SCMP_ACT_ALLOW"}', 'apparmor=redroid-forge-instance'],
       CgroupnsMode: 'private', CgroupParent: 'redroid-forge-abc.slice', RestartPolicy: { Name: 'no' },
       Devices: [
         { PathOnHost: '/dev/loop-control', PathInContainer: '/dev/loop-control', CgroupPermissions: 'rwm' },
@@ -361,7 +361,10 @@ test('wall: a realistic unprivileged sandbox create spec passes end to end', () 
       NetworkMode: 'redroid-forge-net-dev',
     },
   };
-  const r = policy.validateCreateSpec(spec, { allowedBindPrefixes: ['/dev', '/srv/redroid-forge/assets'], ownerId: 'dev', allowedNetworks: ['redroid-forge-net-dev'] });
+  const r = policy.validateCreateSpec(spec, {
+    allowedBindPrefixes: ['/dev', '/srv/redroid-forge/assets'], ownerId: 'dev', allowedNetworks: ['redroid-forge-net-dev'],
+    launcherBindSources: { '/.redroid-forge/busybox': '/srv/redroid-forge/assets/busybox', '/.redroid-forge/wait-init.sh': '/srv/redroid-forge/assets/wait-init.sh' },
+  });
   assert.equal(r.ok, true, r.errors.join('; '));
   assert.equal(r.body.Labels['redroid-forge.owned'], '1');
   assert.equal(r.body.Labels['redroid-forge.owner'], 'dev');
@@ -485,8 +488,8 @@ test('C-03: a ".." segment in a bind source or a device path is refused', () => 
 test('regression: a legitimate unprivileged instance spec and a plain exec still pass', () => {
   const legit = {
     Image: 'redroid/redroid:13',
-    // GHSA-qv26 R-01: a SYS_ADMIN instance must launch via the sandbox launcher (busybox -> setup.sh).
-    Entrypoint: ['/.redroid-forge/busybox'], Cmd: ['sh', '/.redroid-forge/setup.sh', 'qemu=1'],
+    // GHSA-qv26/c486: a SYS_ADMIN instance must launch via the sandbox launcher (busybox -> wait-init.sh).
+    Entrypoint: ['/.redroid-forge/busybox'], Cmd: ['sh', '/.redroid-forge/wait-init.sh', 'qemu=1'],
     HostConfig: {
       Privileged: false,
       Binds: ['/dev/binderfs/binder0:/dev/binder', '/opt/redroid-forge/data/x:/data'],
@@ -536,25 +539,25 @@ test('GHSA-38p6: a non-ASCII (long-s) key in a nested object is refused; ASCII p
   assert.deepEqual(policy.caseCollisions({ PortBindings: { '5555/tcp': [{ HostIp: '127.0.0.1' }] } }), []);
 });
 
-// GHSA-qv26 R-01: pinning the setup.sh bytes is not enough -- the forge also picks PID1. When a create
-// asks for CAP_SYS_ADMIN, the proxy must force Entrypoint/Cmd to the sandbox launcher so setup.sh runs
-// as PID1 and does the change_profile off the weak -setup AppArmor profile.
-test('R-01: a SYS_ADMIN create whose PID1 does not run setup.sh is refused', () => {
+// GHSA-qv26/c486 (defense in depth): the forge also picks PID1. When a create asks for CAP_SYS_ADMIN,
+// the proxy forces Entrypoint/Cmd to the sandbox launcher (busybox -> wait-init.sh). The strict profile
+// already confines whatever runs, but this guarantees the intended, pinned PID1 boots.
+test('R-01: a SYS_ADMIN create whose PID1 does not run wait-init.sh is refused', () => {
   const sandbox = require('../src/lib/instanceSandbox');
   const base = (ep, cmd) => ({
     Image: 'redroid/redroid:15', Entrypoint: ep, Cmd: cmd,
     HostConfig: {
       Privileged: false, CapDrop: ['ALL'], CapAdd: [...sandbox.CAPS],
-      SecurityOpt: ['apparmor=redroid-forge-instance-setup', 'no-new-privileges:true'],
+      SecurityOpt: ['apparmor=redroid-forge-instance', 'no-new-privileges:true'],
       Binds: ['/dev/binderfs/binder0:/dev/binder'],
     },
   });
   const opts = { allowedBindPrefixes: ['/dev'] };
-  // the attack: legit pinned apparmor + SYS_ADMIN, but PID1 is an arbitrary shell that never runs setup.sh
+  // the attack: legit pinned apparmor + SYS_ADMIN, but PID1 is an arbitrary shell that never runs wait-init.sh
   const evil = policy.validateCreateSpec(base(['/bin/sh'], ['-c', 'exec /bin/sh']), opts);
   assert.equal(evil.ok, false);
   assert.match(evil.errors.join(' '), /sandbox launcher|must begin with/);
-  // busybox entrypoint but a Cmd that skips setup.sh (straight to /init under the weak profile) is refused too
+  // busybox entrypoint but a Cmd that skips wait-init.sh (straight to /init) is refused too
   assert.equal(policy.validateCreateSpec(base(['/.redroid-forge/busybox'], ['sh', '/init']), opts).ok, false);
   // the real launcher passes
   assert.equal(policy.validateCreateSpec(base(sandbox.entrypoint(), sandbox.wrapCmd(['qemu=1', 'androidboot.hardware=redroid'])), opts).ok, true);
@@ -570,4 +573,43 @@ test('R-01: the proxy launcher pin equals instanceSandbox.entrypoint()/wrapCmd()
   assert.deepEqual(policy.SANDBOX_ENTRYPOINT, sandbox.entrypoint());
   const cmd = sandbox.wrapCmd(['qemu=1', 'androidboot.hardware=redroid']);
   assert.deepEqual(cmd.slice(0, policy.SANDBOX_CMD_HEAD.length), policy.SANDBOX_CMD_HEAD);
+});
+
+// GHSA-c486 R-01: pinning the launcher PATH and the asset BYTES is not enough -- the forge also picks
+// which host file is bound at the launcher path. The per-instance meminfo is root-owned but its CONTENT
+// is forge-dictated; binding it over wait-init.sh would let the forge choose PID1's bytes. Defense in
+// depth now (the strict profile confines PID1 regardless), but the proxy must still require the pinned
+// asset source at a launcher path, not any source under a prefix.
+test('R-01: a forge-content file bound over the launcher wait-init.sh path is refused', () => {
+  const sandbox = require('../src/lib/instanceSandbox');
+  const ASSET = '/opt/redroid-forge-helper/backend/assets/instance-sandbox';
+  const opts = {
+    allowedBindPrefixes: ['/dev', '/run/redroid-forge/meminfo', ASSET],
+    launcherBindSources: { '/.redroid-forge/busybox': `${ASSET}/busybox`, '/.redroid-forge/wait-init.sh': `${ASSET}/wait-init.sh` },
+  };
+  const spec = (binds) => ({
+    Image: 'redroid/redroid:15', Entrypoint: sandbox.entrypoint(), Cmd: sandbox.wrapCmd(['qemu=1']),
+    HostConfig: {
+      Privileged: false, CapDrop: ['ALL'], CapAdd: [...sandbox.CAPS],
+      SecurityOpt: ['apparmor=redroid-forge-instance', 'no-new-privileges:true'], Binds: binds,
+    },
+  });
+  // the attack: the forge's own-content meminfo bound over wait-init.sh (its source IS under an allowed prefix)
+  const evil = policy.validateCreateSpec(spec([
+    `${ASSET}/busybox:/.redroid-forge/busybox:ro`,
+    '/run/redroid-forge/meminfo/redroid-forge-x/meminfo:/.redroid-forge/wait-init.sh:ro',
+  ]), opts);
+  assert.equal(evil.ok, false);
+  assert.match(evil.errors.join(' '), /launcher path .*wait-init\.sh.*only the pinned asset/);
+  // the real asset binds pass
+  assert.equal(policy.validateCreateSpec(spec([
+    `${ASSET}/busybox:/.redroid-forge/busybox:ro`,
+    `${ASSET}/wait-init.sh:/.redroid-forge/wait-init.sh:ro`,
+    '/run/redroid-forge/meminfo/redroid-forge-x/meminfo:/vendor/.redroid-forge-meminfo:ro',
+  ]), opts).ok, true);
+  // fail closed: if the pinned source is not configured, a launcher bind is refused
+  const noPin = policy.validateCreateSpec(spec([`${ASSET}/wait-init.sh:/.redroid-forge/wait-init.sh:ro`]),
+    { allowedBindPrefixes: [ASSET] });
+  assert.equal(noPin.ok, false);
+  assert.match(noPin.errors.join(' '), /no pinned asset source configured/);
 });

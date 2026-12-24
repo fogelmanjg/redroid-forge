@@ -5,14 +5,19 @@
 // resource ceiling lives on a parent slice above the instance's cgroup namespace (set by
 // instanceCgroup.js after start), so the instance cannot raise its own limits.
 //
-// The AppArmor profiles (redroid-forge-instance-setup / redroid-forge-instance) must already be
-// loaded in the host kernel (loaded via the #71 helper); here they are referenced by name. The
-// seccomp profile is a JSON file whose CONTENT is inlined into SecurityOpt -- the Docker daemon
-// does not read a client-side path the way the `docker` CLI does.
+// The strict AppArmor profile (redroid-forge-instance) must already be loaded in the host kernel
+// (via the #71 helper); here it is referenced by name. The seccomp profile is a JSON file whose
+// CONTENT is inlined into SecurityOpt -- the Docker daemon does not read a client-side path the way
+// the `docker` CLI does.
 //
-// Assets live in backend/assets/instance-sandbox/ and are bind-mounted read-only into the
-// container under /.redroid-forge/; a static busybox is the entrypoint and runs setup.sh, which
-// fakes everything host-global on tmpfs and then execs Android's init under the strict profile.
+// GHSA-qv26/c486 STRUCTURAL FIX: the instance enters DIRECTLY under the strict profile from its first
+// instruction -- there is no weak `-setup` window. PID1 is a static busybox running wait-init.sh,
+// which does NO mounts; it waits for the privileged helper to prepare the mount namespace from OUTSIDE
+// (sandbox-prepare.sh, nsenter'd in -- everything host-global faked on tmpfs) and then execs Android's
+// init. So SYS_ADMIN (mandatory for apexd's ext4 loop mounts) is always confined by the strict profile,
+// regardless of what PID1 the forge picks. busybox + wait-init.sh are bind-mounted read-only under
+// /.redroid-forge/; sandbox-prepare.sh is NEVER bound in (the helper runs its own root-owned copy).
+// The old setup.sh (which did the mounts in-container under the weak -setup profile) is retired.
 
 const fs = require('fs');
 const path = require('path');
@@ -65,12 +70,20 @@ const CAPS = [
 const PROFILE_SETUP = 'redroid-forge-instance-setup';
 const PROFILE_STRICT = 'redroid-forge-instance';
 const SECCOMP_FILE = 'redroid-forge-instance.seccomp.json';
-const SETUP_FILE = 'setup.sh';
+// GHSA-qv26/c486 structural fix: the instance no longer runs the old setup.sh under the weak
+// `-setup` profile. PID1 is wait-init.sh, which does NO mounts and runs under the STRICT profile
+// from its first instruction; the privileged helper prepares the mount namespace from OUTSIDE
+// (sandbox-prepare.sh via nsenter) before init. wait-init.sh is bind-mounted in (it is PID1);
+// sandbox-prepare.sh is NEVER bound into the container (the helper runs its own trusted copy via
+// stdin) -- if the forge could swap it, it would be arbitrary ROOT code via nsenter, worse than an
+// instance escape. setup.sh is kept on disk for the legacy/privileged reference but unused here.
+const WAITINIT_FILE = 'wait-init.sh';
+const PREPARE_FILE = 'sandbox-prepare.sh';
 
-// In-container asset paths (must match setup.sh's own `$RF` and shebang).
+// In-container asset paths (must match wait-init.sh's own `$RF` and shebang).
 const RF = '/.redroid-forge';
 const C_BUSYBOX = `${RF}/busybox`;
-const C_SETUP = `${RF}/setup.sh`;
+const C_WAITINIT = `${RF}/wait-init.sh`;
 const C_PAYLOAD = `${RF}/payload`;
 
 // Boot args redroid needs to pick the real GPU composer (without them ro.hardware=unknown and it
@@ -84,9 +97,11 @@ function sliceName(instanceId) {
 
 function securityOpt({ assetDir = ASSET_DIR } = {}) {
   const seccomp = fs.readFileSync(path.join(assetDir, SECCOMP_FILE), 'utf8');
-  // AppArmor: the container ENTERS under the setup profile; setup.sh switches to the strict one
-  // for Android via /proc/self/attr/.../exec. seccomp: inline JSON content, not a path.
-  return [`seccomp=${seccomp}`, `apparmor=${PROFILE_SETUP}`];
+  // GHSA-qv26/c486 structural fix: the container ENTERS directly under the STRICT profile -- there is
+  // no weak `-setup` window any more. PID1 (wait-init.sh) does no mounts; the helper prepares the
+  // mount namespace from outside before init. The strict profile denies mount proc / remount /proc/sys
+  // / sysrq / core_pattern, so it no longer matters what PID1 the forge runs. seccomp: inline JSON.
+  return [`seccomp=${seccomp}`, `apparmor=${PROFILE_STRICT}`];
 }
 
 // The sandbox-specific HostConfig fields, to merge over the base create config. `loopRules` comes
@@ -124,12 +139,12 @@ function hostConfig({
   };
 }
 
-// Entrypoint + Cmd that run setup.sh (which execs /init with these boot args). REQUIRED_BOOT_ARGS
-// are prepended if absent.
+// Entrypoint + Cmd that run wait-init.sh: PID1 waits for the helper's sandbox-prepare done-signal,
+// then execs /init with these boot args. REQUIRED_BOOT_ARGS are prepended if absent.
 function entrypoint() { return [C_BUSYBOX]; }
 function wrapCmd(bootArgs = []) {
   const missing = REQUIRED_BOOT_ARGS.filter((a) => !bootArgs.includes(a));
-  return ['sh', C_SETUP, ...missing, ...bootArgs];
+  return ['sh', C_WAITINIT, ...missing, ...bootArgs];
 }
 
 // Copy src -> dest only when dest is missing or stale (size differs, or src is newer). Atomic
@@ -164,7 +179,15 @@ async function ensureHostAssets({
     // trusted from whatever the install copied. Idempotent: probe the helper's current sha256 first
     // and only upload the bytes when they differ.
     const sha = hash || ((b) => crypto.createHash('sha256').update(b).digest('hex'));
-    const items = [['busybox', busyboxSrc], [SETUP_FILE, path.join(assetDir, SETUP_FILE)]];
+    // GHSA-qv26/c486 structural fix: ship wait-init.sh (PID1, bound into the container) AND
+    // sandbox-prepare.sh (helper-run via nsenter, NEVER bound) root-owned to the helper. Both are
+    // security-critical: wait-init is PID1 under the strict profile, sandbox-prepare is ROOT code the
+    // helper runs. busybox stays. setup.sh is retired from the walled path.
+    const items = [
+      ['busybox', busyboxSrc],
+      [WAITINIT_FILE, path.join(assetDir, WAITINIT_FILE)],
+      [PREPARE_FILE, path.join(assetDir, PREPARE_FILE)],
+    ];
     for (const [name, src] of items) {
       let buf;
       try { buf = fs.readFileSync(src); }
@@ -176,7 +199,8 @@ async function ensureHostAssets({
     return;
   }
   if (assetDirHost === assetDir) return; // forge on host: sources coincide, nothing to materialise
-  copyIfStale(path.join(assetDir, SETUP_FILE), path.join(assetDirHost, SETUP_FILE), 0o755);
+  copyIfStale(path.join(assetDir, WAITINIT_FILE), path.join(assetDirHost, WAITINIT_FILE), 0o755);
+  copyIfStale(path.join(assetDir, PREPARE_FILE), path.join(assetDirHost, PREPARE_FILE), 0o755);
   // Leave a host-provided busybox (the on-host default) untouched; only materialise into a path we own.
   if (busybox !== '/usr/bin/busybox' && busybox !== '/bin/busybox') {
     try {
@@ -196,14 +220,18 @@ async function ensureHostAssets({
 function assetBinds({ assetDirHost = ASSET_DIR_HOST, payloadDir = null } = {}) {
   const binds = [
     `${BUSYBOX_HOST}:${C_BUSYBOX}:ro`,
-    `${path.join(assetDirHost, SETUP_FILE)}:${C_SETUP}:ro`,
+    `${path.join(assetDirHost, WAITINIT_FILE)}:${C_WAITINIT}:ro`,
   ];
+  // NOTE: sandbox-prepare.sh is deliberately NOT bound into the container. The helper runs its own
+  // root-owned trusted copy (fed via stdin to the in-container pinned busybox through nsenter), so a
+  // compromised forge cannot swap it -- it would otherwise be arbitrary ROOT code run via nsenter.
   if (payloadDir) binds.push(`${payloadDir}:${C_PAYLOAD}:ro`);
   return binds;
 }
 
 module.exports = {
   CAPS, PROFILE_SETUP, PROFILE_STRICT, SECCOMP_FILE, REQUIRED_BOOT_ARGS,
+  WAITINIT_FILE, PREPARE_FILE, C_BUSYBOX, C_WAITINIT, C_PAYLOAD,
   ASSET_DIR, ASSET_DIR_HOST, BUSYBOX_HOST, BUSYBOX_IMAGE_SRC,
   sliceName, securityOpt, hostConfig, entrypoint, wrapCmd, assetBinds,
   copyIfStale, ensureHostAssets,

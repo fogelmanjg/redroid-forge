@@ -35,6 +35,9 @@ const { execFile } = require('child_process');
 const instanceCgroup = require('../backend/src/lib/instanceCgroup');
 // Single source of truth for the instance seccomp file name + apparmor profile the proxy pins to.
 const instanceSandbox = require('../backend/src/lib/instanceSandbox');
+// Shared ownership helpers (OWNER_LABEL/ownershipOk) so sandbox-prepare re-validates a container the
+// same way the proxy does before it nsenters into it.
+const dockerProxyPolicy = require('../backend/src/lib/dockerProxyPolicy');
 // #71 piece 1: the pure firewall half (rule builders, config render, re-validators) + the I/O half
 // (runs fwknopd + iptables). This helper is the only place either runs now; the forge delegates.
 const fw = require('../backend/src/lib/fwknopFirewall');
@@ -130,6 +133,27 @@ function hostIpv4s() {
 }
 
 function log(msg) { process.stdout.write(`[redroid-forge-helper] ${msg}\n`); }
+
+// Promisified execFile: resolves stdout (string). Rejects with stderr attached. 8 MiB cap.
+function execFileAsync(file, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { maxBuffer: 8 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
+      if (err) { err.stderr = stderr; reject(err); } else resolve(stdout);
+    });
+  });
+}
+// Like execFileAsync but feeds `input` on stdin (used to hand sandbox-prepare.sh to the in-container
+// busybox via nsenter without ever materialising the script inside the container). Resolves
+// { stdout, stderr }.
+function execFileStdin(file, args, input, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const cp = execFile(file, args, { maxBuffer: 8 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
+      if (err) { err.stderr = stderr; err.stdout = stdout; reject(err); } else resolve({ stdout, stderr });
+    });
+    cp.stdin.on('error', () => { /* child may exit before we finish writing; the exec callback reports it */ });
+    cp.stdin.end(input);
+  });
+}
 
 class BadRequest extends Error {}
 
@@ -464,7 +488,7 @@ async function meminfoCleanup(req, deps = {}) {
 // accepts ONLY content whose sha256 is pinned in helper/sandbox-asset-pins.json (root-owned, copied
 // into the helper's own install dir -- the forge cannot write it). Anything else is refused. The pin
 // lives beside this file; it is read fresh each call so an install-time pin update takes effect.
-const SANDBOX_ASSET_NAMES = new Set(['busybox', 'setup.sh']);
+const SANDBOX_ASSET_NAMES = new Set(['busybox', 'wait-init.sh', 'sandbox-prepare.sh']);
 function sandboxAssetPins(deps = {}) {
   const io = deps.fs || fs;
   const pinFile = deps.pinFile || path.join(__dirname, 'sandbox-asset-pins.json');
@@ -499,8 +523,61 @@ async function sandboxAssetEnsure(req, deps = {}) {
   return { present: true, sha256: got, wrote: true };
 }
 
+// GHSA-qv26/c486 structural fix: prepare an unprivileged instance's mount namespace from OUTSIDE,
+// before Android's init. The forge creates the container under the STRICT AppArmor profile with PID1 =
+// wait-init.sh, which blocks until this op runs. Here -- root, in the HOST's AppArmor context, so NOT
+// bound by the instance's strict profile -- we nsenter into the container's mount/pid/cgroup
+// namespaces and run the TRUSTED sandbox-prepare.sh (the same mounts the old setup.sh did under the
+// weak -setup profile, now done from outside so the instance never needs that weak window). The
+// script is the helper's OWN root-owned copy (APPARMOR_DIR), fed on stdin to the in-container pinned
+// busybox -- it is NEVER read from the container, where a swapped script would be arbitrary ROOT code.
+// Ownership is re-validated here (same check as the proxy): we refuse to nsenter a container that is
+// not this forge's, so the forge cannot point us at an arbitrary host PID.
+const CONTAINER_NAME_OR_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+async function sandboxPrepare(req, deps = {}) {
+  const io = deps.fs || fs;
+  const run = deps.run || execFileAsync;
+  const runStdin = deps.runStdin || execFileStdin;
+  const cid = req && req.containerId;
+  if (typeof cid !== 'string' || !CONTAINER_NAME_OR_ID_RE.test(cid)) {
+    throw Object.assign(new Error(`invalid containerId ${JSON.stringify(cid)}`), { code: 'SANDBOX_BAD_REQUEST' });
+  }
+  let info;
+  try { info = JSON.parse(await run('docker', ['inspect', cid])); }
+  catch (e) { throw Object.assign(new Error(`cannot inspect ${cid}: ${e.message}`), { code: 'SANDBOX_BAD_REQUEST' }); }
+  const c = Array.isArray(info) ? info[0] : info;
+  if (!c) throw Object.assign(new Error(`container ${cid} not found`), { code: 'SANDBOX_BAD_REQUEST' });
+  const labels = (c.Config && c.Config.Labels) || {};
+  const name = c.Name || '';
+  const ownOpts = {
+    ownerId: deps.ownerId != null ? deps.ownerId : (process.env.REDROID_FORGE_DOCKER_PROXY_OWNER_ID || ''),
+    namePrefixes: deps.namePrefixes || envList('REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES'),
+  };
+  if (!dockerProxyPolicy.ownershipOk({ labels, name }, ownOpts)) {
+    throw Object.assign(new Error(`refusing sandbox-prepare: ${cid} is not owned by this forge`), { code: 'SANDBOX_BAD_REQUEST' });
+  }
+  const pid = c.State && c.State.Pid;
+  if (!c.State || !c.State.Running || !Number.isInteger(pid) || pid <= 1) {
+    throw Object.assign(new Error(`container ${cid} is not running (pid ${JSON.stringify(pid)})`), { code: 'SANDBOX_BAD_REQUEST' });
+  }
+  // The trusted script: the helper's OWN root-owned copy, never the container's bind.
+  const scriptPath = path.join(APPARMOR_DIR, instanceSandbox.PREPARE_FILE);
+  let script;
+  try { script = io.readFileSync(scriptPath, 'utf8'); }
+  catch (e) { throw new Error(`sandbox-prepare.sh not readable at ${scriptPath}: ${e.message}`); }
+  // Run inside the container's namespaces via the in-container pinned busybox, script on stdin.
+  const nsArgs = ['-t', String(pid), '-m', '-p', '-C', '--', instanceSandbox.C_BUSYBOX, 'sh'];
+  try {
+    const { stderr } = await runStdin('nsenter', nsArgs, script);
+    return { prepared: true, pid, stderr: (stderr || '').trim().slice(-2000) };
+  } catch (e) {
+    throw new Error(`sandbox-prepare nsenter failed for ${cid} (pid ${pid}): ${e.message}${e.stderr ? ` -- ${String(e.stderr).trim().slice(-2000)}` : ''}`);
+  }
+}
+
 const OPS = {
   ping: async () => ({ version: VERSION }),
+  'sandbox-prepare': sandboxPrepare,
   'apply-limits': applyLimits,
   'load-apparmor': loadApparmor,
   'fwknopd-ensure': fwknopdEnsure,
@@ -600,7 +677,9 @@ function startDockerProxy() {
   // requireProfilePin=true: if this profile is unreadable the proxy FAILS CLOSED (refuses a custom
   // seccomp/apparmor it cannot verify) rather than degrade to the unconfined denylist (GHSA-9xp8
   // R-01). That stops instance creates until the operator fixes it -- a loud, safe failure.
-  const expectedApparmor = process.env.REDROID_FORGE_INSTANCE_APPARMOR_PROFILE || instanceSandbox.PROFILE_SETUP;
+  // GHSA-qv26/c486 structural fix: instances now enter directly under the STRICT profile (no -setup
+  // window), so the proxy pins SecurityOpt apparmor to that. A deployment env override still wins.
+  const expectedApparmor = process.env.REDROID_FORGE_INSTANCE_APPARMOR_PROFILE || instanceSandbox.PROFILE_STRICT;
   let expectedSeccomp = null;
   const trustedAssetsDir = process.env.REDROID_FORGE_HELPER_APPARMOR_DIR;
   if (trustedAssetsDir) {
@@ -610,6 +689,15 @@ function startDockerProxy() {
   if (!expectedSeccomp) {
     log('docker-proxy: ERROR instance seccomp profile not readable -- FAILING CLOSED: a custom SecurityOpt seccomp/apparmor will be refused, so instance creates will fail until REDROID_FORGE_HELPER_APPARMOR_DIR holds the instance assets');
   }
+  // GHSA-c486: only the pinned root-owned asset may be bound over the launcher paths (busybox /
+  // setup.sh, which PID1 runs before the change_profile). The source is the SAME root-owned asset dir
+  // the helper writes busybox/setup.sh into (REDROID_FORGE_HELPER_APPARMOR_DIR). Without this the forge
+  // could bind its own-content meminfo file over setup.sh. If the dir is unknown the map is empty and
+  // the proxy fails closed on any launcher bind.
+  const launcherBindSources = trustedAssetsDir ? {
+    [instanceSandbox.C_BUSYBOX]: path.join(trustedAssetsDir, 'busybox'),
+    [instanceSandbox.C_WAITINIT]: path.join(trustedAssetsDir, instanceSandbox.WAITINIT_FILE),
+  } : {};
   const proxy = createDockerProxy({
     realSocketPath: process.env.REDROID_FORGE_DOCKER_REAL_SOCK || '/var/run/docker.sock',
     listenPath,
@@ -622,6 +710,7 @@ function startDockerProxy() {
     allowedNetworks,
     expectedSeccomp,
     expectedApparmor,
+    launcherBindSources,
     requireProfilePin: true, // the proxy is the walled posture: never silently skip the profile pin
     log: (m) => log(`docker-proxy: ${m}`),
   });
@@ -633,7 +722,7 @@ function startDockerProxy() {
 
 module.exports = {
   applyLimits, loadApparmor, handle, startServer, startDockerProxy, envList, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES,
-  meminfoWrite, meminfoCleanup, sandboxAssetEnsure,
+  meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   helperAdbRange, hostIpv4s,
 };

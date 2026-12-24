@@ -30,7 +30,8 @@ function request(req, opts = {}) {
     const done = (fn, arg) => { if (!settled) { settled = true; try { conn.destroy(); } catch { /* noop */ } fn(arg); } };
     const conn = connect(socketPath);
     let buf = '';
-    const timer = setTimeout(() => done(reject, unavailable(`helper did not answer within ${TIMEOUT_MS}ms`)), TIMEOUT_MS);
+    const timeoutMs = opts.timeoutMs || TIMEOUT_MS;
+    const timer = setTimeout(() => done(reject, unavailable(`helper did not answer within ${timeoutMs}ms`)), timeoutMs);
     conn.on('connect', () => conn.write(`${JSON.stringify(req)}\n`));
     conn.on('data', (chunk) => {
       buf += chunk.toString('utf8');
@@ -144,6 +145,15 @@ async function sandboxAssetEnsure(name, sha256, contentB64, opts = {}) {
   return request({ op: 'sandbox-asset-ensure', name, sha256, contentB64 }, opts);
 }
 
+// GHSA-qv26/c486 structural fix: after starting an unprivileged instance (PID1 = wait-init.sh, which
+// blocks), ask the helper to prepare its mount namespace from outside (nsenter + sandbox-prepare.sh)
+// so init can start under the strict profile. A hard boot dependency for unprivileged instances: if
+// this fails the waiter times out and the container exits -- surfaced as a clear error, never a hang.
+// Longer timeout than the default: the prepare does the full proc/sys copy + loop-device setup.
+async function sandboxPrepare(containerId, opts = {}) {
+  return request({ op: 'sandbox-prepare', containerId }, { timeoutMs: 30000, ...opts });
+}
+
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
@@ -151,5 +161,5 @@ module.exports = {
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
   hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes, binderEnsureNodes,
   instanceHealthSnapshot, instanceKillHelpers, instanceRestartSystemServer,
-  ensureInstanceIsolation, meminfoWrite, meminfoCleanup, sandboxAssetEnsure,
+  ensureInstanceIsolation, meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare,
 };

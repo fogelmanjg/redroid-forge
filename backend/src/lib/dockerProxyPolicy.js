@@ -454,30 +454,45 @@ function deviceCgroupRuleAllowed(rule, allowedMajors = DEFAULT_ALLOWED_DEVICE_MA
 // { ok, errors, body } where body has the ownership label forced on (the forge cannot create an
 // unlabelled container to dodge scoping). The one thing never negotiable: no privileged container,
 // no host namespace, no docker-socket bind -- the wall.
-// GHSA-qv26 R-01: an unprivileged instance's PID1 ENTERS under the weak `-setup` AppArmor profile
-// with CAP_SYS_ADMIN; only setup.sh, run as PID1, does the change_profile to the strict profile that
-// actually neuters SYS_ADMIN. Pinning the setup.sh BYTES (the helper's asset pin) does not force them
-// to RUN -- the forge also chooses Entrypoint/Cmd, and those were forwarded unchecked. So whenever a
-// create asks for CAP_SYS_ADMIN, force PID1 to be the sandbox launcher (busybox running setup.sh) so
-// the profile switch always happens. These MUST equal instanceSandbox.entrypoint() and the fixed head
-// of wrapCmd() -- a test asserts they stay in step. The paths are the in-container sandbox contract.
+// GHSA-qv26/c486 STRUCTURAL FIX: the instance now enters DIRECTLY under the strict AppArmor profile
+// (instanceSandbox.securityOpt -> apparmor=redroid-forge-instance); there is no weak `-setup` window
+// and no change_profile. The strict profile denies mount proc / remount /proc/sys / sysrq / kcore /
+// core_pattern from the very first instruction, so SYS_ADMIN is neutered regardless of what PID1 runs
+// -- the strict profile, not this pin, is the barrier now. This launcher pin is kept as DEFENSE IN
+// DEPTH: it forces PID1 to be the sandbox launcher (busybox running wait-init.sh, which waits for the
+// helper's prepare then execs init) so the instance boots the intended, pinned PID1 and nothing else;
+// combined with the c486 bind-source check below it means the forge can neither choose a different
+// PID1 nor bind its own bytes over the launcher. These MUST equal instanceSandbox.entrypoint() and the
+// fixed head of wrapCmd() -- a test asserts they stay in step. (sandbox-prepare.sh is NOT a launcher
+// path: it is never bound into the container; the helper runs its own root-owned copy via nsenter.)
 const SANDBOX_ENTRYPOINT = ['/.redroid-forge/busybox'];
-const SANDBOX_CMD_HEAD = ['sh', '/.redroid-forge/setup.sh'];
+const SANDBOX_CMD_HEAD = ['sh', '/.redroid-forge/wait-init.sh'];
 function sandboxLauncherError(spec) {
   const ep = spec.Entrypoint;
   if (!Array.isArray(ep) || ep.length !== SANDBOX_ENTRYPOINT.length
       || SANDBOX_ENTRYPOINT.some((v, i) => ep[i] !== v)) {
-    return `Entrypoint ${JSON.stringify(ep)} must be the sandbox launcher ${JSON.stringify(SANDBOX_ENTRYPOINT)} when CAP_SYS_ADMIN is requested (PID1 must run setup.sh, which switches to the strict AppArmor profile)`;
+    return `Entrypoint ${JSON.stringify(ep)} must be the sandbox launcher ${JSON.stringify(SANDBOX_ENTRYPOINT)} when CAP_SYS_ADMIN is requested (PID1 must run wait-init.sh under the strict AppArmor profile)`;
   }
   const cmd = spec.Cmd;
   if (!Array.isArray(cmd) || cmd.length < SANDBOX_CMD_HEAD.length
       || SANDBOX_CMD_HEAD.some((v, i) => cmd[i] !== v)) {
-    return `Cmd ${JSON.stringify(Array.isArray(cmd) ? cmd.slice(0, 3) : cmd)} must begin with ${JSON.stringify(SANDBOX_CMD_HEAD)} when CAP_SYS_ADMIN is requested (PID1 must run setup.sh)`;
+    return `Cmd ${JSON.stringify(Array.isArray(cmd) ? cmd.slice(0, 3) : cmd)} must begin with ${JSON.stringify(SANDBOX_CMD_HEAD)} when CAP_SYS_ADMIN is requested (PID1 must run wait-init.sh)`;
   }
   return null;
 }
 
-function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allowedDeviceMajors = DEFAULT_ALLOWED_DEVICE_MAJORS, allowedNetworks = [], expectedSeccomp = null, expectedApparmor = null, requireProfilePin = false } = {}) {
+// The in-container paths that are PID1 -- the busybox binary and the wait-init.sh script. GHSA-c486: a
+// bind onto either of these must come from the pinned root-owned asset, never any path merely "under an
+// allowed prefix" (the meminfo dir is root-owned too but its CONTENT is forge-dictated, so binding it
+// over wait-init.sh would let the forge choose PID1's bytes). Defense in depth now (the strict profile
+// already confines whatever runs), but a cheap, drift-proof guarantee that PID1 is exactly the asset.
+const LAUNCHER_PATHS = [SANDBOX_ENTRYPOINT[0], SANDBOX_CMD_HEAD[1]];
+function bindDestination(bind) {
+  const parts = String(bind).split(':');
+  return parts.length >= 2 ? parts[1] : null;
+}
+
+function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allowedDeviceMajors = DEFAULT_ALLOWED_DEVICE_MAJORS, allowedNetworks = [], expectedSeccomp = null, expectedApparmor = null, requireProfilePin = false, launcherBindSources = {} } = {}) {
   const errors = [];
   const spec = body && typeof body === 'object' ? body : {};
   const host = spec.HostConfig && typeof spec.HostConfig === 'object' ? spec.HostConfig : {};
@@ -517,9 +532,10 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
   for (const cap of host.CapAdd || []) {
     if (!ALLOWED_CAPS.has(String(cap))) errors.push(`CapAdd ${JSON.stringify(cap)} is not on the allowlist`);
   }
-  // GHSA-qv26 R-01: a SYS_ADMIN instance MUST launch via the sandbox launcher (busybox -> setup.sh)
-  // so setup.sh switches it off the weak -setup profile. Without this pin a compromised forge could
-  // send a legitimate pinned SecurityOpt + SYS_ADMIN but a PID1 that never runs setup.sh.
+  // GHSA-qv26/c486 (defense in depth): a SYS_ADMIN instance MUST launch via the sandbox launcher
+  // (busybox -> wait-init.sh). The strict profile (pinned via SecurityOpt) already confines whatever
+  // runs, so this no longer prevents the escape on its own; it guarantees the instance boots the
+  // intended pinned PID1 and, with the c486 bind check, that nothing is bound over it.
   if ((host.CapAdd || []).map(String).includes('SYS_ADMIN')) {
     const e = sandboxLauncherError(spec);
     if (e) errors.push(e);
@@ -557,6 +573,21 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
   for (const bind of host.Binds || []) {
     const src = bindHostSource(bind);
     if (src == null) continue; // named volume
+    const dest = bindDestination(bind);
+    // GHSA-c486: a bind onto a launcher path (busybox / wait-init.sh, which is PID1) must be the pinned
+    // root-owned asset -- NOT any source under an allowed prefix. Otherwise the forge binds its own-
+    // content meminfo file (root-owned, but forge-dictated bytes) over wait-init.sh and chooses PID1's
+    // bytes. Defense in depth now (the strict profile confines PID1 regardless), but a cheap guarantee.
+    // Fail closed if the pinned source is not configured.
+    if (dest != null && LAUNCHER_PATHS.includes(dest)) {
+      const want = launcherBindSources[dest];
+      if (!want) {
+        errors.push(`Binds onto launcher path ${JSON.stringify(dest)} cannot be verified: no pinned asset source configured -- failing closed`);
+      } else if (src !== want) {
+        errors.push(`Binds mounts ${JSON.stringify(src)} onto launcher path ${JSON.stringify(dest)}; only the pinned asset ${JSON.stringify(want)} may be mounted there (a forge-content file here would be PID1's bytes)`);
+      }
+      continue; // launcher binds are fully specified by the pin; skip the generic prefix check
+    }
     if (pathHasTraversal(src)) {
       errors.push(`Binds host path ${JSON.stringify(src)} contains a ".." segment and is not allowed`);
     } else if (DENIED_BIND_SOURCES.includes(src)) {
@@ -603,6 +634,6 @@ module.exports = {
   caseCollisions, ciTruthy, pathHasTraversal,
   CONTAINER_OWNED_ACTIONS, EXEC_OWNED_ACTIONS,
   ALLOWED_TOP_KEYS, ALLOWED_HOSTCONFIG_KEYS, ALLOWED_CAPS, DEFAULT_ALLOWED_DEVICE_MAJORS,
-  SANDBOX_ENTRYPOINT, SANDBOX_CMD_HEAD, sandboxLauncherError,
+  SANDBOX_ENTRYPOINT, SANDBOX_CMD_HEAD, LAUNCHER_PATHS, sandboxLauncherError, bindDestination,
   networkModeAllowed, securityOptWeakens, securityOptError, seccompEquals, deviceHostPathAllowed, deviceCgroupRuleAllowed, portHostIpAllowed,
 };

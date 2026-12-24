@@ -197,10 +197,32 @@ function consumeExpectedStart(containerId) {
   return false;
 }
 
+// GHSA-qv26/c486 structural fix: an unprivileged instance's PID1 is wait-init.sh, which runs under the
+// strict profile and BLOCKS until the privileged helper prepares its mount namespace from outside
+// (nsenter + sandbox-prepare.sh). After a real start we detect the sandbox by its strict AppArmor
+// SecurityOpt (self-consistent with instanceSandbox.securityOpt -- no separate flag that could drift)
+// and drive the prepare. Privileged instances have no such profile, so they are skipped. A prepare
+// failure is a real error: the waiter would otherwise time out (60 s) and the container exit -- we
+// surface it to the caller instead of leaving a container stuck at the waiter.
+async function maybePrepareSandbox(containerId) {
+  // eslint-disable-next-line global-require
+  const instanceSandbox = require('./instanceSandbox');
+  // eslint-disable-next-line global-require
+  const forgeHelper = require('./forgeHelper');
+  let info;
+  try { info = await docker.getContainer(containerId).inspect(); }
+  catch { return; } // cannot inspect -> let the normal boot/watchdog path surface any problem
+  const secopt = (info && info.HostConfig && info.HostConfig.SecurityOpt) || [];
+  if (!secopt.includes(`apparmor=${instanceSandbox.PROFILE_STRICT}`)) return; // not an unprivileged sandbox
+  await forgeHelper.sandboxPrepare(containerId);
+}
+
 async function start(containerId) {
   expectStart(containerId);
+  let started = false;
   try {
     await docker.getContainer(containerId).start();
+    started = true;
   } catch (e) {
     // Either way no 'start' event will follow, so the expectation must not linger: a leftover
     // one would make the watcher ignore a real external start within its TTL (found live,
@@ -208,7 +230,10 @@ async function start(containerId) {
     // `docker start` by hand right after was taken for the app's own).
     expectedStarts.delete(String(containerId));
     if (e.statusCode !== 304) throw e; // 304 = it was already running
+    // 304: already running -> the sandbox was prepared on its real start; nothing to do here.
   }
+  // Only on a start we actually performed: re-preparing a running sandbox would stack mounts.
+  if (started) await maybePrepareSandbox(containerId);
 }
 
 // graceSeconds: Docker's own SIGTERM-then-SIGKILL window (its default is 10 s).

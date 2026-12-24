@@ -153,16 +153,16 @@ services:
       # requirement as meminfo above -- the forge assembles here AND Docker binds it as the overlay
       # source, which it resolves on the HOST. Bound at the same path on both sides below.
       - REDROID_FORGE_PAYLOAD_ROOT=${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}
-      # #70: the #70 unprivileged instance's bind sources (setup.sh + a static busybox). Same
-      # host==container requirement as PAYLOAD_ROOT/meminfo above -- the daemon resolves bind sources
-      # on the HOST, and the forge's own /app/backend/assets path is not one. instanceSandbox
-      # .ensureHostAssets() MATERIALISES both here from the image (setup.sh from the baked asset,
-      # busybox from the static /bin/busybox.static) so there is no host-checkout dependency. Bound
-      # at the same path on both sides below; under the helper's docker-proxy bind-prefix allowlist.
+      # #70: the #70 unprivileged instance's bind sources (wait-init.sh + a static busybox; the helper
+      # also holds sandbox-prepare.sh, never bound in). Same host==container requirement as PAYLOAD_ROOT/
+      # meminfo above -- the daemon resolves bind sources on the HOST, and the forge's own /app/backend/
+      # assets path is not one. instanceSandbox.ensureHostAssets() MATERIALISES the scripts here from the
+      # image (from the baked assets, busybox from the static /bin/busybox.static) so there is no
+      # host-checkout dependency. Bound at the same path both sides; under the helper's bind-prefix allowlist.
       - REDROID_FORGE_SANDBOX_ASSET_DIR_HOST=${REDROID_FORGE_SANDBOX_ASSET_DIR_HOST:-${PWD}/backend/data/sandbox-assets}
       - REDROID_FORGE_BUSYBOX=${REDROID_FORGE_BUSYBOX:-${PWD}/backend/data/sandbox-assets/busybox}
-      # GHSA-pwxr: in the walled posture set this to 1 so the forge ships busybox + setup.sh from its
-      # own image to the helper (which holds them root-owned) instead of materialising them into a
+      # GHSA-pwxr/qv26/c486: in the walled posture set this to 1 so the forge ships busybox + the sandbox
+      # scripts from its own image to the helper (which holds them root-owned, pinned) instead of into a
       # forge-writable dir. Point SANDBOX_ASSET_DIR_HOST/BUSYBOX at the helper's root-owned asset dir.
       - REDROID_FORGE_SANDBOX_ASSETS_VIA_HELPER=${REDROID_FORGE_SANDBOX_ASSETS_VIA_HELPER:-}
       # #70 rollout: the forge-wide default sandbox for instances left at mode 'default'. Off
@@ -273,7 +273,7 @@ services:
       - ${REDROID_FORGE_MEMINFO_MOUNT:-${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}}:${REDROID_FORGE_MEMINFO_MOUNT:-${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}}
       # #70 payload overlays -- same host==container bind as meminfo right above.
       - ${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}:${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}
-      # #70 sandbox bind sources (setup.sh + static busybox) -- same host==container bind; the forge
+      # #70 sandbox bind sources (wait-init.sh + static busybox) -- same host==container bind; the forge
       # materialises into it (instanceSandbox.ensureHostAssets) and Docker binds from it per instance.
       # GHSA-pwxr: in the WALLED path the helper owns this dir (root-owned); the forge must NOT be able
       # to write it, so the walled deploy sets REDROID_FORGE_SANDBOX_ASSET_MOUNT=/dev/null to drop this

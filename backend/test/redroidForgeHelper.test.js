@@ -267,3 +267,66 @@ test('sandbox-asset-ensure probes absent, then writes the pinned content atomica
   assert.ok(ops.some((o) => o[0] === 'write' && /\.busybox\.tmp\./.test(o[1])));
   assert.ok(ops.some((o) => o[0] === 'rename' && /\/busybox$/.test(o[1])));
 });
+
+// GHSA-qv26/c486 structural fix: the sandbox-prepare op nsenters into an instance's namespaces and
+// runs the TRUSTED sandbox-prepare.sh (helper's own copy, via stdin) as root. It MUST re-validate
+// ownership before nsentering (or the forge could point it at an arbitrary host PID), and must feed
+// its own script, never the container's.
+const OWNED = { State: { Running: true, Pid: 4242 }, Config: { Labels: { 'redroid-forge.owned': '1' } }, Name: '/redroid-x' };
+function prepareDeps(inspectJson, { scriptBytes = '#!/bin/sh\necho prep\n' } = {}) {
+  const calls = { run: [], stdin: [] };
+  return {
+    calls,
+    deps: {
+      ownerId: '', namePrefixes: [],
+      fs: { readFileSync: () => scriptBytes },
+      run: async (file, args) => { calls.run.push([file, ...args]); return typeof inspectJson === 'string' ? inspectJson : JSON.stringify(inspectJson); },
+      runStdin: async (file, args, input) => { calls.stdin.push({ file, args, input }); return { stdout: '', stderr: '' }; },
+    },
+  };
+}
+
+test('sandbox-prepare refuses an invalid containerId (no docker/nsenter call)', async () => {
+  const { deps, calls } = prepareDeps(OWNED);
+  await assert.rejects(helper.sandboxPrepare({ containerId: 'bad id with spaces' }, deps), /invalid containerId/);
+  await assert.rejects(helper.sandboxPrepare({ containerId: '../etc' }, deps), /invalid containerId/);
+  assert.deepEqual(calls.run, []);
+  assert.deepEqual(calls.stdin, []);
+});
+
+test('sandbox-prepare refuses a container that is not owned by this forge (no nsenter)', async () => {
+  const notOwned = { State: { Running: true, Pid: 5 }, Config: { Labels: {} }, Name: '/someone-else' };
+  const { deps, calls } = prepareDeps(notOwned);
+  await assert.rejects(helper.sandboxPrepare({ containerId: 'redroid-x' }, deps), /not owned by this forge/);
+  assert.equal(calls.stdin.length, 0, 'must not nsenter a non-owned container');
+});
+
+test('sandbox-prepare refuses a container with a mismatched owner id (no nsenter)', async () => {
+  const otherOwner = { State: { Running: true, Pid: 5 }, Config: { Labels: { 'redroid-forge.owned': '1', 'redroid-forge.owner': 'other' } }, Name: '/redroid-x' };
+  const { deps, calls } = prepareDeps(otherOwner);
+  await assert.rejects(helper.sandboxPrepare({ containerId: 'redroid-x' }, { ...deps, ownerId: 'mine' }), /not owned by this forge/);
+  assert.equal(calls.stdin.length, 0);
+});
+
+test('sandbox-prepare refuses a container that is not running (no nsenter)', async () => {
+  const stopped = { State: { Running: false, Pid: 0 }, Config: { Labels: { 'redroid-forge.owned': '1' } }, Name: '/redroid-x' };
+  const { deps, calls } = prepareDeps(stopped);
+  await assert.rejects(helper.sandboxPrepare({ containerId: 'redroid-x' }, deps), /not running/);
+  assert.equal(calls.stdin.length, 0);
+});
+
+test('sandbox-prepare nsenters the instance ns and feeds the TRUSTED script to the in-container busybox', async () => {
+  const { deps, calls } = prepareDeps(OWNED, { scriptBytes: 'TRUSTED-PREPARE-SCRIPT' });
+  const r = await helper.sandboxPrepare({ containerId: 'redroid-x' }, deps);
+  assert.equal(r.prepared, true);
+  assert.equal(r.pid, 4242);
+  // ownership was checked via a single docker inspect
+  assert.deepEqual(calls.run[0], ['docker', 'inspect', 'redroid-x']);
+  // exactly one nsenter, into mount/pid/cgroup ns of pid 4242, running the in-container pinned busybox
+  assert.equal(calls.stdin.length, 1);
+  const { file, args, input } = calls.stdin[0];
+  assert.equal(file, 'nsenter');
+  assert.deepEqual(args, ['-t', '4242', '-m', '-p', '-C', '--', '/.redroid-forge/busybox', 'sh']);
+  // the script fed on stdin is the helper's OWN trusted copy, not anything from the container
+  assert.equal(input, 'TRUSTED-PREPARE-SCRIPT');
+});

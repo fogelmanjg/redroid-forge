@@ -45,11 +45,13 @@ test('hostConfig is unprivileged, drops ALL, pins the slice and restart policy',
   assert.ok(devPaths.includes('/dev/dma_heap/system'));
 });
 
-test('securityOpt inlines the seccomp JSON and names the setup apparmor profile', () => {
+// GHSA-qv26/c486 structural fix: the instance enters DIRECTLY under the STRICT profile (no -setup).
+test('securityOpt inlines the seccomp JSON and names the STRICT apparmor profile', () => {
   const opt = sandbox.securityOpt({ assetDir: ASSET_DIR });
   const seccomp = opt.find((o) => o.startsWith('seccomp='));
   const aa = opt.find((o) => o.startsWith('apparmor='));
-  assert.equal(aa, 'apparmor=redroid-forge-instance-setup');
+  assert.equal(aa, 'apparmor=redroid-forge-instance');
+  assert.equal(aa, `apparmor=${sandbox.PROFILE_STRICT}`);
   const json = JSON.parse(seccomp.slice('seccomp='.length));
   assert.equal(json.defaultAction, 'SCMP_ACT_ALLOW');
   // the loop/bpf/perf hardening is present
@@ -57,18 +59,20 @@ test('securityOpt inlines the seccomp JSON and names the setup apparmor profile'
   assert.ok(flat.includes('perf_event_open'));
 });
 
-test('wrapCmd runs setup.sh and prepends required boot args only if missing', () => {
+test('wrapCmd runs wait-init.sh and prepends required boot args only if missing', () => {
   const cmd = sandbox.wrapCmd(['androidboot.redroid_width=600']);
-  assert.deepEqual(cmd, ['sh', '/.redroid-forge/setup.sh', 'qemu=1', 'androidboot.hardware=redroid', 'androidboot.redroid_width=600']);
+  assert.deepEqual(cmd, ['sh', '/.redroid-forge/wait-init.sh', 'qemu=1', 'androidboot.hardware=redroid', 'androidboot.redroid_width=600']);
   const cmd2 = sandbox.wrapCmd(['qemu=1', 'androidboot.hardware=redroid', 'x=y']);
-  assert.deepEqual(cmd2, ['sh', '/.redroid-forge/setup.sh', 'qemu=1', 'androidboot.hardware=redroid', 'x=y']);
+  assert.deepEqual(cmd2, ['sh', '/.redroid-forge/wait-init.sh', 'qemu=1', 'androidboot.hardware=redroid', 'x=y']);
   assert.deepEqual(sandbox.entrypoint(), ['/.redroid-forge/busybox']);
 });
 
-test('assetBinds mounts busybox + setup.sh, and the payload only when present', () => {
+test('assetBinds mounts busybox + wait-init.sh (NOT sandbox-prepare.sh), payload only when present', () => {
   const none = sandbox.assetBinds({ assetDirHost: ASSET_DIR });
-  assert.ok(none.some((b) => b.endsWith('/.redroid-forge/setup.sh:ro')));
+  assert.ok(none.some((b) => b.endsWith('/.redroid-forge/wait-init.sh:ro')));
   assert.ok(none.some((b) => b.includes(':/.redroid-forge/busybox:ro')));
+  // sandbox-prepare.sh must NEVER be bound into the container (the helper runs its own trusted copy).
+  assert.equal(none.some((b) => b.includes('sandbox-prepare')), false);
   assert.equal(none.some((b) => b.includes('/payload')), false);
   const withPl = sandbox.assetBinds({ assetDirHost: ASSET_DIR, payloadDir: '/data/rf/payload/abc' });
   assert.ok(withPl.some((b) => b === '/data/rf/payload/abc:/.redroid-forge/payload:ro'));
@@ -109,67 +113,79 @@ test('ensureHostAssets is a no-op when host and baked asset dirs coincide (forge
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('ensureHostAssets materialises setup.sh + busybox into the host dir when containerised', async () => {
+test('ensureHostAssets materialises wait-init.sh + sandbox-prepare.sh + busybox into the host dir when containerised', async () => {
   const baked = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-baked-'));
   const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-host-'));
   const imgBusybox = path.join(baked, 'busybox.static');
-  fs.writeFileSync(path.join(baked, 'setup.sh'), '#!/bin/sh\necho hi\n');
+  fs.writeFileSync(path.join(baked, 'wait-init.sh'), '#!/bin/sh\nexec /init\n');
+  fs.writeFileSync(path.join(baked, 'sandbox-prepare.sh'), '#!/bin/sh\necho prep\n');
   fs.writeFileSync(imgBusybox, 'STATICBUSYBOX');
   const busyboxDest = path.join(hostDir, 'busybox');
   await sandbox.ensureHostAssets({ assetDir: baked, assetDirHost: hostDir, busybox: busyboxDest, busyboxSrc: imgBusybox });
-  assert.equal(fs.readFileSync(path.join(hostDir, 'setup.sh'), 'utf8'), '#!/bin/sh\necho hi\n');
+  assert.equal(fs.readFileSync(path.join(hostDir, 'wait-init.sh'), 'utf8'), '#!/bin/sh\nexec /init\n');
+  assert.equal(fs.readFileSync(path.join(hostDir, 'sandbox-prepare.sh'), 'utf8'), '#!/bin/sh\necho prep\n');
   assert.equal(fs.readFileSync(busyboxDest, 'utf8'), 'STATICBUSYBOX');
   assert.equal(fs.statSync(busyboxDest).mode & 0o111, 0o111); // executable
   fs.rmSync(baked, { recursive: true, force: true });
   fs.rmSync(hostDir, { recursive: true, force: true });
 });
 
-test('ensureHostAssets tolerates a missing image busybox (leaves setup.sh done, no throw)', async () => {
+test('ensureHostAssets tolerates a missing image busybox (leaves the scripts done, no throw)', async () => {
   const baked = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-baked-'));
   const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-host-'));
-  fs.writeFileSync(path.join(baked, 'setup.sh'), 'x');
+  fs.writeFileSync(path.join(baked, 'wait-init.sh'), 'x');
+  fs.writeFileSync(path.join(baked, 'sandbox-prepare.sh'), 'y');
   await sandbox.ensureHostAssets({
     assetDir: baked, assetDirHost: hostDir,
     busybox: path.join(hostDir, 'busybox'), busyboxSrc: path.join(baked, 'does-not-exist'),
   });
-  assert.equal(fs.existsSync(path.join(hostDir, 'setup.sh')), true);
+  assert.equal(fs.existsSync(path.join(hostDir, 'wait-init.sh')), true);
+  assert.equal(fs.existsSync(path.join(hostDir, 'sandbox-prepare.sh')), true);
   assert.equal(fs.existsSync(path.join(hostDir, 'busybox')), false);
   fs.rmSync(baked, { recursive: true, force: true });
   fs.rmSync(hostDir, { recursive: true, force: true });
 });
 
-// GHSA-pwxr: in the walled posture ensureHostAssets ships busybox + setup.sh from the forge's image
-// to the helper (root-owned), uploading only when the helper's current hash differs.
+// GHSA-qv26/c486: in the walled posture ensureHostAssets ships busybox + wait-init.sh +
+// sandbox-prepare.sh from the forge's image to the helper (root-owned), uploading only when the
+// helper's current hash differs.
 test('ensureHostAssets viaHelper probes the helper and uploads only the assets whose hash differs', async () => {
   const baked = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-baked-'));
-  fs.writeFileSync(path.join(baked, 'setup.sh'), 'SETUP');
+  fs.writeFileSync(path.join(baked, 'wait-init.sh'), 'WAIT');
+  fs.writeFileSync(path.join(baked, 'sandbox-prepare.sh'), 'PREP');
   const imgBusybox = path.join(baked, 'busybox.static');
   fs.writeFileSync(imgBusybox, 'BBXBYTES');
   const calls = [];
+  const present = new Set(['wait-init.sh']); // the helper already has wait-init.sh; busybox + prepare differ
   const helper = {
     sandboxAssetEnsure: async (name, sha256, contentB64) => {
       calls.push({ name, upload: contentB64 !== undefined });
-      if (contentB64 === undefined) return { present: name === 'setup.sh', sha256: name === 'setup.sh' ? sha256 : null };
+      if (contentB64 === undefined) return { present: present.has(name), sha256: present.has(name) ? sha256 : null };
       return { present: true, wrote: true };
     },
   };
   await sandbox.ensureHostAssets({ assetDir: baked, busyboxSrc: imgBusybox, viaHelper: true, helper });
-  // busybox: probe (absent) + upload; setup.sh: probe (present) only
+  // busybox: probe (absent) + upload; wait-init.sh: probe (present) only; sandbox-prepare.sh: probe + upload
   assert.deepEqual(calls, [
-    { name: 'busybox', upload: false }, { name: 'busybox', upload: true }, { name: 'setup.sh', upload: false },
+    { name: 'busybox', upload: false }, { name: 'busybox', upload: true },
+    { name: 'wait-init.sh', upload: false },
+    { name: 'sandbox-prepare.sh', upload: false }, { name: 'sandbox-prepare.sh', upload: true },
   ]);
   fs.rmSync(baked, { recursive: true, force: true });
 });
 
-// GHSA-xf7j R-01: the committed setup.sh pin must match the repo bytes, or a legit create fails
-// closed (the helper refuses the un-pinned setup.sh). This catches a stale pin at commit time.
-test('the committed sandbox-asset pin for setup.sh matches the repo bytes', () => {
+// GHSA-qv26/c486 R-01: the committed wait-init.sh + sandbox-prepare.sh pins must match the repo bytes,
+// or a legit create fails closed (the helper refuses the un-pinned asset). Catches a stale pin at
+// commit time. sandbox-prepare.sh is the most critical (the helper runs it AS ROOT via nsenter).
+test('the committed sandbox-asset pins for wait-init.sh + sandbox-prepare.sh match the repo bytes', () => {
   const crypto = require('crypto');
   const root = path.join(__dirname, '..', '..');
   const pins = JSON.parse(fs.readFileSync(path.join(root, 'helper', 'sandbox-asset-pins.json'), 'utf8'));
-  const setup = fs.readFileSync(path.join(root, 'backend', 'assets', 'instance-sandbox', 'setup.sh'));
-  assert.equal(
-    pins['setup.sh'], crypto.createHash('sha256').update(setup).digest('hex'),
-    'helper/sandbox-asset-pins.json setup.sh pin is stale -- regenerate it from backend/assets/instance-sandbox/setup.sh',
-  );
+  for (const name of ['wait-init.sh', 'sandbox-prepare.sh']) {
+    const bytes = fs.readFileSync(path.join(root, 'backend', 'assets', 'instance-sandbox', name));
+    assert.equal(
+      pins[name], crypto.createHash('sha256').update(bytes).digest('hex'),
+      `helper/sandbox-asset-pins.json ${name} pin is stale -- regenerate it from backend/assets/instance-sandbox/${name}`,
+    );
+  }
 });
