@@ -26,6 +26,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.19] - 2026-12-24
+
+### Security
+- **Walled mode can create instances on a legacy-binder host (GHSA-h4xf L-02).** `install-helper.sh` hard-coded the Docker-proxy bind-prefix allowlist to `/dev/binderfs/` only, so creating an unprivileged instance on a legacy-binder host (e.g. Debian, where `binder_linux` is loaded with `devices=binder,hwbinder,vndbinder` — a configuration `backend/src/lib/binder.js` explicitly supports) was refused `403` at the proxy (`host path "/dev/binder1" is not under an allowed prefix`). Fail-closed and not a host escape, but the secure default did not work on a documented-supported host, which pushes an operator toward the easy privileged (root-equivalent) mode. The proxy matches prefixes at a path boundary, so a family prefix like `/dev/binder` does not cover `/dev/binder1`, and `/dev` is too broad; so on a legacy host (detected the way `binder.js` does — no `/dev/binderfs/binder-control`) the installer now enumerates the binder nodes that exist and allows each exactly (`/dev/binder`, `/dev/hwbinder`, `/dev/vndbinder` and the numbered variants). binderfs hosts are unchanged (`/dev/binderfs/` already covers every slot). Overridable with `BINDER_BIND_PREFIXES`.
+
+### Fixed
+- `sandbox-prepare` now opens the instance namespace fds incrementally and closes any already opened if a later `openSync` throws (GHSA-h4xf robustness nit). No security impact (a live process always has all three ns files); it removes a theoretical fd leak on the impossible partial-open path.
+
 ## [1.6.18] - 2026-12-24
 
 ### Security
