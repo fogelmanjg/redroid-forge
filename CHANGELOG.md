@@ -26,6 +26,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.13] - 2026-12-24
+
+### Security
+- **In the walled posture the instance `meminfo` is written by the root helper, not by the forge, closing a bind-source TOCTOU.** 1.6.12 resolved bind-source symlinks at check time, but the check and the mount are separate steps: the fake `/proc/meminfo` was written by the forge into a forge-writable dir and bound from there, so a compromised forge could swap that path for a symlink *after* the proxy's `realpath` and *before* Docker resolved it at mount time (a classic time-of-check/time-of-use race). The meminfo write now goes through a helper op (`meminfo-write`/`meminfo-cleanup`) into a **root-owned** runtime dir that the forge cannot write, bound from there; the proxy's bind-prefix allowlist no longer contains any forge-writable path for meminfo. Enabled with `REDROID_FORGE_MEMINFO_VIA_HELPER=1` (set by the walled deploy); the on-host default path is unchanged. Verified live: a capped instance sees `MemTotal` at its cgroup limit, the dir is `root:root`, `../escape` is rejected, and cleanup removes it on delete.
+- **The sandbox bind assets (static busybox + `setup.sh`) are now held root-owned by the helper too, for the same reason.** They were bound read-only from the same forge-writable `sandbox-assets` dir — a lower-severity read leak via the same symlink-after-check race, but the same class. The forge now ships both from its own image to the helper via a `sandbox-asset-ensure` op (idempotent by sha256; busybox runs *confined inside* the unprivileged instance, so supplying its bytes is not a host escalation — what this closes is the planted-symlink read of host files through a writable bind source), and the helper holds them root-owned next to the AppArmor/seccomp assets. `setup.sh` is shipped from the baked image (its source of truth) rather than trusted from the install copy, removing host-checkout skew. The bind-prefix allowlist now points only at the helper's root-owned asset dir. Enabled with `REDROID_FORGE_SANDBOX_ASSETS_VIA_HELPER=1` (walled deploy). Verified live: busybox lands `root:root` with the expected sha256, the forge cannot write the dir, and a capped unprivileged instance boots from it.
+
 ## [1.6.12] - 2026-12-24
 
 ### Security
