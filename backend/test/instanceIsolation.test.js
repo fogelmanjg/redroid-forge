@@ -136,7 +136,7 @@ test('host ensure: inspects the net, (re)builds the chain, hooks FORWARD at top'
   const rt = createInstanceIsolation({ exec });
   const r = await rt.ensure({ networkName: 'redroid-forge-net', selfContainer: 'redroid-forge' });
   // no MacAddress in this inspect -> veth cannot be resolved -> falls back to the source-IP rule
-  assert.deepStrictEqual(r, { ensured: true, bridge: 'rdfnet0', forgeIp: '10.88.0.2', forgeVeth: null });
+  assert.deepStrictEqual(r, { ensured: true, bridge: 'rdfnet0', forgeIp: '10.88.0.2', forgeVeth: null, degraded: true });
 
   const flat = calls.map((c) => c.join(' '));
   assert.ok(flat.some((c) => c === 'docker network inspect redroid-forge-net'), 'inspects the network');
@@ -167,7 +167,7 @@ test('host ensure: resolves the forge veth and installs the physdev rule', async
   const logs = [];
   const rt = createInstanceIsolation({ exec, log: (m) => logs.push(m) });
   const r = await rt.ensure({ networkName: 'redroid-forge-net', selfContainer: 'redroid-forge' });
-  assert.deepStrictEqual(r, { ensured: true, bridge: 'rdfnet0', forgeIp: '10.88.0.2', forgeVeth: 'veth1a2b3c' });
+  assert.deepStrictEqual(r, { ensured: true, bridge: 'rdfnet0', forgeIp: '10.88.0.2', forgeVeth: 'veth1a2b3c', degraded: false });
   assert.ok(calls.some((c) => c === 'nsenter -t 12345 -n ip -o link'), 'entered the forge netns');
   const accept = calls.find((c) => c.includes('-A REDROID_FORGE_ISO') && c.includes('ACCEPT') && c.includes('10.88.0.2'));
   assert.ok(accept.includes('--physdev-in veth1a2b3c'), 'forge ACCEPT matches the bridge port');

@@ -49,7 +49,7 @@ function createInstanceIsolation({ exec, log = () => {} } = {}) {
       await installChain(forgeIp, forgeVeth);
     } catch (e) {
       if (forgeVeth == null) throw e;
-      log(`installing the physdev rule failed (${e.message}) -- is xt_physdev available? falling back to the source-IP rule`);
+      log(`installing the physdev rule failed (${e.message}) -- is xt_physdev available? falling back to the source-IP rule; an instance with NET_ADMIN could spoof it until the next successful ensure`);
       forgeVeth = null;
       await installChain(forgeIp, null);
     }
@@ -63,7 +63,9 @@ function createInstanceIsolation({ exec, log = () => {} } = {}) {
     await removeForwardHooks();
     await execFileAsync('iptables', ['-I', 'FORWARD', '1', ...hook.slice(1)]);
 
-    return { ensured: true, bridge, forgeIp, forgeVeth };
+    // `degraded` = the source-IP-only fallback is active (no physdev match), i.e. an instance with
+    // NET_ADMIN could spoof the forge IP. Surfaced so the forge/Doctor can flag it (GHSA-9xp8 R-03).
+    return { ensured: true, bridge, forgeIp, forgeVeth, degraded: forgeVeth == null };
   }
 
   // (Re)build the dedicated chain from scratch: flush then append each rule. Throws if iptables
