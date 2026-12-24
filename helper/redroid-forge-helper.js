@@ -443,6 +443,13 @@ async function binderEnsureNodes(req, deps = {}) {
   const rt = deps.runtime || binderHostRt();
   return rt.ensureNodes({ names: req.names });
 }
+// GHSA-89hw L-03: chmod 0666 the EXISTING legacy binder nodes so the container's non-root
+// servicemanager can open them (it never creates nodes -- those come from the module's `devices=`).
+// Replaces the old manual, self-masking chmod. The runtime re-validates each path shape.
+async function binderEnsureLegacyWorldAccess(req, deps = {}) {
+  const rt = deps.runtime || binderHostRt();
+  return rt.ensureLegacyWorldAccess({ paths: req.paths });
+}
 // #81 piece 2: read-only health snapshot. instanceHealthHost re-validates container/adbPort.
 async function instanceHealthSnapshot(req, deps = {}) {
   const rt = deps.runtime || instanceHealth();
@@ -677,6 +684,7 @@ const OPS = {
   'launcher-fw-sweep': launcherFwSweep,
   'binder-check-nodes': binderCheckNodes,
   'binder-ensure-nodes': binderEnsureNodes,
+  'binder-ensure-legacy-access': binderEnsureLegacyWorldAccess,
   'instance-health-snapshot': instanceHealthSnapshot,
   'instance-kill-helpers': instanceKillHelpers,
   'instance-restart-system-server': instanceRestartSystemServer,

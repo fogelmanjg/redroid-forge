@@ -93,8 +93,9 @@ function nextFreeSlot({
     const restricted = candidates.filter((n) => !used.has(n)).flatMap((n) => restrictedNodes(n, accessible, exists));
     if (restricted.length > 0) {
       throw new Error(
-        `binder legacy: the free slots are not usable because their nodes are not world-accessible (${restricted.slice(0, 3).join(', ')}...). `
-        + 'Android\'s servicemanager runs as a non-root user inside the container: chmod 0666 the binder nodes (e.g. `chmod 0666 /dev/binder /dev/hwbinder /dev/vndbinder /dev/binder[0-9]* /dev/hwbinder[0-9]* /dev/vndbinder[0-9]*` as root).',
+        `binder legacy: the free slots' nodes are not world-accessible (${restricted.slice(0, 3).join(', ')}...) and the helper could not fix them. `
+        + 'Android\'s servicemanager runs as a non-root user inside the container, so these need mode 0666; the privileged helper normally chmods them automatically (binder-ensure-legacy-access). '
+        + 'If you see this, the #71 helper is unreachable -- start it (see docs/SECURITY-MODEL). As a manual fallback, as root: `chmod 0666 /dev/binder /dev/hwbinder /dev/vndbinder /dev/binder[0-9]* /dev/hwbinder[0-9]* /dev/vndbinder[0-9]*`.',
       );
     }
     throw new Error(
@@ -163,6 +164,20 @@ async function loadHostNodes({ helper = require('./forgeHelper'), legacy = useLe
     const map = {};
     for (const e of nodes) map[e.path] = { exists: e.exists, worldAccessible: e.worldAccessible, major: e.major, minor: e.minor };
     hostNodeSnapshot = map;
+    // GHSA-89hw L-03: nodes that EXIST but are not world-accessible used to make the slot logic throw
+    // and tell the operator to `chmod 0666` by hand -- a one-time, self-masking manual step. Instead,
+    // have the helper (root) chmod them now, symmetric with how binderfs nodes are chmod'd on create,
+    // and reflect it in the snapshot so the slot logic sees them usable. Missing nodes are NOT created
+    // here (they need `devices=` + reboot); those still surface the clear "extend devices=" error.
+    const restricted = Object.keys(map).filter((p) => map[p].exists && !map[p].worldAccessible);
+    if (restricted.length) {
+      try {
+        const { chmodded = [] } = await helper.binderEnsureLegacyWorldAccess(restricted);
+        for (const p of chmodded) if (map[p]) map[p].worldAccessible = true;
+      } catch (e) {
+        console.warn(`[binder] could not auto-chmod legacy binder nodes via the helper (${e.code || e.message}) -- they stay as-is; the slot logic will report them`);
+      }
+    }
   } catch {
     // No helper -- a privileged / "easy mode" forge does not run one (see the README's two deployment
     // modes and docs/SECURITY-MODEL). A privileged forge has pid:host, so the host's REAL legacy
@@ -286,7 +301,8 @@ async function binderBinds(slot, { legacy = useLegacyBinder(), exists = hostExis
     if (restricted.length) {
       throw new Error(
         `binder legacy: ${restricted.join(', ')} are not world-accessible (mode 0666 needed): Android's servicemanager runs as a non-root user `
-        + 'inside the container and the instance would die a few seconds after starting.',
+        + 'inside the container and the instance would die a few seconds after starting. The #71 helper normally chmods these automatically '
+        + '(binder-ensure-legacy-access); if you see this it is unreachable -- start it (see docs/SECURITY-MODEL).',
       );
     }
     return names.map((n, i) => `/dev/${n}:${targets[i]}`);

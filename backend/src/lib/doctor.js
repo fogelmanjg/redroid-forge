@@ -100,12 +100,17 @@ async function checkBinderfs() {
     }
   }
   if (restricted.length > 0) {
+    // GHSA-89hw L-03: loadHostNodes() above asks the helper to chmod 0666 any existing-but-restricted
+    // legacy node automatically (binder-ensure-legacy-access). So nodes STILL restricted here mean the
+    // auto-fix did not run -- almost always because the #71 helper is unreachable. Be honest about that
+    // instead of just telling the operator to chmod by hand (which would re-mask the missing helper).
     return {
       status: 'fail',
       label: 'legacy binder nodes',
-      detail: `legacy binder: ${restricted.length} node(s) are not world-accessible (${restricted.slice(0, 3).join(', ')}${restricted.length > 3 ? ', ...' : ''}), so their slots are NOT usable${legacySlots.length ? ` (usable slots: [${legacySlots.join(', ')}])` : ''}. Android's servicemanager runs as a non-root user inside the container: with a root-only node the instance dies a few seconds after starting (exit 129).`,
+      detail: `legacy binder: ${restricted.length} node(s) are not world-accessible (${restricted.slice(0, 3).join(', ')}${restricted.length > 3 ? ', ...' : ''}), so their slots are NOT usable${legacySlots.length ? ` (usable slots: [${legacySlots.join(', ')}])` : ''}. Android's servicemanager runs as a non-root user inside the container: with a root-only node the instance dies a few seconds after starting (exit 129). These nodes need mode 0666 and the privileged helper normally sets it automatically on every boot -- if they are still restricted here, the #71 helper is unreachable.`,
       fix: [
-        'Run on the HOST, as root (and make it permanent, e.g. with a oneshot systemd unit after systemd-modules-load.service):',
+        'Start the #71 privileged helper (it chmods these nodes automatically; see docs/SECURITY-MODEL). The nodes themselves exist -- only their mode is wrong -- so no reboot is needed once the helper runs.',
+        'Manual fallback only if you are deliberately not running the helper -- on the HOST, as root (make it permanent, e.g. a oneshot systemd unit after systemd-modules-load.service):',
         '  chmod 0666 /dev/binder /dev/hwbinder /dev/vndbinder /dev/binder[0-9]* /dev/hwbinder[0-9]* /dev/vndbinder[0-9]*',
       ].join('\n'),
     };

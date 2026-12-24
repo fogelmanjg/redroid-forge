@@ -136,6 +136,15 @@ function createDockerProxy({
     });
   }
 
+  // GHSA-89hw L-03: does this host path exist as a binder CHARACTER DEVICE right now? Lets the pure
+  // policy allow a binder node added after install (a later `devices=` extension + reboot) without a
+  // helper reinstall, and never widens past actual binder nodes -- the name shape is re-checked here
+  // too, and a non-device file (or a missing path) is refused.
+  function binderNodeExists(src) {
+    if (!policy.BINDER_NODE_RE.test(src)) return false;
+    try { return fs.statSync(src).isCharacterDevice(); } catch { return false; }
+  }
+
   async function inspectContainer(id) {
     const j = await getJson(`/containers/${id}/json`);
     if (!j) return null;
@@ -255,7 +264,7 @@ function createDockerProxy({
         try { raw = await readBody(client, leftover, len); } catch { deny(client, 400, 'incomplete body'); return; }
         let body;
         try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { deny(client, 400, 'create body is not JSON'); return; }
-        const result = policy.validateCreateSpec(body, { allowedBindPrefixes, ownerId, allowedNetworks, expectedSeccomp, expectedApparmor, requireProfilePin, launcherBindSources });
+        const result = policy.validateCreateSpec(body, { allowedBindPrefixes, ownerId, allowedNetworks, expectedSeccomp, expectedApparmor, requireProfilePin, launcherBindSources, binderNodeExists });
         if (!result.ok) {
           log(`DENY ${parsed.method} ${parsed.url} -- ${result.errors.join('; ')}`);
           deny(client, 403, result.errors.join('; '));

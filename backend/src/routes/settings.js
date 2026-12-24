@@ -5,7 +5,9 @@ const hwAccel = require('../lib/hwAccel');
 const httpListeners = require('../lib/httpListeners');
 const fwknop = require('../lib/fwknop');
 const portAllocator = require('../lib/portAllocator');
-const { IP_SHAPE_RE } = require('../lib/instanceParams');
+const { IP_SHAPE_RE, assertNetworkExposureAllowed } = require('../lib/instanceParams');
+const auth = require('../lib/auth');
+const userStore = require('../lib/userStore');
 const declaredIfaces = require('../lib/declaredInterfaces');
 const forgeHelper = require('../lib/forgeHelper');
 const selfUpdateLib = require('../lib/selfUpdate');
@@ -152,6 +154,13 @@ router.put('/', async (req, res) => {
       if (typeof h !== 'string' || !IP_SHAPE_RE.test(h)) {
         return res.status(400).json({ error: `appBindHosts contains an invalid address: ${JSON.stringify(h)}` });
       }
+    }
+    // GHSA-89hw L-06: the app may only listen on a network interface when auth is actually on and a
+    // real account exists -- same invariant as an instance's bindHosts (auth=none is loopback-only).
+    try {
+      assertNetworkExposureAllowed(appBindHosts, { authMode: auth.AUTH_MODE, userCount: userStore.listUsers().length });
+    } catch (e) {
+      return res.status(e.httpStatus || 400).json({ error: e.message });
     }
   }
   // #71 "declare, don't discover": the menu of host interfaces this forge may use. Validated (and

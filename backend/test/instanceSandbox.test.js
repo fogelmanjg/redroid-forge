@@ -15,8 +15,9 @@ test('CAPS is the exact vetted set: Docker baseline + redroid extras, dangerous 
   for (const cap of ['SYS_ADMIN', 'SYS_PTRACE', 'NET_ADMIN', 'SYS_RESOURCE']) {
     assert.ok(sandbox.CAPS.includes(cap), `missing extra cap ${cap}`);
   }
-  // ... and nothing dangerous crept in.
-  for (const cap of ['PERFMON', 'SYS_MODULE', 'SYS_RAWIO', 'SYS_BOOT', 'SYS_TIME', 'BPF']) {
+  // ... and nothing dangerous crept in. SYSLOG stays out even though /dev/kmsg is re-mapped write-only
+  // (GHSA-89hw L-04): the cap gates READING the host ring buffer, which the instance must never do.
+  for (const cap of ['PERFMON', 'SYS_MODULE', 'SYS_RAWIO', 'SYS_BOOT', 'SYS_TIME', 'BPF', 'SYSLOG']) {
     assert.equal(sandbox.CAPS.includes(cap), false, `unexpected dangerous cap ${cap}`);
   }
   assert.deepEqual([...sandbox.CAPS].sort(), [
@@ -43,6 +44,11 @@ test('hostConfig is unprivileged, drops ALL, pins the slice and restart policy',
   const devPaths = hc.Devices.map((d) => d.PathOnHost);
   assert.ok(devPaths.includes('/dev/loop-control'));
   assert.ok(devPaths.includes('/dev/dma_heap/system'));
+  // GHSA-89hw L-04: /dev/kmsg is mapped (android-15 init writes it to boot) but WRITE-ONLY ('wm', no
+  // read), so the instance cannot read the host kernel log; CAP_SYSLOG also stays dropped.
+  const kmsg = hc.Devices.find((d) => d.PathOnHost === '/dev/kmsg');
+  assert.ok(kmsg, '/dev/kmsg must be mapped for android-15 init');
+  assert.equal(kmsg.CgroupPermissions, 'wm');
 });
 
 // GHSA-qv26/c486 structural fix: the instance enters DIRECTLY under the STRICT profile (no -setup).

@@ -93,7 +93,32 @@ function createBinderHost({ fs, execFileSync, binderfsRoot = DEFAULT_BINDERFS_RO
     return { created, existing };
   }
 
-  return { check, ensureNodes };
+  // WRITE (ensureLegacyWorldAccess) -- GHSA-89hw L-03. chmod 0666 the EXISTING legacy binder nodes
+  // (/dev/(binder|hwbinder|vndbinder)N) so the container's non-root servicemanager can open them.
+  // Legacy nodes are created by the binder_linux module at load time (its `devices=` parameter), so
+  // this ONLY fixes the mode on nodes that exist -- it never creates them (a missing node still needs
+  // `devices=` + reboot, reported back as `missing`). This replaces the old self-masking manual
+  // `chmod 0666` an operator had to run by hand: symmetric with how binderfs nodes are chmod'd in
+  // ensureNodes above. Each path is re-validated for shape before anything is touched, so a bad path
+  // fails the whole request with nothing half-applied. Bounded: it only ever chmods those paths.
+  function ensureLegacyWorldAccess({ paths } = {}) {
+    const list = Array.isArray(paths) ? paths : [];
+    if (!list.length) throw binderError('"paths" must be a non-empty array of legacy binder node paths');
+    for (const p of list) {
+      if (typeof p !== 'string' || !NODE_RE.test(p)) throw binderError(`not a binder device node: ${JSON.stringify(p)}`);
+    }
+    const chmodded = []; const alreadyOk = []; const missing = [];
+    for (const p of list) {
+      let st;
+      try { st = fsmod.statSync(p); } catch { missing.push(p); continue; }
+      if ((st.mode & 0o006) === 0o006) { alreadyOk.push(p); continue; }
+      fsmod.chmodSync(p, 0o666);
+      chmodded.push(p);
+    }
+    return { chmodded, alreadyOk, missing };
+  }
+
+  return { check, ensureNodes, ensureLegacyWorldAccess };
 }
 
 module.exports = { createBinderHost, NODE_RE, NODE_NAME_RE, devMajor, devMinor };

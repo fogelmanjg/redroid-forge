@@ -106,6 +106,9 @@ async function binderCheckNodes(paths, opts = {}) { return request({ op: 'binder
 // cannot do that ioctl itself, so it delegates here. `names` are bare binderfs node names
 // (binderN/hwbinderN/vndbinderN); the helper re-validates each + the slot against its own range.
 async function binderEnsureNodes(names, opts = {}) { return request({ op: 'binder-ensure-nodes', names }, opts); }
+// GHSA-89hw L-03: chmod 0666 the EXISTING legacy binder nodes (the module creates them, this only
+// fixes their mode so the container's non-root servicemanager can open them). Replaces the manual chmod.
+async function binderEnsureLegacyWorldAccess(paths, opts = {}) { return request({ op: 'binder-ensure-legacy-access', paths }, opts); }
 
 // #81 piece 2: the host-side health snapshot for one instance (system_server state/binder-D, stuck
 // <pre-initialized>, hung adb/screencap/dumpsys clients for its adb port). Read-only; the forge
@@ -159,7 +162,7 @@ module.exports = {
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning, forgeRepublish,
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
-  hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes, binderEnsureNodes,
+  hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes, binderEnsureNodes, binderEnsureLegacyWorldAccess,
   instanceHealthSnapshot, instanceKillHelpers, instanceRestartSystemServer,
   ensureInstanceIsolation, meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare,
 };

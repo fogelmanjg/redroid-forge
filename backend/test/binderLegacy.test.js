@@ -299,3 +299,35 @@ test('assertSlotFreeToStart: 409 naming the container that has the slot', async 
   await assert.rejects(binder.assertSlotFreeToStart(docker, 3, 'mine'), (e) => e.httpStatus === 409 && /redroid-pvz2/.test(e.message));
   await binder.assertSlotFreeToStart(docker, 4, 'mine');
 });
+
+test('GHSA-89hw L-03: loadHostNodes auto-chmods restricted legacy nodes via the helper and marks them accessible', async () => {
+  const binder = require('../src/lib/binder');
+  const calls = [];
+  await binder.loadHostNodes({
+    legacy: true,
+    helper: {
+      binderCheckNodes: async () => ({ nodes: [
+        { path: '/dev/binder5', exists: true, worldAccessible: true },
+        { path: '/dev/hwbinder5', exists: true, worldAccessible: false }, // restricted -> chmod via helper
+        { path: '/dev/vndbinder5', exists: false, worldAccessible: true }, // missing -> cannot create, left alone
+      ] }),
+      binderEnsureLegacyWorldAccess: async (paths) => { calls.push(paths); return { chmodded: paths, alreadyOk: [], missing: [] }; },
+    },
+  });
+  assert.deepEqual(calls, [['/dev/hwbinder5']]); // only the existing, restricted node
+  assert.strictEqual(binder.hostWorldAccessible('/dev/hwbinder5'), true, 'snapshot updated to accessible after the helper chmod');
+  binder._setHostNodeSnapshotForTests({});
+});
+
+test('GHSA-89hw L-03: loadHostNodes tolerates the helper lacking the chmod op (no throw; node stays as-is)', async () => {
+  const binder = require('../src/lib/binder');
+  await binder.loadHostNodes({
+    legacy: true,
+    helper: {
+      binderCheckNodes: async () => ({ nodes: [{ path: '/dev/hwbinder6', exists: true, worldAccessible: false }] }),
+      binderEnsureLegacyWorldAccess: async () => { throw new Error('op unavailable'); },
+    },
+  });
+  assert.strictEqual(binder.hostWorldAccessible('/dev/hwbinder6'), false, 'stays restricted when the chmod op fails');
+  binder._setHostNodeSnapshotForTests({});
+});

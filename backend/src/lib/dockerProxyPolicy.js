@@ -331,14 +331,18 @@ const ALLOWED_CAPS = new Set([
   'NET_RAW', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT',
   'AUDIT_CONTROL', 'BLOCK_SUSPEND', 'DAC_READ_SEARCH', 'IPC_LOCK', 'NET_ADMIN',
   'SYS_ADMIN', 'SYS_NICE', 'SYS_PTRACE', 'SYS_RESOURCE', 'WAKE_ALARM',
-  // GHSA-89hw L-04: CAP_SYSLOG removed (it only gated reading the host /dev/kmsg, which we no longer expose).
+  // GHSA-89hw L-04: CAP_SYSLOG stays removed even though /dev/kmsg is re-mapped (write-only) -- the cap
+  // gated READING the host ring buffer (the leak); android-15 init only WRITES kmsg, which needs the node,
+  // not the cap. See DEVICE_ALLOW_EXACT and instanceSandbox.js.
 ]);
 
 // Host device nodes an instance legitimately gets (sandbox: loop-control, render node, dma_heap;
 // vaapi: render nodes). Exact paths + dir prefixes; /dev/mem, /dev/sda, ... are refused.
-// GHSA-89hw L-04: /dev/kmsg removed -- it is the global (non-namespaced) host kernel log, a cross-tenant
-// info leak; the instance no longer gets it.
-const DEVICE_ALLOW_EXACT = new Set(['/dev/loop-control']);
+// GHSA-89hw L-04: /dev/kmsg is the global (non-namespaced) host kernel log -- a cross-tenant READ leak.
+// It is allowed here because android-15's init needs to WRITE it to boot, but the sandbox maps it with
+// device-cgroup 'wm' (write+mknod, no read) and keeps CAP_SYSLOG dropped, so the instance cannot READ
+// the host ring buffer. The proxy allows the path; instanceSandbox.js enforces the write-only perms.
+const DEVICE_ALLOW_EXACT = new Set(['/dev/loop-control', '/dev/kmsg']);
 const DEVICE_ALLOW_PREFIXES = Object.freeze(['/dev/dri/', '/dev/dma_heap/']);
 
 // DeviceCgroupRules the forge grants: binderfs (char 238), legacy misc/binder (char 10) and loop
@@ -451,6 +455,16 @@ function deviceCgroupRuleAllowed(rule, allowedMajors = DEFAULT_ALLOWED_DEVICE_MA
   return true;
 }
 
+// GHSA-89hw L-03 (runtime-derived binder allowlist): the install snapshot (BINDER_BIND_PREFIXES)
+// enumerates the binder nodes that existed when the helper was installed, so a later `devices=`
+// extension + reboot would add nodes the frozen snapshot does not list -> the proxy would 403 binds
+// to them until a helper REINSTALL. Instead, recognise a binder node by its exact NAME shape and let
+// the caller confirm it EXISTS as a character device on the host right now. This matches binder.js's
+// legacyNodeNames (binder/hwbinder/vndbinder, optional slot number) and the binderfs layout, and is
+// just as tight as the enumerated snapshot (a strict anchored regex -- never a broad /dev prefix),
+// but it never goes stale. The existence check is injected (this module stays pure / I/O-free).
+const BINDER_NODE_RE = /^\/dev\/(binderfs\/)?(hw|vnd)?binder([0-9]+)?$/;
+
 // Validate a `POST /containers/create` body against the allowlist. `allowedBindPrefixes` are
 // host-path prefixes a bind source may live under (forge data dir, asset dir, /dev, ...), supplied
 // by the proxy from its env; `allowedDeviceMajors` likewise, defaulting to the common set. Returns
@@ -495,7 +509,7 @@ function bindDestination(bind) {
   return parts.length >= 2 ? parts[1] : null;
 }
 
-function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allowedDeviceMajors = DEFAULT_ALLOWED_DEVICE_MAJORS, allowedNetworks = [], expectedSeccomp = null, expectedApparmor = null, requireProfilePin = false, launcherBindSources = {} } = {}) {
+function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allowedDeviceMajors = DEFAULT_ALLOWED_DEVICE_MAJORS, allowedNetworks = [], expectedSeccomp = null, expectedApparmor = null, requireProfilePin = false, launcherBindSources = {}, binderNodeExists = () => false } = {}) {
   const errors = [];
   const spec = body && typeof body === 'object' ? body : {};
   const host = spec.HostConfig && typeof spec.HostConfig === 'object' ? spec.HostConfig : {};
@@ -595,7 +609,9 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
       errors.push(`Binds host path ${JSON.stringify(src)} contains a ".." segment and is not allowed`);
     } else if (DENIED_BIND_SOURCES.includes(src)) {
       errors.push(`Binds mounts ${JSON.stringify(src)} -- the docker socket is never allowed (it re-grants host root)`);
-    } else if (!allowedBindPrefixes.some((p) => pathUnderPrefix(src, p))) {
+    } else if (!allowedBindPrefixes.some((p) => pathUnderPrefix(src, p))
+               && !(BINDER_NODE_RE.test(src) && binderNodeExists(src))) {
+      // GHSA-89hw L-03: not under a static prefix AND not a binder node that exists on the host now.
       errors.push(`Binds host path ${JSON.stringify(src)} is not under an allowed prefix`);
     }
   }
@@ -634,7 +650,7 @@ module.exports = {
   DENIED_BIND_SOURCES,
   parseRequest, classify, decide,
   bindHostSource, pathUnderPrefix, validateCreateSpec, validateExecSpec,
-  caseCollisions, ciTruthy, pathHasTraversal,
+  caseCollisions, ciTruthy, pathHasTraversal, BINDER_NODE_RE,
   CONTAINER_OWNED_ACTIONS, EXEC_OWNED_ACTIONS,
   ALLOWED_TOP_KEYS, ALLOWED_HOSTCONFIG_KEYS, ALLOWED_CAPS, DEFAULT_ALLOWED_DEVICE_MAJORS,
   SANDBOX_ENTRYPOINT, SANDBOX_CMD_HEAD, LAUNCHER_PATHS, sandboxLauncherError, bindDestination,

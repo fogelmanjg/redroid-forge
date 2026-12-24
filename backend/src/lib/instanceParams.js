@@ -47,6 +47,12 @@ function parseDisplay(body = {}, fallback = DEFAULTS) {
 const MEMORY_MB_LIMITS = [128, 65536];
 const SWAP_MB_LIMITS = [0, 65536];
 const CPUSET_RE = /^[\d,-]{1,64}$/;
+// CPUSET_RE checks the character SET, not the magnitude: it happily accepts "0-99999999999999". A
+// core index that large is nonsense (no host has it, Docker would reject it), but if one reaches
+// countCpus() -- used server-side for quota math -- the old enumerate-into-a-Set expansion would
+// spin the event loop and blow the Node heap, taking the whole forge down (a control-plane DoS).
+// So bound every index to a sane ceiling at parse time. 4095 covers any real host topology.
+const CPUSET_MAX_INDEX = 4095;
 
 // -> { memoryMb?, cpusetCpus? } -- only the keys that were actually given, so the caller (e.g.
 // dockerRuntime.create's `...(memoryMb ? {...} : {})`) keeps behaving exactly as it does for an
@@ -67,6 +73,19 @@ function parseResources(body = {}) {
   if (body.cpusetCpus !== undefined && body.cpusetCpus !== null && body.cpusetCpus !== '') {
     if (typeof body.cpusetCpus !== 'string' || !CPUSET_RE.test(body.cpusetCpus)) {
       throw httpError('"cpusetCpus" must look like "0,1,8,9" or "0-3" (digits, commas and hyphens only)', 400);
+    }
+    // Shape is not enough -- bound the magnitude (see CPUSET_MAX_INDEX) and reject backwards ranges
+    // before this value can reach countCpus or Docker. Malformed parts are left for Docker's own
+    // topology check, same leniency as countCpus.
+    for (const part of body.cpusetCpus.split(',')) {
+      const range = part.match(/^(\d+)-(\d+)$/);
+      if (range) {
+        const a = Number(range[1]); const b = Number(range[2]);
+        if (a > CPUSET_MAX_INDEX || b > CPUSET_MAX_INDEX) throw httpError(`"cpusetCpus" core index must be 0..${CPUSET_MAX_INDEX}`, 400);
+        if (b < a) throw httpError('"cpusetCpus" range must not be backwards (e.g. "0-3", not "3-0")', 400);
+      } else if (/^\d+$/.test(part) && Number(part) > CPUSET_MAX_INDEX) {
+        throw httpError(`"cpusetCpus" core index must be 0..${CPUSET_MAX_INDEX}`, 400);
+      }
     }
     out.cpusetCpus = body.cpusetCpus;
   }
@@ -96,6 +115,70 @@ function parseResources(body = {}) {
     out.cpus = Math.round(n * 100) / 100;
   }
   return out;
+}
+
+// GHSA-89hw L-07: a safe-by-default resource CEILING for an instance the operator did NOT cap, so a
+// single instance can never exhaust the host. The slice's pids.max net (instanceCgroup) already
+// bounds fork storms; this bounds RAM and CPU. Resolved at CREATE into the instance's effective
+// memoryMb/cpus, so the SAME value drives the cgroup slice, the fake /proc/meminfo (lmkd, which only
+// runs when memoryMb is set -- meminfoFix.js) and the UI; never a hidden slice-only cap the meminfo
+// fix would skip. memory default = max(3 GB, 25% of host RAM) clamped to MEMORY_MB_LIMITS; cpu
+// default leaves DEFAULT_CPU_HOST_HEADROOM cores for the host (clamped to the cpus range). Host
+// totals are injected -- the forge's os.totalmem()/os.cpus() already see the real host (doctor.js).
+const DEFAULT_MEMORY_MIN_MB = 3072;
+const DEFAULT_MEMORY_HOST_FRACTION = 0.25;
+const DEFAULT_CPU_HOST_HEADROOM = 2;
+
+function defaultMemoryMb(hostMb) {
+  const [min, max] = MEMORY_MB_LIMITS;
+  const want = Math.max(DEFAULT_MEMORY_MIN_MB, Math.floor((hostMb || 0) * DEFAULT_MEMORY_HOST_FRACTION));
+  return Math.min(max, Math.max(min, want));
+}
+
+function defaultCpus(hostCpus) {
+  if (!hostCpus || hostCpus <= DEFAULT_CPU_HOST_HEADROOM) return null; // tiny host: leave CPU unthrottled
+  return Math.min(64, Math.max(1, hostCpus - DEFAULT_CPU_HOST_HEADROOM));
+}
+
+// Fill memoryMb/cpus with the safe default when the operator chose none. Pure (host totals injected),
+// idempotent, and leaves an explicit choice untouched.
+function resolveResourceDefaults(resources = {}, { hostMb, hostCpus } = {}) {
+  const out = { ...resources };
+  if (out.memoryMb === undefined || out.memoryMb === null) out.memoryMb = defaultMemoryMb(hostMb);
+  if (out.cpus === undefined || out.cpus === null) {
+    const c = defaultCpus(hostCpus);
+    if (c !== null) out.cpus = c;
+  }
+  return out;
+}
+
+// GHSA-89hw L-07 (overcommit admission control): the per-instance default ceiling bounds ONE
+// instance, but N instances whose limits SUM past host RAM still take the host down. So refuse to
+// start an instance when the committed RAM (the memory limits of the instances that would be running)
+// would exceed a budget = host RAM minus a headroom reserved for the host itself. Headroom =
+// max(2 GB, 10% of host). Pure: host total and the running sum are passed in by the caller.
+const HOST_MEMORY_HEADROOM_MIN_MB = 2048;
+const HOST_MEMORY_HEADROOM_FRACTION = 0.10;
+
+function hostMemoryHeadroomMb(hostMb) {
+  return Math.max(HOST_MEMORY_HEADROOM_MIN_MB, Math.floor((hostMb || 0) * HOST_MEMORY_HEADROOM_FRACTION));
+}
+
+// Throws 409 when starting an instance whose `newMemoryMb` on top of `runningMemoryMb` (the summed
+// limits of the OTHER instances that are already running) would overcommit the host. `hostMb` is the
+// host's total RAM. A host total of 0/unknown disables the check (fail-open: never block on a bad read).
+function assertWithinHostMemory({ runningMemoryMb = 0, newMemoryMb = 0, hostMb = 0 } = {}) {
+  if (!hostMb) return;
+  const headroom = hostMemoryHeadroomMb(hostMb);
+  const budget = hostMb - headroom;
+  const committed = runningMemoryMb + (newMemoryMb || 0);
+  if (committed > budget) {
+    throw httpError(
+      `Not enough host memory: this would commit ${committed} MB of instance memory limits, over the ${budget} MB budget `
+      + `(host ${hostMb} MB minus ${headroom} MB reserved for the host). Stop another instance or lower memory limits.`,
+      409,
+    );
+  }
 }
 
 // Swap with no memory limit would mean nothing (an instance without a limit already uses the
@@ -159,6 +242,27 @@ function parseBindHosts(body = {}, fallback = DEFAULT_BIND_HOSTS) {
   return out;
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1']);
+
+// GHSA-89hw L-06: the invariant the operator defined -- auth=none is for LOCAL/loopback use only;
+// publishing on any network interface must require real authentication. The app never coupled the
+// two, so under auth=none a caller (operator or the synthetic NONE_MODE admin) could bind an
+// instance's root, no-auth ADB -- or the app itself -- onto a routable address with no account at
+// all, gated only by whatever host firewall happened to be there. This enforces it, for both an
+// instance's `bindHosts` and the app's own `appBindHosts`: a non-loopback bind needs auth != none
+// AND at least one real user account (so access is actually gated, not just nominally "on").
+// `authMode` is the EFFECTIVE running mode (auth.AUTH_MODE), `userCount` is userStore.listUsers().
+function assertNetworkExposureAllowed(hosts, { authMode, userCount } = {}) {
+  const nonLoopback = (hosts || []).filter((h) => !LOOPBACK_HOSTS.has(h));
+  if (!nonLoopback.length) return; // loopback-only is always fine
+  if (authMode === 'none') {
+    throw httpError('Publishing on a network interface is not allowed while authentication is off: set the auth mode to "local" or "both" and create a user account first (auth=none is for local/loopback use only).', 400);
+  }
+  if (!userCount) {
+    throw httpError('Publishing on a network interface requires at least one user account to exist, so access is actually gated by a login.', 400);
+  }
+}
+
 // Which of an instance's own `bindHosts` require a port-knock (docs/ROADMAP.md Phase 9) before
 // the ADB port answers at all -- a subset, never a value of its own. Default [] (nothing
 // gated) preserves today's behavior for every instance that never touches this.
@@ -219,16 +323,32 @@ function exposedInterfaces(instance = {}) {
 // used for counting, never for validating.
 function countCpus(cpusetCpus) {
   if (!cpusetCpus) return 0;
-  const set = new Set();
+  // Count DISTINCT cores by MERGING intervals -- never enumerate them into a Set. Enumerating is
+  // O(highest index), so a crafted "0-2000000000" (which passes CPUSET_RE's shape check) would spin
+  // the event loop for minutes and blow the Node heap, taking the forge down. Interval math is
+  // O(number of parts) and immune to how large the indices are. Same results as the old Set for any
+  // real input: "4,13"->2, "4-7"->4, "4-7,13"->5, overlaps deduped.
+  const intervals = [];
   for (const part of cpusetCpus.split(',')) {
     const range = part.match(/^(\d+)-(\d+)$/);
     if (range) {
-      for (let i = Number(range[1]); i <= Number(range[2]); i++) set.add(i);
+      const a = Number(range[1]); const b = Number(range[2]);
+      if (b >= a) intervals.push([a, b]);
     } else if (/^\d+$/.test(part)) {
-      set.add(Number(part));
+      const n = Number(part); intervals.push([n, n]);
     }
   }
-  return set.size;
+  if (!intervals.length) return 0;
+  intervals.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  let count = 0;
+  let [lo, hi] = intervals[0];
+  for (let i = 1; i < intervals.length; i += 1) {
+    const [a, b] = intervals[i];
+    if (a <= hi + 1) { if (b > hi) hi = b; } // overlapping or adjacent -> extend the run
+    else { count += hi - lo + 1; [lo, hi] = [a, b]; } // gap -> close the run, start a new one
+  }
+  count += hi - lo + 1;
+  return count;
 }
 
 // adbPort override -- same family as gpuMode (a boot-time/creation-time choice, not a live
@@ -278,7 +398,11 @@ function parseKillTimeoutMs(body = {}, fallback = DEFAULT_KILL_TIMEOUT_MS) {
 }
 
 module.exports = {
-  parseDisplay, DEFAULTS, LIMITS, parseResources, MEMORY_MB_LIMITS, SWAP_MB_LIMITS, assertSwapHasLimit, CPUSET_RE, parseGpuMode, GPU_MODES,
-  parseBindHosts, DEFAULT_BIND_HOSTS, IP_SHAPE_RE, countCpus, parseKnockRequiredHosts, parseAdbPort,
+  parseDisplay, DEFAULTS, LIMITS, parseResources, resolveResourceDefaults, defaultMemoryMb, defaultCpus,
+  DEFAULT_MEMORY_MIN_MB, DEFAULT_MEMORY_HOST_FRACTION, DEFAULT_CPU_HOST_HEADROOM,
+  MEMORY_MB_LIMITS, SWAP_MB_LIMITS, assertSwapHasLimit, CPUSET_RE, CPUSET_MAX_INDEX, parseGpuMode, GPU_MODES,
+  hostMemoryHeadroomMb, assertWithinHostMemory, HOST_MEMORY_HEADROOM_MIN_MB, HOST_MEMORY_HEADROOM_FRACTION,
+  parseBindHosts, DEFAULT_BIND_HOSTS, IP_SHAPE_RE, LOOPBACK_HOSTS, assertNetworkExposureAllowed,
+  countCpus, parseKnockRequiredHosts, parseAdbPort,
   exposedInterfaces, parseKillTimeoutMs, KILL_TIMEOUT_MS_LIMITS, DEFAULT_KILL_TIMEOUT_MS,
 };

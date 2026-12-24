@@ -76,3 +76,26 @@ test('ensureNodes interpolates only validated names into the ioctl script (no in
   rt.ensureNodes({ names: ['vndbinder12'] });
   assert.match(execd[0], /dev\.name = b"vndbinder12"/);
 });
+
+test('GHSA-89hw L-03: ensureLegacyWorldAccess chmods 0666 only existing non-accessible legacy nodes', () => {
+  const chmodded = [];
+  const statSync = (p) => {
+    if (p === '/dev/binder') return { mode: 0o20666 };  // already world-accessible
+    if (p === '/dev/hwbinder') return { mode: 0o20600 }; // needs chmod
+    const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e; // vndbinder missing (cannot create here)
+  };
+  const rt = createBinderHost({ fs: { statSync, chmodSync: (p, m) => chmodded.push([p, m]) } });
+  const r = rt.ensureLegacyWorldAccess({ paths: ['/dev/binder', '/dev/hwbinder', '/dev/vndbinder'] });
+  assert.deepEqual(r.chmodded, ['/dev/hwbinder']);
+  assert.deepEqual(r.alreadyOk, ['/dev/binder']);
+  assert.deepEqual(r.missing, ['/dev/vndbinder']);
+  assert.deepEqual(chmodded, [['/dev/hwbinder', 0o666]]);
+});
+
+test('GHSA-89hw L-03: ensureLegacyWorldAccess validates every path before touching anything', () => {
+  const chmodded = [];
+  const rt = createBinderHost({ fs: { statSync: () => ({ mode: 0o20600 }), chmodSync: (p, m) => chmodded.push([p, m]) } });
+  assert.throws(() => rt.ensureLegacyWorldAccess({ paths: ['/dev/binder', '/etc/passwd'] }), /not a binder device node/);
+  assert.equal(chmodded.length, 0); // bad path fails the whole request, nothing half-applied
+  assert.throws(() => rt.ensureLegacyWorldAccess({ paths: [] }), /non-empty array/);
+});

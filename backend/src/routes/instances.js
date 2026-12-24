@@ -30,6 +30,8 @@ const backupJobs = require('../lib/backupJobs');
 const fwknop = require('../lib/fwknop');
 const settings = require('../lib/settings');
 const permissions = require('../lib/permissions');
+const auth = require('../lib/auth');
+const userStore = require('../lib/userStore');
 const quotas = require('../lib/quotas');
 const unprivilegedLifecycle = require('../lib/unprivilegedLifecycle');
 const ownershipMigration = require('../lib/ownershipMigration');
@@ -366,10 +368,22 @@ router.post('/', async (req, res) => {
     permissions.assertCan(req.user, 'create');
     const { name, imageId, modules } = req.body;
     const display = instanceParams.parseDisplay(req.body);
-    const resources = instanceParams.parseResources(req.body);
+    // GHSA-89hw L-07: an instance the operator did not cap gets a safe-by-default RAM/CPU ceiling so
+    // it cannot exhaust the host. Host totals from os.* (the forge sees the real host, see doctor.js);
+    // resolved HERE so the same effective memoryMb/cpus flows to the cgroup slice, the fake meminfo
+    // and the UI. An explicit choice is left untouched.
+    // eslint-disable-next-line global-require
+    const os = require('os');
+    const resources = instanceParams.resolveResourceDefaults(
+      instanceParams.parseResources(req.body),
+      { hostMb: Math.round(os.totalmem() / (1024 * 1024)), hostCpus: os.cpus().length },
+    );
     instanceParams.assertSwapHasLimit(resources.memoryMb, resources.swapMb);
     const gpuModeChoice = instanceParams.parseGpuMode(req.body);
     const bindHosts = instanceParams.parseBindHosts(req.body);
+    // GHSA-89hw L-06: a non-loopback bind (exposing the instance's root, no-auth ADB on a routable
+    // address) is only allowed when authentication is actually on and a real account exists.
+    instanceParams.assertNetworkExposureAllowed(bindHosts, { authMode: auth.AUTH_MODE, userCount: userStore.listUsers().length });
     // #85: lmkd post-kill cooldown, baked into the boot cmdline below. Defaults to 2000ms.
     const killTimeoutMs = instanceParams.parseKillTimeoutMs(req.body);
     // #70: per-instance sandbox choice, a self-documenting tri-state (parseMode throws 400 on a
@@ -403,6 +417,13 @@ router.post('/', async (req, res) => {
       thisMemoryMb: resources.memoryMb || 0,
       operatorIdSet: quotas.operatorIds(),
       pool: settings.get(),
+    });
+    // GHSA-89hw L-07 (overcommit): the per-instance ceiling bounds one instance; this bounds the SUM.
+    // Refuse if the RAM limits of the instances that would be running exceed host RAM minus a headroom.
+    instanceParams.assertWithinHostMemory({
+      runningMemoryMb: await committedRunningMemoryMb(allInstances),
+      newMemoryMb: resources.memoryMb || 0,
+      hostMb: Math.round(os.totalmem() / (1024 * 1024)),
     });
     const img = await resolveImageAndGate(imageId, modules, gpuModeChoice.gpuMode);
     // Which modules this image requires (moduleGate.js) -- it is persisted on the
@@ -684,9 +705,34 @@ router.post('/apply-forge-mode', async (req, res) => {
   res.json(report);
 });
 
+// GHSA-89hw L-07 (overcommit): sum the memory limits of the instances currently RUNNING (a stopped
+// instance holds no RAM, so a missing/exited container contributes nothing). excludeId omits one --
+// the caller adds that one's own limit separately (so a restart is not counted twice).
+async function committedRunningMemoryMb(instances, excludeId = null) {
+  let sum = 0;
+  for (const i of instances) {
+    if (!i.memoryMb || i.id === excludeId) continue;
+    try {
+      const info = await runtime.inspect(i.containerId);
+      if (info && info.State && info.State.Status === 'running') sum += i.memoryMb;
+    } catch { /* no container -> not running -> contributes nothing */ }
+  }
+  return sum;
+}
+
 // The app's own start / stop, shared by their routes and by the "stop, back up, start again" backup
 // (1.0.0-beta.8). Callers check permissions and the lock first.
 async function startInstanceRuntime(instance) {
+  // GHSA-89hw L-07 (overcommit): refuse to resume a stopped instance when its RAM limit on top of the
+  // instances already running would overcommit the host (host RAM minus headroom). excludeId=self so a
+  // re-resolve of an already-running instance is not double-counted.
+  // eslint-disable-next-line global-require
+  const osMod = require('os');
+  instanceParams.assertWithinHostMemory({
+    runningMemoryMb: await committedRunningMemoryMb(store.readAll(), instance.id),
+    newMemoryMb: instance.memoryMb || 0,
+    hostMb: Math.round(osMod.totalmem() / (1024 * 1024)),
+  });
   // #70: the sandbox decision is RE-RESOLVED here (mode + current global), not read from a value
   // frozen at create, so a 'default' instance follows the global the day it flips. Target
   // unprivileged -> the sandbox path, which re-creates on every start anyway (fresh loop
@@ -1402,6 +1448,9 @@ router.post('/:id/display', async (req, res) => {
     const display = instanceParams.parseDisplay(req.body, instance.display);
     const gpuModeChoice = instanceParams.parseGpuMode(req.body);
     const bindHosts = instanceParams.parseBindHosts(req.body, instance.bindHosts || instanceParams.DEFAULT_BIND_HOSTS);
+    // GHSA-89hw L-06: same gate as create -- cannot move an instance onto a network interface while
+    // auth is off or no account exists.
+    instanceParams.assertNetworkExposureAllowed(bindHosts, { authMode: auth.AUTH_MODE, userCount: userStore.listUsers().length });
     // Same family as gpuMode above: a boot-time choice (Docker's PortBindings are immutable
     // once a container exists), so changing it always means this same recreate, never a live
     // update. Omitted = keep the current port, same convention as display's own `fallback`.

@@ -63,10 +63,13 @@ const CAPS = [
   'AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD',
   'NET_BIND_SERVICE', 'NET_RAW', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT',
   // group 2: redroid/Android extras.
-  // GHSA-89hw L-04: CAP_SYSLOG is intentionally NOT here. It only gated reading the host's /dev/kmsg
-  // (the klogctl/syslog() syscall is already seccomp-denied); the instance does not need to READ the
-  // host kernel log, and we no longer expose /dev/kmsg (see hostConfig) -- so the cap has no legitimate
-  // use and granting it only re-opened the host-log read path.
+  // GHSA-89hw L-04: CAP_SYSLOG is intentionally NOT here, EVEN THOUGH we re-map /dev/kmsg (see
+  // hostConfig). android-15's first-stage init opens /dev/kmsg O_WRONLY in InitKernelLogging() and
+  // dies without the node, so the node must exist -- but WRITING to it needs only the node, not the
+  // cap. CAP_SYSLOG (with the klogctl/syslog() syscall already seccomp-denied) governs READING the
+  // host's kernel ring buffer -- the actual L-04 leak. With the cap dropped AND kernel.dmesg_restrict=1
+  // on the host, a read of /dev/kmsg from the instance gets EPERM, so re-mapping the node restores the
+  // boot without re-opening the host-log read path.
   'AUDIT_CONTROL', 'BLOCK_SUSPEND', 'DAC_READ_SEARCH', 'IPC_LOCK', 'NET_ADMIN',
   'SYS_ADMIN', 'SYS_NICE', 'SYS_PTRACE', 'SYS_RESOURCE', 'WAKE_ALARM',
 ];
@@ -120,13 +123,17 @@ function hostConfig({
     { PathOnHost: '/dev/loop-control', PathInContainer: '/dev/loop-control', CgroupPermissions: 'rwm' },
     { PathOnHost: renderNode, PathInContainer: renderNode, CgroupPermissions: 'rwm' },
     { PathOnHost: '/dev/dma_heap/system', PathInContainer: '/dev/dma_heap/system', CgroupPermissions: 'rwm' },
-    // GHSA-89hw L-04: we used to expose the host's /dev/kmsg (char 1:11) so redroid's init could log its
-    // boot into the host ring buffer "like a privileged container". But /dev/kmsg is NOT namespaced -- it
-    // is the GLOBAL host kernel log, so the instance could READ host device names, network events and
-    // OTHER instances' activity (their AppArmor denials, runc ops): a cross-boundary info leak. init's
-    // kmsg logging is best-effort (it boots without it), so we no longer map the node at all; combined
-    // with dropping CAP_SYSLOG above and the seccomp syslog() deny, the instance has no path to the host
-    // kernel log.
+    // GHSA-89hw L-04: /dev/kmsg (char 1:11) is NOT namespaced -- it is the GLOBAL host kernel log, so
+    // READING it leaks host device names, network events and OTHER instances' activity (their AppArmor
+    // denials, runc ops): the cross-boundary info leak L-04 closes. BUT android-15's first-stage init
+    // opens it O_WRONLY in InitKernelLogging() and dies early without the node (android-11 tolerates it),
+    // so we must map it -- the "it boots without kmsg" assumption was false for android-15. The fix:
+    // map it WRITE+MKNOD only ('wm', no 'r'), so the instance can WRITE its boot log but the device
+    // cgroup denies even opening it for READ -- a hard barrier that does not depend on the host's
+    // kernel.dmesg_restrict. Combined with CAP_SYSLOG staying dropped and the seccomp syslog() deny,
+    // the instance has no path to READ the host kernel log. (Writing into the host ring buffer is the
+    // same best-effort noise a privileged container makes; the leak was always about reading.)
+    { PathOnHost: '/dev/kmsg', PathInContainer: '/dev/kmsg', CgroupPermissions: 'wm' },
     ...extraDevices,
   ];
   return {

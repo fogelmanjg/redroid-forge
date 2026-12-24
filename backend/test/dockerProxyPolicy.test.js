@@ -315,11 +315,12 @@ test('wall: SecurityOpt that turns a profile off is refused; real profiles pass'
 });
 
 test('wall: Devices restricted to the instance device set', () => {
-  for (const ok of ['/dev/loop-control', '/dev/dri/renderD128', '/dev/dma_heap/system']) {
+  // GHSA-89hw L-04: /dev/kmsg is allowed again (android-15 init must WRITE it to boot); the sandbox maps
+  // it write-only ('wm') + keeps CAP_SYSLOG dropped, so the host-log READ leak stays closed.
+  for (const ok of ['/dev/loop-control', '/dev/dri/renderD128', '/dev/dma_heap/system', '/dev/kmsg']) {
     assert.equal(policy.deviceHostPathAllowed(ok), true, ok);
   }
-  // GHSA-89hw L-04: /dev/kmsg (host kernel log) is no longer an allowed device.
-  for (const bad of ['/dev/kmsg', '/dev/mem', '/dev/sda', '/dev/kmem', '/dev/port', '/dev']) {
+  for (const bad of ['/dev/mem', '/dev/sda', '/dev/kmem', '/dev/port', '/dev']) {
     assert.equal(policy.deviceHostPathAllowed(bad), false, bad);
   }
   const r = policy.validateCreateSpec({ HostConfig: { Devices: [{ PathOnHost: '/dev/sda', PathInContainer: '/dev/sda', CgroupPermissions: 'rwm' }] } }, { allowedBindPrefixes: PREFIXES });
@@ -351,6 +352,7 @@ test('wall: a realistic unprivileged sandbox create spec passes end to end', () 
         { PathOnHost: '/dev/loop-control', PathInContainer: '/dev/loop-control', CgroupPermissions: 'rwm' },
         { PathOnHost: '/dev/dri/renderD128', PathInContainer: '/dev/dri/renderD128', CgroupPermissions: 'rwm' },
         { PathOnHost: '/dev/dma_heap/system', PathInContainer: '/dev/dma_heap/system', CgroupPermissions: 'rwm' },
+        { PathOnHost: '/dev/kmsg', PathInContainer: '/dev/kmsg', CgroupPermissions: 'wm' }, // GHSA-89hw L-04: write-only
       ],
       DeviceCgroupRules: ['c 238:* rmw', 'b 7:216 rmw', 'b 7:217 rmw'],
       Binds: [
@@ -612,4 +614,41 @@ test('R-01: a forge-content file bound over the launcher wait-init.sh path is re
     { allowedBindPrefixes: [ASSET] });
   assert.equal(noPin.ok, false);
   assert.match(noPin.errors.join(' '), /no pinned asset source configured/);
+});
+
+test('GHSA-89hw L-03: a binder node that exists on the host now is allowed even if not in the static prefixes', () => {
+  const narrow = ['/srv/redroid-forge/data', '/srv/redroid-forge/assets']; // deliberately no /dev prefix
+  const body = { HostConfig: { Binds: ['/dev/binder5:/dev/binder', '/dev/binderfs/hwbinder5:/dev/hwbinder'] } };
+  // Default (no existence check): the nodes are under no static prefix -> rejected (the stale-snapshot case).
+  const off = policy.validateCreateSpec(body, { allowedBindPrefixes: narrow });
+  assert.match(off.errors.join(' '), /not under an allowed prefix/);
+  // Caller confirms they exist as binder char devices on the host now -> allowed, no reinstall needed.
+  const on = policy.validateCreateSpec(body, { allowedBindPrefixes: narrow, binderNodeExists: () => true });
+  assert.doesNotMatch(on.errors.join(' '), /not under an allowed prefix/);
+});
+
+test('GHSA-89hw L-03: the runtime binder allowlist never widens past actual binder node names', () => {
+  const narrow = ['/srv/redroid-forge/data'];
+  // A non-binder /dev path is rejected even if the predicate (misused) says yes: the strict name regex
+  // gates first, so binderNodeExists is never the sole authority.
+  const sda = policy.validateCreateSpec(
+    { HostConfig: { Binds: ['/dev/sda:/dev/sda'] } },
+    { allowedBindPrefixes: narrow, binderNodeExists: () => true },
+  );
+  assert.match(sda.errors.join(' '), /not under an allowed prefix/);
+  // The binderfs control node is not a bindable per-instance node either.
+  const ctrl = policy.validateCreateSpec(
+    { HostConfig: { Binds: ['/dev/binderfs/binder-control:/dev/x'] } },
+    { allowedBindPrefixes: narrow, binderNodeExists: () => true },
+  );
+  assert.match(ctrl.errors.join(' '), /not under an allowed prefix/);
+});
+
+test('GHSA-89hw L-03: BINDER_NODE_RE matches legacy + binderfs binder nodes only', () => {
+  const ok = ['/dev/binder', '/dev/binder0', '/dev/binder12', '/dev/hwbinder', '/dev/vndbinder3',
+    '/dev/binderfs/binder0', '/dev/binderfs/hwbinder5', '/dev/binderfs/vndbinder12'];
+  const bad = ['/dev/sda', '/dev/binderfs/binder-control', '/dev/binderX', '/dev/../etc/passwd',
+    '/dev/binder/', '/dev/kmsg', '/dev/loop5', '/dev/binderfs/', '/devbinder'];
+  for (const p of ok) assert.ok(policy.BINDER_NODE_RE.test(p), `should match ${p}`);
+  for (const p of bad) assert.ok(!policy.BINDER_NODE_RE.test(p), `should NOT match ${p}`);
 });
