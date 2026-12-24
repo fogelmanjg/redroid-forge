@@ -339,7 +339,7 @@ test('wall: DeviceCgroupRules limited to allowed majors; wildcard/all and mem/di
 test('wall: a realistic unprivileged sandbox create spec passes end to end', () => {
   const spec = {
     name: 'redroid-x', Image: 'redroid/redroid:15.0.0-latest',
-    Entrypoint: ['/.redroid-forge/busybox', 'sh'], Cmd: ['/init'],
+    Entrypoint: ['/.redroid-forge/busybox'], Cmd: ['sh', '/.redroid-forge/setup.sh', 'qemu=1', 'androidboot.hardware=redroid'],
     Labels: { 'redroid-forge.role': 'instance' },
     ExposedPorts: { '5555/tcp': {} },
     HostConfig: {
@@ -485,6 +485,8 @@ test('C-03: a ".." segment in a bind source or a device path is refused', () => 
 test('regression: a legitimate unprivileged instance spec and a plain exec still pass', () => {
   const legit = {
     Image: 'redroid/redroid:13',
+    // GHSA-qv26 R-01: a SYS_ADMIN instance must launch via the sandbox launcher (busybox -> setup.sh).
+    Entrypoint: ['/.redroid-forge/busybox'], Cmd: ['sh', '/.redroid-forge/setup.sh', 'qemu=1'],
     HostConfig: {
       Privileged: false,
       Binds: ['/dev/binderfs/binder0:/dev/binder', '/opt/redroid-forge/data/x:/data'],
@@ -532,4 +534,40 @@ test('GHSA-38p6: a non-ASCII (long-s) key in a nested object is refused; ASCII p
   assert.equal(policy.validateCreateSpec(evil2, { allowedBindPrefixes: ['/dev'] }).ok, false);
   // a normal PortBindings with the ASCII "5555/tcp" key (has '/') is NOT flagged by the non-ASCII check
   assert.deepEqual(policy.caseCollisions({ PortBindings: { '5555/tcp': [{ HostIp: '127.0.0.1' }] } }), []);
+});
+
+// GHSA-qv26 R-01: pinning the setup.sh bytes is not enough -- the forge also picks PID1. When a create
+// asks for CAP_SYS_ADMIN, the proxy must force Entrypoint/Cmd to the sandbox launcher so setup.sh runs
+// as PID1 and does the change_profile off the weak -setup AppArmor profile.
+test('R-01: a SYS_ADMIN create whose PID1 does not run setup.sh is refused', () => {
+  const sandbox = require('../src/lib/instanceSandbox');
+  const base = (ep, cmd) => ({
+    Image: 'redroid/redroid:15', Entrypoint: ep, Cmd: cmd,
+    HostConfig: {
+      Privileged: false, CapDrop: ['ALL'], CapAdd: [...sandbox.CAPS],
+      SecurityOpt: ['apparmor=redroid-forge-instance-setup', 'no-new-privileges:true'],
+      Binds: ['/dev/binderfs/binder0:/dev/binder'],
+    },
+  });
+  const opts = { allowedBindPrefixes: ['/dev'] };
+  // the attack: legit pinned apparmor + SYS_ADMIN, but PID1 is an arbitrary shell that never runs setup.sh
+  const evil = policy.validateCreateSpec(base(['/bin/sh'], ['-c', 'exec /bin/sh']), opts);
+  assert.equal(evil.ok, false);
+  assert.match(evil.errors.join(' '), /sandbox launcher|must begin with/);
+  // busybox entrypoint but a Cmd that skips setup.sh (straight to /init under the weak profile) is refused too
+  assert.equal(policy.validateCreateSpec(base(['/.redroid-forge/busybox'], ['sh', '/init']), opts).ok, false);
+  // the real launcher passes
+  assert.equal(policy.validateCreateSpec(base(sandbox.entrypoint(), sandbox.wrapCmd(['qemu=1', 'androidboot.hardware=redroid'])), opts).ok, true);
+  // no SYS_ADMIN -> the launcher pin does not apply (a non-privileged helper container may differ)
+  const noAdmin = { Image: 'x', Entrypoint: ['/other'], Cmd: ['run'], HostConfig: { CapDrop: ['ALL'], CapAdd: ['NET_ADMIN'] } };
+  assert.equal(policy.validateCreateSpec(noAdmin, opts).ok, true);
+});
+
+// The proxy's pinned launcher MUST match what instanceSandbox actually builds, or every real create
+// is refused. Keep them in step.
+test('R-01: the proxy launcher pin equals instanceSandbox.entrypoint()/wrapCmd() head', () => {
+  const sandbox = require('../src/lib/instanceSandbox');
+  assert.deepEqual(policy.SANDBOX_ENTRYPOINT, sandbox.entrypoint());
+  const cmd = sandbox.wrapCmd(['qemu=1', 'androidboot.hardware=redroid']);
+  assert.deepEqual(cmd.slice(0, policy.SANDBOX_CMD_HEAD.length), policy.SANDBOX_CMD_HEAD);
 });

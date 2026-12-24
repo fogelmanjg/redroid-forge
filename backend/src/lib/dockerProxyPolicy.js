@@ -454,6 +454,29 @@ function deviceCgroupRuleAllowed(rule, allowedMajors = DEFAULT_ALLOWED_DEVICE_MA
 // { ok, errors, body } where body has the ownership label forced on (the forge cannot create an
 // unlabelled container to dodge scoping). The one thing never negotiable: no privileged container,
 // no host namespace, no docker-socket bind -- the wall.
+// GHSA-qv26 R-01: an unprivileged instance's PID1 ENTERS under the weak `-setup` AppArmor profile
+// with CAP_SYS_ADMIN; only setup.sh, run as PID1, does the change_profile to the strict profile that
+// actually neuters SYS_ADMIN. Pinning the setup.sh BYTES (the helper's asset pin) does not force them
+// to RUN -- the forge also chooses Entrypoint/Cmd, and those were forwarded unchecked. So whenever a
+// create asks for CAP_SYS_ADMIN, force PID1 to be the sandbox launcher (busybox running setup.sh) so
+// the profile switch always happens. These MUST equal instanceSandbox.entrypoint() and the fixed head
+// of wrapCmd() -- a test asserts they stay in step. The paths are the in-container sandbox contract.
+const SANDBOX_ENTRYPOINT = ['/.redroid-forge/busybox'];
+const SANDBOX_CMD_HEAD = ['sh', '/.redroid-forge/setup.sh'];
+function sandboxLauncherError(spec) {
+  const ep = spec.Entrypoint;
+  if (!Array.isArray(ep) || ep.length !== SANDBOX_ENTRYPOINT.length
+      || SANDBOX_ENTRYPOINT.some((v, i) => ep[i] !== v)) {
+    return `Entrypoint ${JSON.stringify(ep)} must be the sandbox launcher ${JSON.stringify(SANDBOX_ENTRYPOINT)} when CAP_SYS_ADMIN is requested (PID1 must run setup.sh, which switches to the strict AppArmor profile)`;
+  }
+  const cmd = spec.Cmd;
+  if (!Array.isArray(cmd) || cmd.length < SANDBOX_CMD_HEAD.length
+      || SANDBOX_CMD_HEAD.some((v, i) => cmd[i] !== v)) {
+    return `Cmd ${JSON.stringify(Array.isArray(cmd) ? cmd.slice(0, 3) : cmd)} must begin with ${JSON.stringify(SANDBOX_CMD_HEAD)} when CAP_SYS_ADMIN is requested (PID1 must run setup.sh)`;
+  }
+  return null;
+}
+
 function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allowedDeviceMajors = DEFAULT_ALLOWED_DEVICE_MAJORS, allowedNetworks = [], expectedSeccomp = null, expectedApparmor = null, requireProfilePin = false } = {}) {
   const errors = [];
   const spec = body && typeof body === 'object' ? body : {};
@@ -493,6 +516,13 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
 
   for (const cap of host.CapAdd || []) {
     if (!ALLOWED_CAPS.has(String(cap))) errors.push(`CapAdd ${JSON.stringify(cap)} is not on the allowlist`);
+  }
+  // GHSA-qv26 R-01: a SYS_ADMIN instance MUST launch via the sandbox launcher (busybox -> setup.sh)
+  // so setup.sh switches it off the weak -setup profile. Without this pin a compromised forge could
+  // send a legitimate pinned SecurityOpt + SYS_ADMIN but a PID1 that never runs setup.sh.
+  if ((host.CapAdd || []).map(String).includes('SYS_ADMIN')) {
+    const e = sandboxLauncherError(spec);
+    if (e) errors.push(e);
   }
   for (const opt of host.SecurityOpt || []) {
     if (securityOptWeakens(opt)) {
@@ -573,5 +603,6 @@ module.exports = {
   caseCollisions, ciTruthy, pathHasTraversal,
   CONTAINER_OWNED_ACTIONS, EXEC_OWNED_ACTIONS,
   ALLOWED_TOP_KEYS, ALLOWED_HOSTCONFIG_KEYS, ALLOWED_CAPS, DEFAULT_ALLOWED_DEVICE_MAJORS,
+  SANDBOX_ENTRYPOINT, SANDBOX_CMD_HEAD, sandboxLauncherError,
   networkModeAllowed, securityOptWeakens, securityOptError, seccompEquals, deviceHostPathAllowed, deviceCgroupRuleAllowed, portHostIpAllowed,
 };
