@@ -69,6 +69,45 @@ function titleCase(h) {
   return h.split('-').map((p) => (p ? p[0].toUpperCase() + p.slice(1) : p)).join('-');
 }
 
+// GHSA-38p6 O-02: the pure policy refuses a textual `..`, but it cannot stat the host -- a symlink
+// under a forge-WRITABLE allowed BIND prefix (e.g. backend/data/sandbox-assets/evil -> /etc) would
+// pass the string check yet Docker resolves it host-side to the target. Resolve every bind host
+// source here and require the REAL path to still sit under an allowed bind prefix. Sources that do
+// not exist yet are resolved via their nearest existing ancestor. Returns an error string or null.
+//
+// Devices (`HostConfig.Devices[].PathOnHost`) are deliberately NOT checked here: they are validated
+// against the policy's own DEVICE prefixes (not allowedBindPrefixes) and every allowed device path
+// lives under /dev, which udev/the kernel own -- the forge cannot plant a symlink there. Checking
+// them against the bind prefixes would wrongly reject legit devices like /dev/loop-control.
+function bindSymlinkEscape(body, allowedBindPrefixes) {
+  const host = (body && typeof body === 'object' && body.HostConfig) || {};
+  const sources = [];
+  for (const b of host.Binds || []) { const s = policy.bindHostSource(b); if (s) sources.push(s); }
+  for (const src of sources) {
+    // Resolve the nearest EXISTING ancestor with realpath (follows every symlink in the real part of
+    // the path) and re-attach the not-yet-existing tail (components that cannot be symlinks because
+    // they do not exist). A source with no symlinks resolves to its own literal path -- safe, Docker
+    // just creates the dirs; only a real symlink in the chain resolves elsewhere and can escape.
+    const tail = [];
+    let cur = src;
+    let real;
+    for (;;) {
+      try { real = tail.length ? path.join(fs.realpathSync(cur), ...tail) : fs.realpathSync(cur); break; }
+      catch (e) {
+        if (e.code !== 'ENOENT') return `bind source ${JSON.stringify(src)} could not be resolved on the host (${e.code})`;
+        const parent = path.dirname(cur);
+        if (parent === cur) { real = src; break; } // reached the root (always exists); use the literal
+        tail.unshift(path.basename(cur));
+        cur = parent;
+      }
+    }
+    if (!allowedBindPrefixes.some((p) => policy.pathUnderPrefix(real, p))) {
+      return `bind source ${JSON.stringify(src)} resolves to ${JSON.stringify(real)} -- outside every allowed prefix (symlink escape)`;
+    }
+  }
+  return null;
+}
+
 function createDockerProxy({
   realSocketPath = '/var/run/docker.sock',
   listenPath,
@@ -221,6 +260,12 @@ function createDockerProxy({
           deny(client, 403, result.errors.join('; '));
           return;
         }
+        const esc = bindSymlinkEscape(result.body, allowedBindPrefixes);
+        if (esc) {
+          log(`DENY ${parsed.method} ${parsed.url} -- ${esc}`);
+          deny(client, 403, esc);
+          return;
+        }
         const newBody = Buffer.from(JSON.stringify(result.body));
         const head = buildHead(parsed, { 'content-length': newBody.length });
         log(`ALLOW ${parsed.method} ${parsed.url} (create, validated)`);
@@ -277,4 +322,4 @@ function createDockerProxy({
   };
 }
 
-module.exports = { createDockerProxy, parseHead, buildHead };
+module.exports = { createDockerProxy, parseHead, buildHead, bindSymlinkEscape };
