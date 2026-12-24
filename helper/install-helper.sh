@@ -102,6 +102,14 @@ APPARMOR_DIR="$INSTALL_DIR/backend/assets/instance-sandbox"
 SELF_UPDATE_DIR="$BIND_DATA_DIR/self-update"
 UNIT_PATH="/etc/systemd/system/$UNIT_NAME"
 
+# L-01 (GHSA-3ch8): with ProtectSystem=strict, systemd refuses to start the unit if any ReadWritePaths
+# target is missing -- and on a fresh checkout backend/data/ holds only .gitkeep, so self-update/ does not
+# exist and the helper crash-loops (status=226/NAMESPACE). Create it now. It is SHARED (the forge writes
+# running.json and reads the logs; the helper writes the .log), so give it the forge data dir's owner, not
+# root -- otherwise the forge cannot write running.json.
+mkdir -p "$SELF_UPDATE_DIR"
+chown --reference="$BIND_DATA_DIR" "$SELF_UPDATE_DIR" 2>/dev/null || true
+
 extra_env=""
 [ -n "${HELPER_ADB_RANGE:-}" ]   && extra_env+="Environment=REDROID_FORGE_HELPER_ADB_RANGE=${HELPER_ADB_RANGE}"$'\n'
 [ -n "${HELPER_FWKNOP_CHAIN:-}" ] && extra_env+="Environment=REDROID_FORGE_HELPER_FWKNOP_CHAIN=${HELPER_FWKNOP_CHAIN}"$'\n'
