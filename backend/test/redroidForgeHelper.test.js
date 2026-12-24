@@ -211,3 +211,31 @@ test('meminfo-cleanup refuses an unsafe name, else removes the vol dir', async (
   await helper.meminfoCleanup({ volumeName: 'redroid-forge-cap' }, { fs: { rmSync: (p) => rm.push(p) } });
   assert.match(rm[0], /\/redroid-forge-cap$/);
 });
+
+// GHSA-pwxr: the helper holds the sandbox's static busybox root-owned too (the forge ships it from
+// its image). Only a fixed name set is accepted, content must match its sha256, writes are atomic.
+test('sandbox-asset-ensure rejects an unknown name and a content/sha256 mismatch', async () => {
+  const noop = { readFileSync() { const e = new Error('nf'); e.code = 'ENOENT'; throw e; }, mkdirSync() {}, writeFileSync() {}, renameSync() {} };
+  await assert.rejects(helper.sandboxAssetEnsure({ name: '../x', sha256: 'a' }, { fs: noop }), /unknown sandbox asset/);
+  await assert.rejects(helper.sandboxAssetEnsure({ name: 'busybox', sha256: 'deadbeef', contentB64: Buffer.from('x').toString('base64') }, { fs: noop }), /does not match/);
+});
+
+test('sandbox-asset-ensure probes absent, then writes atomically (tmp+rename) on upload', async () => {
+  const crypto = require('crypto');
+  const content = Buffer.from('BUSYBOXBYTES');
+  const sha = crypto.createHash('sha256').update(content).digest('hex');
+  const ops = [];
+  let stored = null;
+  const fsm = {
+    readFileSync() { if (stored === null) { const e = new Error('nf'); e.code = 'ENOENT'; throw e; } return stored; },
+    mkdirSync() { ops.push(['mkdir']); },
+    writeFileSync(p, v) { ops.push(['write', p]); stored = v; },
+    renameSync(a, b) { ops.push(['rename', b]); },
+  };
+  const probe = await helper.sandboxAssetEnsure({ name: 'busybox', sha256: sha }, { fs: fsm });
+  assert.equal(probe.present, false);
+  const up = await helper.sandboxAssetEnsure({ name: 'busybox', sha256: sha, contentB64: content.toString('base64') }, { fs: fsm });
+  assert.equal(up.wrote, true);
+  assert.ok(ops.some((o) => o[0] === 'write' && /\.busybox\.tmp\./.test(o[1])));
+  assert.ok(ops.some((o) => o[0] === 'rename' && /\/busybox$/.test(o[1])));
+});

@@ -101,22 +101,22 @@ test('copyIfStale copies when missing, skips when fresh, re-copies when the sour
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('ensureHostAssets is a no-op when host and baked asset dirs coincide (forge on host)', () => {
+test('ensureHostAssets is a no-op when host and baked asset dirs coincide (forge on host)', async () => {
   // Same dir both sides + the on-host busybox default -> nothing is touched / created.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-sandbox-'));
-  sandbox.ensureHostAssets({ assetDir: dir, assetDirHost: dir, busybox: '/usr/bin/busybox' });
+  await sandbox.ensureHostAssets({ assetDir: dir, assetDirHost: dir, busybox: '/usr/bin/busybox' });
   assert.deepEqual(fs.readdirSync(dir), []);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('ensureHostAssets materialises setup.sh + busybox into the host dir when containerised', () => {
+test('ensureHostAssets materialises setup.sh + busybox into the host dir when containerised', async () => {
   const baked = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-baked-'));
   const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-host-'));
   const imgBusybox = path.join(baked, 'busybox.static');
   fs.writeFileSync(path.join(baked, 'setup.sh'), '#!/bin/sh\necho hi\n');
   fs.writeFileSync(imgBusybox, 'STATICBUSYBOX');
   const busyboxDest = path.join(hostDir, 'busybox');
-  sandbox.ensureHostAssets({ assetDir: baked, assetDirHost: hostDir, busybox: busyboxDest, busyboxSrc: imgBusybox });
+  await sandbox.ensureHostAssets({ assetDir: baked, assetDirHost: hostDir, busybox: busyboxDest, busyboxSrc: imgBusybox });
   assert.equal(fs.readFileSync(path.join(hostDir, 'setup.sh'), 'utf8'), '#!/bin/sh\necho hi\n');
   assert.equal(fs.readFileSync(busyboxDest, 'utf8'), 'STATICBUSYBOX');
   assert.equal(fs.statSync(busyboxDest).mode & 0o111, 0o111); // executable
@@ -124,11 +124,11 @@ test('ensureHostAssets materialises setup.sh + busybox into the host dir when co
   fs.rmSync(hostDir, { recursive: true, force: true });
 });
 
-test('ensureHostAssets tolerates a missing image busybox (leaves setup.sh done, no throw)', () => {
+test('ensureHostAssets tolerates a missing image busybox (leaves setup.sh done, no throw)', async () => {
   const baked = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-baked-'));
   const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-host-'));
   fs.writeFileSync(path.join(baked, 'setup.sh'), 'x');
-  sandbox.ensureHostAssets({
+  await sandbox.ensureHostAssets({
     assetDir: baked, assetDirHost: hostDir,
     busybox: path.join(hostDir, 'busybox'), busyboxSrc: path.join(baked, 'does-not-exist'),
   });
@@ -136,4 +136,27 @@ test('ensureHostAssets tolerates a missing image busybox (leaves setup.sh done, 
   assert.equal(fs.existsSync(path.join(hostDir, 'busybox')), false);
   fs.rmSync(baked, { recursive: true, force: true });
   fs.rmSync(hostDir, { recursive: true, force: true });
+});
+
+// GHSA-pwxr: in the walled posture ensureHostAssets ships busybox + setup.sh from the forge's image
+// to the helper (root-owned), uploading only when the helper's current hash differs.
+test('ensureHostAssets viaHelper probes the helper and uploads only the assets whose hash differs', async () => {
+  const baked = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-baked-'));
+  fs.writeFileSync(path.join(baked, 'setup.sh'), 'SETUP');
+  const imgBusybox = path.join(baked, 'busybox.static');
+  fs.writeFileSync(imgBusybox, 'BBXBYTES');
+  const calls = [];
+  const helper = {
+    sandboxAssetEnsure: async (name, sha256, contentB64) => {
+      calls.push({ name, upload: contentB64 !== undefined });
+      if (contentB64 === undefined) return { present: name === 'setup.sh', sha256: name === 'setup.sh' ? sha256 : null };
+      return { present: true, wrote: true };
+    },
+  };
+  await sandbox.ensureHostAssets({ assetDir: baked, busyboxSrc: imgBusybox, viaHelper: true, helper });
+  // busybox: probe (absent) + upload; setup.sh: probe (present) only
+  assert.deepEqual(calls, [
+    { name: 'busybox', upload: false }, { name: 'busybox', upload: true }, { name: 'setup.sh', upload: false },
+  ]);
+  fs.rmSync(baked, { recursive: true, force: true });
 });

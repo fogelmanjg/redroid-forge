@@ -451,6 +451,37 @@ async function meminfoCleanup(req, deps = {}) {
   return {};
 }
 
+// GHSA-pwxr sandbox-assets: the static busybox the forge binds into instances must also come from a
+// root-owned dir (not the old forge-writable sandbox-assets, which was a TOCTOU-able symlink source).
+// The forge ships busybox inside its own image; it sends the bytes here and the helper writes them
+// root-owned next to setup.sh (APPARMOR_DIR, the trusted, install-copied asset dir). Only a fixed set
+// of names is accepted (never a path), the content must match its sha256, and the write is atomic.
+// Idempotent: a call with no content just reports the current sha256 so the forge can skip resending.
+// (busybox runs CONFINED inside the unprivileged instance -- supplying its bytes is not a host
+// escalation; what this closes is the planted-symlink read of host files via a writable bind source.)
+const SANDBOX_ASSET_NAMES = new Set(['busybox', 'setup.sh']);
+async function sandboxAssetEnsure(req, deps = {}) {
+  const io = deps.fs || fs;
+  const hash = deps.createHash || ((b) => require('crypto').createHash('sha256').update(b).digest('hex'));
+  if (!SANDBOX_ASSET_NAMES.has(req.name)) {
+    throw Object.assign(new Error(`unknown sandbox asset ${JSON.stringify(req.name)}`), { code: 'SANDBOX_BAD_REQUEST' });
+  }
+  const file = path.join(APPARMOR_DIR, req.name);
+  let have = null;
+  try { have = hash(io.readFileSync(file)); } catch { /* absent */ }
+  if (have && have === req.sha256) return { present: true, sha256: have };
+  if (typeof req.contentB64 !== 'string') return { present: false, sha256: have }; // ask the forge to resend with content
+  const buf = Buffer.from(req.contentB64, 'base64');
+  if (buf.length > 8 * 1024 * 1024) throw Object.assign(new Error('sandbox asset too large'), { code: 'SANDBOX_BAD_REQUEST' });
+  const got = hash(buf);
+  if (got !== req.sha256) throw Object.assign(new Error('sandbox asset content does not match its sha256'), { code: 'SANDBOX_BAD_REQUEST' });
+  io.mkdirSync(APPARMOR_DIR, { recursive: true });
+  const tmp = path.join(APPARMOR_DIR, `.${req.name}.tmp.${process.pid}.${Date.now()}`);
+  io.writeFileSync(tmp, buf, { mode: 0o755 });
+  io.renameSync(tmp, file);
+  return { present: true, sha256: got, wrote: true };
+}
+
 const OPS = {
   ping: async () => ({ version: VERSION }),
   'apply-limits': applyLimits,
@@ -487,6 +518,7 @@ const OPS = {
   'instance-isolation-ensure': instanceIsolationEnsure,
   'meminfo-write': meminfoWrite,
   'meminfo-cleanup': meminfoCleanup,
+  'sandbox-asset-ensure': sandboxAssetEnsure,
 };
 
 async function handle(reqRaw) {
@@ -498,7 +530,7 @@ async function handle(reqRaw) {
     const result = await OPS[op](req);
     return { ok: true, ...result };
   } catch (e) {
-    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST' || e.code === 'BINDER_BAD_REQUEST' || e.code === 'IH_BAD_REQUEST' || e.code === 'ISO_BAD_REQUEST' || e.code === 'MEMINFO_BAD_REQUEST') return { ok: false, error: e.message };
+    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST' || e.code === 'BINDER_BAD_REQUEST' || e.code === 'IH_BAD_REQUEST' || e.code === 'ISO_BAD_REQUEST' || e.code === 'MEMINFO_BAD_REQUEST' || e.code === 'SANDBOX_BAD_REQUEST') return { ok: false, error: e.message };
     log(`op ${op} failed: ${e.message}${e.stderr ? ` -- ${e.stderr}` : ''}`);
     return { ok: false, error: `op failed: ${e.message}` };
   }
@@ -584,7 +616,7 @@ function startDockerProxy() {
 
 module.exports = {
   applyLimits, loadApparmor, handle, startServer, startDockerProxy, envList, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES,
-  meminfoWrite, meminfoCleanup,
+  meminfoWrite, meminfoCleanup, sandboxAssetEnsure,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   helperAdbRange, hostIpv4s,
 };

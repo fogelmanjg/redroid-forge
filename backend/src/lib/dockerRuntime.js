@@ -82,7 +82,7 @@ async function create({
     const binder = require('./binder');
     // Make sure the sandbox's bind sources (setup.sh + a static busybox) exist on the host at the
     // configured host paths before we reference them -- a no-op on a forge run directly on the host.
-    sandbox.ensureHostAssets();
+    await sandbox.ensureHostAssets();
     // #88: the device-cgroup rules must match the REAL binder major of the bound nodes -- binderfs
     // (238) or legacy misc (10). Derived from `binds` (which already carries the binder binds) +
     // the host snapshot the helper filled (loadHostNodes ran in the create flow before this).

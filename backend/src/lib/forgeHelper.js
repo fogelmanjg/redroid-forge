@@ -138,6 +138,12 @@ async function meminfoCleanup(volumeName, opts = {}) {
   return request({ op: 'meminfo-cleanup', volumeName }, opts);
 }
 
+// GHSA-pwxr sandbox-assets: make the helper hold the static busybox root-owned (like meminfo). Call
+// with no content to probe the current sha256; call with contentB64 to upload it when it differs.
+async function sandboxAssetEnsure(name, sha256, contentB64, opts = {}) {
+  return request({ op: 'sandbox-asset-ensure', name, sha256, contentB64 }, opts);
+}
+
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
@@ -145,5 +151,5 @@ module.exports = {
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
   hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes, binderEnsureNodes,
   instanceHealthSnapshot, instanceKillHelpers, instanceRestartSystemServer,
-  ensureInstanceIsolation, meminfoWrite, meminfoCleanup,
+  ensureInstanceIsolation, meminfoWrite, meminfoCleanup, sandboxAssetEnsure,
 };

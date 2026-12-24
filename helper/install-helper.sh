@@ -55,10 +55,11 @@ MEMINFO_DIR="${MEMINFO_DIR:-/run/redroid-forge/meminfo}"
 # The only host paths a legitimate instance binds (GHSA-7g32 A-03/A-04): binder nodes, the VA-API
 # socket dir, the sandbox assets, and the root-owned meminfo dir. Deliberately NOT /dev (too broad)
 # and NOT the checkout root (its helper/ + backend/src/ are the code the root helper runs).
-# GHSA-pwxr: meminfo is the ROOT-OWNED MEMINFO_DIR, not the old forge-writable backend/data/meminfo-fix
-# (a writable bind source is a TOCTOU-able symlink escape). sandbox-assets is still listed here (its
-# binds are read-only); moving it root-owned too needs the busybox-static piece and is tracked apart.
-BIND_PREFIXES="/dev/binderfs/,${VAAPI_DIR},${BIND_DATA_DIR}/sandbox-assets,${MEMINFO_DIR}"
+# GHSA-pwxr: both the meminfo dir and the sandbox-assets dir are now ROOT-OWNED (not the old
+# forge-writable backend/data subdirs -- a writable bind source is a TOCTOU-able symlink escape).
+# sandbox assets live in the helper's own install dir (setup.sh copied here, busybox uploaded by the
+# forge from its image via the sandbox-asset-ensure op); meminfo is MEMINFO_DIR under RuntimeDirectory.
+BIND_PREFIXES="/dev/binderfs/,${VAAPI_DIR},${INSTALL_DIR}/backend/assets/instance-sandbox,${MEMINFO_DIR}"
 
 echo "install-helper: SRC_DIR=$SRC_DIR -> INSTALL_DIR=$INSTALL_DIR (unit=$UNIT_NAME, owner=$OWNER_ID)"
 

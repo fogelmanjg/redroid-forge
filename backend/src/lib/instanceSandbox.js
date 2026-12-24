@@ -16,6 +16,14 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const forgeHelper = require('./forgeHelper');
+
+// GHSA-pwxr: in the walled posture the sandbox bind sources (busybox + setup.sh) must live in a
+// root-owned dir, not the old forge-writable sandbox-assets (a writable bind source is a TOCTOU-able
+// symlink escape). When set, ensureHostAssets ships them from the forge's own image to the helper,
+// which writes them root-owned next to the AppArmor/seccomp assets. Off = the direct on-host path.
+const ASSETS_VIA_HELPER = /^(1|true|yes)$/i.test(process.env.REDROID_FORGE_SANDBOX_ASSETS_VIA_HELPER || '');
 
 const ASSET_DIR = process.env.REDROID_FORGE_SANDBOX_ASSET_DIR
   || path.join(__dirname, '..', '..', 'assets', 'instance-sandbox');
@@ -145,10 +153,28 @@ function copyIfStale(src, dest, mode = 0o755) {
 // (BUSYBOX_IMAGE_SRC) since the image's own /bin/busybox is musl-dynamic and unusable inside an
 // Android instance. No-op on a forge run directly on the host (the paths coincide; the admin's own
 // /usr/bin/busybox is used as-is). Idempotent and cheap -- called before every unprivileged create.
-function ensureHostAssets({
+async function ensureHostAssets({
   assetDir = ASSET_DIR, assetDirHost = ASSET_DIR_HOST,
   busybox = BUSYBOX_HOST, busyboxSrc = BUSYBOX_IMAGE_SRC,
+  viaHelper = ASSETS_VIA_HELPER, helper = forgeHelper, hash = null,
 } = {}) {
+  if (viaHelper) {
+    // GHSA-pwxr: send each asset from the forge's OWN image to the helper, which holds it root-owned.
+    // setup.sh is sent from the baked image too (its source of truth -- no host-checkout skew), not
+    // trusted from whatever the install copied. Idempotent: probe the helper's current sha256 first
+    // and only upload the bytes when they differ.
+    const sha = hash || ((b) => crypto.createHash('sha256').update(b).digest('hex'));
+    const items = [['busybox', busyboxSrc], [SETUP_FILE, path.join(assetDir, SETUP_FILE)]];
+    for (const [name, src] of items) {
+      let buf;
+      try { buf = fs.readFileSync(src); }
+      catch (e) { if (name === 'busybox') throw e; continue; } // busybox is required; fail loudly if missing
+      const sha256 = sha(buf);
+      const probe = await helper.sandboxAssetEnsure(name, sha256).catch(() => null);
+      if (!probe || !probe.present) await helper.sandboxAssetEnsure(name, sha256, buf.toString('base64'));
+    }
+    return;
+  }
   if (assetDirHost === assetDir) return; // forge on host: sources coincide, nothing to materialise
   copyIfStale(path.join(assetDir, SETUP_FILE), path.join(assetDirHost, SETUP_FILE), 0o755);
   // Leave a host-provided busybox (the on-host default) untouched; only materialise into a path we own.
