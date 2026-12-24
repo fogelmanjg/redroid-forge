@@ -26,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.15] - 2026-12-24
+
+### Security
+- **The Docker proxy now pins `Entrypoint`/`Cmd` to the sandbox launcher whenever a create requests `CAP_SYS_ADMIN`.** An unprivileged instance's PID1 enters under the weak `redroid-forge-instance-setup` AppArmor profile with `CAP_SYS_ADMIN`; only `setup.sh`, run as PID1, does the `change_profile` to the strict profile that actually neuters `SYS_ADMIN`. 1.6.14 pinned the `setup.sh`/busybox *bytes* (helper asset pin), but pinning the bytes does not force them to run — `Entrypoint`/`Cmd` were forwarded unchecked, so a compromised forge could send a legitimate pinned `SecurityOpt` (apparmor=the setup profile, the expected seccomp, no-new-privileges) with `SYS_ADMIN` and a PID1 that never invokes `setup.sh`, staying under the weak profile with `SYS_ADMIN`. The proxy now refuses any `SYS_ADMIN` create whose `Entrypoint` is not the sandbox busybox and whose `Cmd` does not begin with `sh /.redroid-forge/setup.sh`; a test keeps the pinned launcher in step with `instanceSandbox.entrypoint()`/`wrapCmd()`. Verified live: the real forge create passes and boots; a hand-crafted `SYS_ADMIN` create with `Entrypoint:["/bin/sh"]` is refused `403` at the proxy. (Closes GHSA-qv26 C-01 / the remaining half of R-01 — the forge can no longer choose a PID1 that bypasses the profile switch.)
+
 ## [1.6.14] - 2026-12-24
 
 ### Security
