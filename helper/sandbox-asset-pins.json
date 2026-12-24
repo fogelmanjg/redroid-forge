@@ -1,0 +1,5 @@
+{
+  "_comment": "GHSA-xf7j R-01: sha256 pins of the ONLY bytes the helper will accept for each sandbox bind asset. The forge ships these from its image via sandbox-asset-ensure, but the helper (root, read-only to the forge) refuses anything whose hash is not pinned here -- so a compromised forge cannot inject a setup.sh/busybox that keeps CAP_SYS_ADMIN under the weak -setup AppArmor profile. setup.sh is verified against the repo copy by a test; busybox comes from the Alpine busybox-static apk (Dockerfile) and its pin is updated by hand when that package changes (confirm in a live create).",
+  "setup.sh": "e761c1ece1756b290ba7298665d93ddcbd17d8b35183cbcc0e82d546ae59434c",
+  "busybox": "660728e2373b9043faa65932f26dfbb7291f9927bb9888451e42a4d2cbaff55e"
+}

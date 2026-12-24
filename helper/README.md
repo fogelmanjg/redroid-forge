@@ -30,30 +30,38 @@ loaded. Nothing else is accepted.
 
 ## Install
 
-`redroid-forge-helper.service` is a **template**. Before copying it, set the three deployment-specific
-values it documents at the top:
+**Use `helper/install-helper.sh`.** It is the only supported install path, and it is what makes the
+walled posture secure by default (GHSA-xf7j). It:
 
-- **`<REPO>`** — the absolute path to this checkout on the host (the two `/opt/redroid-forge` paths in
-  the unit). The helper and the forge share the same checkout.
-- **node** — `ExecStart` needs an absolute node path. Distro node is `/usr/bin/node`; an nvm install
-  is e.g. `/home/<user>/.nvm/versions/node/<ver>/bin/node` (`command -v node`).
-- **`ProtectHome`** — if the checkout lives **under `/home`** (dev checkouts usually do),
-  `ProtectHome=true` would hide it and the helper would fail to start. The template ships
-  `ProtectHome=read-only` + a `ReadWritePaths` for `helper/state` (the only dir the helper writes
-  under the repo). Point `ReadWritePaths` at `<REPO>/helper/state`.
+1. copies the helper to a **root-owned dir outside the forge checkout** (`INSTALL_DIR`, default
+   `/opt/redroid-forge-helper`) so a compromised forge cannot rewrite the code root runs (GHSA-7g32
+   A-03);
+2. generates the hardened systemd unit with your deployment values filled in (narrowed
+   `BIND_PREFIXES` that contain **no** forge-writable path, the network allowlist, `ProtectSystem=strict`);
+3. merges the walled vars into the forge's `.env` (`REDROID_FORGE_*_VIA_HELPER=1`, the root-owned
+   meminfo/asset dirs, `*_MOUNT=/dev/null`) so a plain `docker compose up` binds the **root-owned**
+   meminfo + sandbox-asset dirs, not the forge-writable `backend/data/*` dirs that reopened the
+   v1.6.12 bind-source TOCTOU (GHSA-pwxr).
 
 ```sh
-# Node must be installed on the host; the helper and the forge share this repo.
-sudo cp helper/redroid-forge-helper.service /etc/systemd/system/
-# ...edit the copy's <REPO>/node/ReadWritePaths values...
-sudo systemctl daemon-reload
-sudo systemctl enable --now redroid-forge-helper
+# Node must be installed on the host. SRC_DIR is this checkout (the forge's compose dir).
+sudo SRC_DIR="$PWD" NODE_BIN="$(command -v node)" bash helper/install-helper.sh
 systemctl status redroid-forge-helper      # should be "listening on /run/redroid-forge/helper.sock"
 ```
 
+Per-deployment knobs are environment variables to the script (see its header): `INSTALL_DIR`,
+`REDROID_FORGE_PROXY_OWNER_ID` (dev vs prod), `REDROID_FORGE_INSTANCE_NETWORK`, `VAAPI_DIR`, and for a
+**multi-forge host** `HELPER_ADB_RANGE` + `HELPER_FWKNOP_CHAIN`. Re-run the script to update; the
+forge's self-updater re-runs it for you after a `git pull` (it records the args in `.install-env`).
+
+> `redroid-forge-helper.service` in this dir is a **read-only reference** of the unit the script
+> generates — do **not** `cp` it into `/etc/systemd/system` and run it by hand. A by-hand install
+> leaves the helper running from the forge checkout (forge-writable), which loses the A-03 relocation
+> **and** makes the meminfo/sandbox-asset dirs forge-writable again, reopening the GHSA-pwxr TOCTOU.
+
 Without the unit the helper does not start at boot; after a host reboot the socket is unserved until
-it is started. Installing this unit is a required step of the 1.4.0 → prod rollout (issue #84): prod
-on the unprivileged + helper model depends on the helper for `apply-limits`, the #81 health snapshot,
+it is started. Installing it is a required step of the 1.4.0 → prod rollout (issue #84): prod on the
+unprivileged + helper model depends on the helper for `apply-limits`, the #81 health snapshot,
 AppArmor loading and the per-instance CPU quota.
 
 The forge container reaches the socket through a bind of its directory

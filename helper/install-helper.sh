@@ -75,9 +75,19 @@ cp -a "$SRC_DIR/backend/assets/instance-sandbox" "$STAGE/backend/assets/"
 mkdir -p "$STAGE/helper/state"
 # never ship the installer's own copy of test material or node_modules (there are none, but be safe).
 rm -rf "$STAGE/helper/"*.test.js "$STAGE/backend/src/lib/"*.test.js 2>/dev/null || true
+# GHSA-pwxr: the forge-uploaded busybox (sandbox-asset-ensure) lives in the install dir, NOT the
+# checkout, so a plain code refresh would drop it until the next instance create re-uploads it -- and
+# a restart of an EXISTING instance in between would fail on the now-missing :ro bind source. Carry it
+# across the swap. If the pinned busybox later changes, the next create's hash probe re-uploads it.
+if [ -f "$INSTALL_DIR/backend/assets/instance-sandbox/busybox" ]; then
+  cp -a "$INSTALL_DIR/backend/assets/instance-sandbox/busybox" "$STAGE/backend/assets/instance-sandbox/busybox"
+fi
 chown -R root:root "$STAGE"
 find "$STAGE" -type d -exec chmod 0755 {} +
 find "$STAGE" -type f -exec chmod 0644 {} +
+# the static busybox must stay executable (the instance entrypoint runs it); the blanket 0644 above
+# would strip +x.
+[ -f "$STAGE/backend/assets/instance-sandbox/busybox" ] && chmod 0755 "$STAGE/backend/assets/instance-sandbox/busybox"
 chmod 0700 "$STAGE/helper/state"
 
 if [ -d "$INSTALL_DIR" ]; then rm -rf "${INSTALL_DIR}.old"; mv "$INSTALL_DIR" "${INSTALL_DIR}.old"; fi
@@ -150,6 +160,40 @@ UNIT
 
 echo "install-helper: unit written to $UNIT_PATH"
 echo "install-helper:   BIND_PREFIXES=$BIND_PREFIXES"
+
+# C-01 (GHSA-xf7j): make the SECURE walled config what following the docs produces. The walled forge
+# is "install the helper, then `docker compose up`"; with the *_VIA_HELPER flags unset, docker-compose.yml
+# writes and binds the forge-writable backend/data/{meminfo-fix,sandbox-assets} -- reopening the v1.6.12
+# bind-source TOCTOU (GHSA-pwxr). Merge the walled vars into the forge's .env (idempotent, inside a
+# managed block that is rewritten each run) so a plain `docker compose up` reads the root-owned paths.
+# Point them at the helper's root-owned dirs; *_MOUNT=/dev/null drops the forge-writable mounts.
+FORGE_ENV="${FORGE_ENV:-$SRC_DIR/.env}"
+if [ -f "$SRC_DIR/docker-compose.yml" ] && [ "${SKIP_ENV_MERGE:-}" != "1" ]; then
+  BEGIN="# >>> redroid-forge walled (managed by install-helper.sh -- edit install-helper.sh, re-run) >>>"
+  END="# <<< redroid-forge walled <<<"
+  touch "$FORGE_ENV"
+  tmp_env="$(mktemp)"
+  awk -v b="$BEGIN" -v e="$END" '$0==b{skip=1} skip&&$0==e{skip=0;next} !skip{print}' "$FORGE_ENV" > "$tmp_env"
+  {
+    cat "$tmp_env"
+    echo "$BEGIN"
+    echo "REDROID_FORGE_MEMINFO_VIA_HELPER=1"
+    echo "REDROID_FORGE_SANDBOX_ASSETS_VIA_HELPER=1"
+    echo "REDROID_FORGE_MEMINFO_FIX_DIR=$MEMINFO_DIR"
+    echo "REDROID_FORGE_MEMINFO_MOUNT=/dev/null"
+    echo "REDROID_FORGE_SANDBOX_ASSET_DIR_HOST=$APPARMOR_DIR"
+    echo "REDROID_FORGE_SANDBOX_ASSET_MOUNT=/dev/null"
+    echo "REDROID_FORGE_BUSYBOX=$APPARMOR_DIR/busybox"
+    echo "$END"
+  } > "$FORGE_ENV"
+  rm -f "$tmp_env"
+  OWNER="$(stat -c '%U:%G' "$SRC_DIR" 2>/dev/null || echo root:root)"
+  chown "$OWNER" "$FORGE_ENV" 2>/dev/null || true
+  chmod 0600 "$FORGE_ENV"
+  echo "install-helper: walled env merged into $FORGE_ENV (secure-by-default: docker compose up reads the root-owned paths)"
+else
+  echo "install-helper: no docker-compose.yml in SRC_DIR (or SKIP_ENV_MERGE=1) -- set the walled *_VIA_HELPER vars yourself" >&2
+fi
 
 # Self-describing reinstall params, so the forge's self-update can re-run THIS installer identically
 # after a git pull (helper/selfUpdate.sh refresh_helper), refreshing the trusted code + restarting.

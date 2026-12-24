@@ -160,3 +160,16 @@ test('ensureHostAssets viaHelper probes the helper and uploads only the assets w
   ]);
   fs.rmSync(baked, { recursive: true, force: true });
 });
+
+// GHSA-xf7j R-01: the committed setup.sh pin must match the repo bytes, or a legit create fails
+// closed (the helper refuses the un-pinned setup.sh). This catches a stale pin at commit time.
+test('the committed sandbox-asset pin for setup.sh matches the repo bytes', () => {
+  const crypto = require('crypto');
+  const root = path.join(__dirname, '..', '..');
+  const pins = JSON.parse(fs.readFileSync(path.join(root, 'helper', 'sandbox-asset-pins.json'), 'utf8'));
+  const setup = fs.readFileSync(path.join(root, 'backend', 'assets', 'instance-sandbox', 'setup.sh'));
+  assert.equal(
+    pins['setup.sh'], crypto.createHash('sha256').update(setup).digest('hex'),
+    'helper/sandbox-asset-pins.json setup.sh pin is stale -- regenerate it from backend/assets/instance-sandbox/setup.sh',
+  );
+});

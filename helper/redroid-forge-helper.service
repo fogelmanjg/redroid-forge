@@ -5,36 +5,30 @@
 # (#71 piece 4) running the Docker filtering proxy the forge talks to instead of the raw Docker
 # socket -- so the forge never holds root-equivalent Docker access.
 #
-# PREFER helper/install-helper.sh: it copies the helper to a ROOT-OWNED dir OUTSIDE the forge
-# checkout (so a compromised forge cannot rewrite the code root runs -- GHSA-7g32 A-03) and GENERATES
-# a hardened unit (ProtectSystem=strict, narrowed BIND_PREFIXES, the A-02 network allowlist). This
-# file is a REFERENCE of what that unit looks like, and the fallback for a by-hand install.
+# INSTALL WITH helper/install-helper.sh -- it is the only supported path. It copies the helper to a
+# ROOT-OWNED dir OUTSIDE the forge checkout (so a compromised forge cannot rewrite the code root runs
+# -- GHSA-7g32 A-03), GENERATES this unit with the deployment-specific values filled in, AND merges the
+# walled vars into the forge's .env so `docker compose up` is secure by default (GHSA-xf7j).
+#   sudo SRC_DIR=/path/to/redroid-forge NODE_BIN=$(command -v node) \
+#        bash helper/install-helper.sh
+#   helper/README.md has the per-deployment knobs (OWNER_ID, networks, multi-forge ranges).
 #
-# By hand (NOT recommended -- loses the A-03 relocation): copy it, adjust the deployment-specific
-# values marked below (<REPO>, the node binary, the Environment paths, and the Docker-proxy block):
-#   sudo cp helper/redroid-forge-helper.service /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now redroid-forge-helper
-#   systemctl status redroid-forge-helper      # -> "listening on /run/redroid-forge/helper.sock"
-#
-# Deployment choices you MUST make:
-#   * <REPO>: absolute path to the redroid-forge checkout on the host (e.g. /opt/redroid-forge).
-#   * node:   ExecStart needs an ABSOLUTE node path. Distro node is /usr/bin/node; an nvm install is
-#             e.g. /home/<user>/.nvm/versions/node/<ver>/bin/node. `command -v node` tells you.
-#   * ProtectHome: if <REPO> lives UNDER /home (dev checkouts often do), ProtectHome=true would hide
-#             it and the helper would fail to start. This template uses ProtectHome=read-only plus a
-#             ReadWritePaths for the one dir the helper writes under the repo (helper/state). If the
-#             repo is outside /home you may set ProtectHome=true instead.
+# THIS FILE IS A READ-ONLY REFERENCE of what the generated unit looks like -- do NOT `cp` it into
+# /etc/systemd/system and run it by hand. A by-hand install keeps the helper running FROM THE FORGE
+# CHECKOUT (forge-writable), which (a) loses the A-03 relocation and (b) makes the sandbox-asset and
+# meminfo dirs forge-writable again, reopening the v1.6.12 bind-source TOCTOU (GHSA-pwxr). The paths
+# below therefore show the installer's RELOCATED, root-owned layout (INSTALL_DIR outside the checkout,
+# meminfo under the runtime dir) -- not a checkout path -- so this reference stays in step with it:
+#   * INSTALL_DIR (example /opt/redroid-forge-helper): the root-owned copy the installer creates. Its
+#     backend/assets/instance-sandbox holds the AppArmor/seccomp profiles AND the root-owned
+#     setup.sh/busybox the forge binds into instances. NOT the forge checkout.
+#   * node:   ExecStart needs an ABSOLUTE node path (`command -v node`).
 #   * Docker proxy (the REDROID_FORGE_DOCKER_PROXY_* block): REQUIRED whenever the forge runs
-#             unprivileged (#70). Without it the helper only opens helper.sock and the forge cannot
-#             reach Docker at all (ENOENT on docker-proxy.sock). Set:
-#               - OWNER_ID: the forge's configured owner id (dev vs prod deployment). The proxy
-#                 scopes every Docker op to containers it owns.
-#               - BIND_PREFIXES: ONLY the host paths a legit instance binds -- `/dev/binderfs/`, the
-#                 VA-API socket dir (`/dev/vaapi-helper[-dev]`), and the two per-instance data
-#                 subdirs (`<REPO>/backend/data/sandbox-assets`, `<REPO>/backend/data/meminfo-fix`).
-#                 NEVER `/dev` (too broad) or `<REPO>` whole (its code is what the root helper runs).
-#                 Deny-all otherwise. install-helper.sh computes this for you.
-#             A fully privileged forge (legacy) does not use the proxy, but setting it is harmless.
+#             unprivileged (#70). BIND_PREFIXES is ONLY the host paths a legit instance binds --
+#             `/dev/binderfs/`, the VA-API socket dir, the installer's root-owned sandbox-asset dir
+#             (INSTALL_DIR/backend/assets/instance-sandbox), and the root-owned meminfo runtime dir
+#             (/run/redroid-forge/meminfo). NEVER a forge-writable path, `/dev` (too broad) or the
+#             checkout whole. install-helper.sh computes all of this for you.
 
 [Unit]
 Description=redroid-forge privileged helper (cgroup slice limits + AppArmor + health snapshot + Docker proxy for instances)
@@ -45,8 +39,9 @@ Wants=docker.service
 [Service]
 Type=simple
 Environment=REDROID_FORGE_HELPER_SOCK=/run/redroid-forge/helper.sock
-# <REPO>/backend/assets/instance-sandbox must hold the two instance AppArmor/seccomp profiles.
-Environment=REDROID_FORGE_HELPER_APPARMOR_DIR=/opt/redroid-forge/backend/assets/instance-sandbox
+# INSTALL_DIR/backend/assets/instance-sandbox: the root-owned AppArmor/seccomp profiles + the
+# root-owned setup.sh/busybox the forge binds into instances (GHSA-pwxr). NOT the forge checkout.
+Environment=REDROID_FORGE_HELPER_APPARMOR_DIR=/opt/redroid-forge-helper/backend/assets/instance-sandbox
 # MULTI-FORGE ON ONE HOST: give EACH helper a distinct, non-overlapping ADB range and a DISTINCT
 # fwknopd chain, so two helpers never manage the same ports or the same SPA chain. Omit both on a
 # single-forge host (defaults: 5555-5595 and REDROID_FORGE_FWKNOP_INPUT). The chain name is the WHOLE
@@ -60,12 +55,17 @@ Environment=REDROID_FORGE_DOCKER_PROXY_SOCK=/run/redroid-forge/docker-proxy.sock
 Environment=REDROID_FORGE_DOCKER_REAL_SOCK=/var/run/docker.sock
 Environment=REDROID_FORGE_DOCKER_PROXY_OWNER_ID=dev
 Environment=REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES=redroid-,redroid-forge-
-Environment=REDROID_FORGE_DOCKER_PROXY_BIND_PREFIXES=/dev/binderfs/,/dev/vaapi-helper,/opt/redroid-forge/backend/data/sandbox-assets,/opt/redroid-forge/backend/data/meminfo-fix
+# GHSA-pwxr: root-owned bind sources only -- the installer's sandbox-asset dir and the meminfo runtime
+# dir. NO forge-writable path (the old backend/data/{sandbox-assets,meminfo-fix} reopened the TOCTOU).
+Environment=REDROID_FORGE_DOCKER_PROXY_BIND_PREFIXES=/dev/binderfs/,/dev/vaapi-helper,/opt/redroid-forge-helper/backend/assets/instance-sandbox,/run/redroid-forge/meminfo
 Environment=REDROID_FORGE_DOCKER_PROXY_VOLUME_PREFIXES=redroid-forge-
 # The forge's own instance network (A-02): any OTHER named network is refused.
 Environment=REDROID_FORGE_DOCKER_PROXY_NETWORKS=redroid-forge-net
-# Absolute node path (see note above) + the helper entrypoint under <REPO>.
-ExecStart=/usr/bin/node /opt/redroid-forge/helper/redroid-forge-helper.js
+# GHSA-pwxr: where the helper writes each instance's root-owned meminfo (forge's
+# REDROID_FORGE_MEMINFO_FIX_DIR must point at the SAME path for the bind to resolve).
+Environment=REDROID_FORGE_HELPER_MEMINFO_DIR=/run/redroid-forge/meminfo
+# Absolute node path (see note above) + the helper entrypoint under the root-owned INSTALL_DIR.
+ExecStart=/usr/bin/node /opt/redroid-forge-helper/helper/redroid-forge-helper.js
 Restart=on-failure
 RestartSec=2
 # It is root (it writes /sys/fs/cgroup, calls apparmor_parser, signals container PIDs for #81), but
@@ -92,11 +92,11 @@ PrivateNetwork=false
 # which ProtectSystem does not cover.
 ProtectSystem=strict
 ProtectHome=read-only
-# The helper writes its own generated config to helper/state (the ports override from
-# forge-republish, #71 piece 4) and self-update's log/result to backend/data/self-update
-# (selfUpdate.sh). Everything else under the repo stays read-only. Adjust both paths if <REPO> is
-# not /opt/redroid-forge (a dev checkout under /home uses its own absolute paths here).
-ReadWritePaths=/opt/redroid-forge/helper/state /opt/redroid-forge/backend/data/self-update
+# Writable: the root-owned INSTALL_DIR (so the self-updater can refresh the trusted code, and the
+# helper can write the per-instance meminfo + the bound setup.sh/busybox under it) and the forge's
+# self-update log dir. Everything else is read-only. The forge cannot reach INSTALL_DIR (root-owned,
+# not mounted into the forge container). install-helper.sh fills these in for your INSTALL_DIR/SRC_DIR.
+ReadWritePaths=/opt/redroid-forge-helper /opt/redroid-forge/backend/data/self-update
 ProtectControlGroups=false
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 

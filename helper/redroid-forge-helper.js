@@ -457,24 +457,41 @@ async function meminfoCleanup(req, deps = {}) {
 // root-owned next to setup.sh (APPARMOR_DIR, the trusted, install-copied asset dir). Only a fixed set
 // of names is accepted (never a path), the content must match its sha256, and the write is atomic.
 // Idempotent: a call with no content just reports the current sha256 so the forge can skip resending.
-// (busybox runs CONFINED inside the unprivileged instance -- supplying its bytes is not a host
-// escalation; what this closes is the planted-symlink read of host files via a writable bind source.)
+//
+// GHSA-xf7j R-01: both assets are the FIRST process in the instance and enter under the weak
+// `-setup` AppArmor profile with CAP_SYS_ADMIN; setup.sh does the change_profile to the strict one.
+// A compromised forge must not be able to ship bytes that never switch profiles, so the helper
+// accepts ONLY content whose sha256 is pinned in helper/sandbox-asset-pins.json (root-owned, copied
+// into the helper's own install dir -- the forge cannot write it). Anything else is refused. The pin
+// lives beside this file; it is read fresh each call so an install-time pin update takes effect.
 const SANDBOX_ASSET_NAMES = new Set(['busybox', 'setup.sh']);
+function sandboxAssetPins(deps = {}) {
+  const io = deps.fs || fs;
+  const pinFile = deps.pinFile || path.join(__dirname, 'sandbox-asset-pins.json');
+  return JSON.parse(io.readFileSync(pinFile, 'utf8'));
+}
 async function sandboxAssetEnsure(req, deps = {}) {
   const io = deps.fs || fs;
   const hash = deps.createHash || ((b) => require('crypto').createHash('sha256').update(b).digest('hex'));
   if (!SANDBOX_ASSET_NAMES.has(req.name)) {
     throw Object.assign(new Error(`unknown sandbox asset ${JSON.stringify(req.name)}`), { code: 'SANDBOX_BAD_REQUEST' });
   }
+  // R-01: the requested hash must be the pinned one -- the forge may only deliver the trusted bytes.
+  const pins = sandboxAssetPins(deps);
+  const pinned = pins[req.name];
+  if (!pinned) throw Object.assign(new Error(`no pinned hash for sandbox asset ${JSON.stringify(req.name)}`), { code: 'SANDBOX_BAD_REQUEST' });
+  if (req.sha256 !== pinned) {
+    throw Object.assign(new Error(`sandbox asset ${req.name} sha256 ${req.sha256} is not the pinned ${pinned}`), { code: 'SANDBOX_BAD_REQUEST' });
+  }
   const file = path.join(APPARMOR_DIR, req.name);
   let have = null;
   try { have = hash(io.readFileSync(file)); } catch { /* absent */ }
-  if (have && have === req.sha256) return { present: true, sha256: have };
+  if (have && have === pinned) return { present: true, sha256: have };
   if (typeof req.contentB64 !== 'string') return { present: false, sha256: have }; // ask the forge to resend with content
   const buf = Buffer.from(req.contentB64, 'base64');
   if (buf.length > 8 * 1024 * 1024) throw Object.assign(new Error('sandbox asset too large'), { code: 'SANDBOX_BAD_REQUEST' });
   const got = hash(buf);
-  if (got !== req.sha256) throw Object.assign(new Error('sandbox asset content does not match its sha256'), { code: 'SANDBOX_BAD_REQUEST' });
+  if (got !== pinned) throw Object.assign(new Error('sandbox asset content does not match its pinned sha256'), { code: 'SANDBOX_BAD_REQUEST' });
   io.mkdirSync(APPARMOR_DIR, { recursive: true });
   const tmp = path.join(APPARMOR_DIR, `.${req.name}.tmp.${process.pid}.${Date.now()}`);
   io.writeFileSync(tmp, buf, { mode: 0o755 });

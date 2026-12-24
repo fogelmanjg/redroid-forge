@@ -212,29 +212,57 @@ test('meminfo-cleanup refuses an unsafe name, else removes the vol dir', async (
   assert.match(rm[0], /\/redroid-forge-cap$/);
 });
 
-// GHSA-pwxr: the helper holds the sandbox's static busybox root-owned too (the forge ships it from
-// its image). Only a fixed name set is accepted, content must match its sha256, writes are atomic.
-test('sandbox-asset-ensure rejects an unknown name and a content/sha256 mismatch', async () => {
-  const noop = { readFileSync() { const e = new Error('nf'); e.code = 'ENOENT'; throw e; }, mkdirSync() {}, writeFileSync() {}, renameSync() {} };
-  await assert.rejects(helper.sandboxAssetEnsure({ name: '../x', sha256: 'a' }, { fs: noop }), /unknown sandbox asset/);
-  await assert.rejects(helper.sandboxAssetEnsure({ name: 'busybox', sha256: 'deadbeef', contentB64: Buffer.from('x').toString('base64') }, { fs: noop }), /does not match/);
-});
-
-test('sandbox-asset-ensure probes absent, then writes atomically (tmp+rename) on upload', async () => {
+// GHSA-pwxr + GHSA-xf7j R-01: the helper holds the sandbox's static busybox root-owned (the forge
+// ships it from its image), and accepts ONLY content whose sha256 is the pinned one -- a compromised
+// forge cannot inject a setup.sh/busybox that keeps CAP_SYS_ADMIN under the weak -setup profile.
+const PIN_FILE = '/pins.json';
+function pinnedFs(extra = {}) {
   const crypto = require('crypto');
   const content = Buffer.from('BUSYBOXBYTES');
-  const sha = crypto.createHash('sha256').update(content).digest('hex');
+  const pin = crypto.createHash('sha256').update(content).digest('hex');
+  const base = {
+    readFileSync(p) {
+      if (p === PIN_FILE) return JSON.stringify({ busybox: pin, 'setup.sh': 'aa' });
+      const e = new Error('nf'); e.code = 'ENOENT'; throw e;
+    },
+    mkdirSync() {}, writeFileSync() {}, renameSync() {},
+  };
+  return { content, pin, fs: { ...base, ...extra } };
+}
+
+test('sandbox-asset-ensure rejects an unknown name and an un-pinned hash', async () => {
+  const { pin, fs: fsm } = pinnedFs();
+  await assert.rejects(helper.sandboxAssetEnsure({ name: '../x', sha256: 'a' }, { fs: fsm, pinFile: PIN_FILE }), /unknown sandbox asset/);
+  // a hash that is not the pinned one is refused even with matching content (R-01: no arbitrary bytes)
+  await assert.rejects(
+    helper.sandboxAssetEnsure({ name: 'busybox', sha256: 'deadbeef', contentB64: Buffer.from('x').toString('base64') }, { fs: fsm, pinFile: PIN_FILE }),
+    /not the pinned/,
+  );
+  // even when the forge CLAIMS the pinned hash, mismatched content is rejected
+  await assert.rejects(
+    helper.sandboxAssetEnsure({ name: 'busybox', sha256: pin, contentB64: Buffer.from('EVIL').toString('base64') }, { fs: fsm, pinFile: PIN_FILE }),
+    /does not match its pinned/,
+  );
+});
+
+test('sandbox-asset-ensure probes absent, then writes the pinned content atomically (tmp+rename)', async () => {
   const ops = [];
   let stored = null;
-  const fsm = {
-    readFileSync() { if (stored === null) { const e = new Error('nf'); e.code = 'ENOENT'; throw e; } return stored; },
+  const { content, pin, fs: fsm } = pinnedFs({
+    readFileSync(p) {
+      if (p === PIN_FILE) return JSON.stringify({ busybox: pin, 'setup.sh': 'aa' });
+      if (stored === null) { const e = new Error('nf'); e.code = 'ENOENT'; throw e; }
+      return stored;
+    },
     mkdirSync() { ops.push(['mkdir']); },
     writeFileSync(p, v) { ops.push(['write', p]); stored = v; },
     renameSync(a, b) { ops.push(['rename', b]); },
-  };
-  const probe = await helper.sandboxAssetEnsure({ name: 'busybox', sha256: sha }, { fs: fsm });
+  });
+  function pin2() { return require('crypto').createHash('sha256').update(content).digest('hex'); }
+  const sha = pin2();
+  const probe = await helper.sandboxAssetEnsure({ name: 'busybox', sha256: sha }, { fs: fsm, pinFile: PIN_FILE });
   assert.equal(probe.present, false);
-  const up = await helper.sandboxAssetEnsure({ name: 'busybox', sha256: sha, contentB64: content.toString('base64') }, { fs: fsm });
+  const up = await helper.sandboxAssetEnsure({ name: 'busybox', sha256: sha, contentB64: content.toString('base64') }, { fs: fsm, pinFile: PIN_FILE });
   assert.equal(up.wrote, true);
   assert.ok(ops.some((o) => o[0] === 'write' && /\.busybox\.tmp\./.test(o[1])));
   assert.ok(ops.some((o) => o[0] === 'rename' && /\/busybox$/.test(o[1])));
