@@ -269,12 +269,12 @@ test('A-01: when configured, SecurityOpt is pinned to the known instance profile
   const SECCOMP = JSON.stringify({ defaultAction: 'SCMP_ACT_ERRNO', syscalls: [{ names: ['read'], action: 'SCMP_ACT_ALLOW' }] });
   const opts = {
     allowedBindPrefixes: PREFIXES, allowedNetworks: ['redroid-forge-net-dev'],
-    expectedSeccomp: SECCOMP, expectedApparmor: 'redroid-forge-instance-setup',
+    expectedSeccomp: SECCOMP, expectedApparmor: 'redroid-forge-instance',
   };
   const create = (so) => policy.validateCreateSpec({ HostConfig: { SecurityOpt: so } }, opts).ok;
   // the real instance profile + apparmor + no-new-privileges passes (key order / whitespace tolerated)
   const reformatted = JSON.stringify(JSON.parse(SECCOMP), null, 2);
-  assert.equal(create([`seccomp=${reformatted}`, 'apparmor=redroid-forge-instance-setup', 'no-new-privileges:true']), true);
+  assert.equal(create([`seccomp=${reformatted}`, 'apparmor=redroid-forge-instance', 'no-new-privileges:true']), true);
   // a profile whose OWN default is permissive (the A-01 PoC) is refused even though it is not literally "unconfined"
   assert.equal(create([`seccomp=${JSON.stringify({ defaultAction: 'SCMP_ACT_ALLOW' })}`]), false);
   assert.equal(policy.seccompEquals(reformatted, SECCOMP), true);
@@ -309,7 +309,7 @@ test('wall: SecurityOpt that turns a profile off is refused; real profiles pass'
   for (const bad of ['seccomp=unconfined', 'apparmor=unconfined', 'label:disable', 'systempaths=unconfined', 'no-new-privileges:false']) {
     assert.equal(policy.securityOptWeakens(bad), true, bad);
   }
-  for (const ok of ['seccomp={"defaultAction":"SCMP_ACT_ERRNO"}', 'apparmor=redroid-forge-instance-setup', 'no-new-privileges:true']) {
+  for (const ok of ['seccomp={"defaultAction":"SCMP_ACT_ERRNO"}', 'apparmor=redroid-forge-instance', 'no-new-privileges:true']) {
     assert.equal(policy.securityOptWeakens(ok), false, ok);
   }
 });

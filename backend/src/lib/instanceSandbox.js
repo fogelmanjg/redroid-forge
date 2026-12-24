@@ -67,7 +67,6 @@ const CAPS = [
   'SYS_ADMIN', 'SYS_NICE', 'SYS_PTRACE', 'SYS_RESOURCE', 'WAKE_ALARM',
 ];
 
-const PROFILE_SETUP = 'redroid-forge-instance-setup';
 const PROFILE_STRICT = 'redroid-forge-instance';
 const SECCOMP_FILE = 'redroid-forge-instance.seccomp.json';
 // GHSA-qv26/c486 structural fix: the instance no longer runs the old setup.sh under the weak
@@ -230,7 +229,7 @@ function assetBinds({ assetDirHost = ASSET_DIR_HOST, payloadDir = null } = {}) {
 }
 
 module.exports = {
-  CAPS, PROFILE_SETUP, PROFILE_STRICT, SECCOMP_FILE, REQUIRED_BOOT_ARGS,
+  CAPS, PROFILE_STRICT, SECCOMP_FILE, REQUIRED_BOOT_ARGS,
   WAITINIT_FILE, PREPARE_FILE, C_BUSYBOX, C_WAITINIT, C_PAYLOAD,
   ASSET_DIR, ASSET_DIR_HOST, BUSYBOX_HOST, BUSYBOX_IMAGE_SRC,
   sliceName, securityOpt, hostConfig, entrypoint, wrapCmd, assetBinds,

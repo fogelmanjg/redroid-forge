@@ -29,7 +29,7 @@ const net = require('net');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 // Pure functions only (slicePath, limitValues) -- same code the forge and its tests use, so the
 // slice path and the cgroup-v2 values can never drift between the two sides.
 const instanceCgroup = require('../backend/src/lib/instanceCgroup');
@@ -84,10 +84,11 @@ const MEMINFO_DIR = process.env.REDROID_FORGE_HELPER_MEMINFO_DIR || '/run/redroi
 const SANDBOX_ID_RE = /^[0-9a-f]{6,32}$/;           // hex, no dashes (instanceCgroup.slicePath relies on it)
 const CPUSET_RE = /^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$/;
 const MEMORY_MB_MAX = 131072;                        // 128 GiB ceiling -- a sane upper bound, not a policy
-const APPARMOR_PROFILES = ['redroid-forge-instance-setup', 'redroid-forge-instance'];
+// Since 1.6.16 there is a single profile: the instance enters directly under the strict profile and the
+// helper prepares the mounts from outside; the old weak redroid-forge-instance-setup profile is gone.
+const APPARMOR_PROFILES = ['redroid-forge-instance'];
 const APPARMOR_FILES = { // profile name -> the ONLY file this helper will load it from
   'redroid-forge-instance': 'redroid-forge-instance.apparmor',
-  'redroid-forge-instance-setup': 'redroid-forge-instance.apparmor', // both profiles live in one file
 };
 
 // #71: the ADB port range this helper is ALLOWED to manage, read from its OWN env (set on the
@@ -151,6 +152,27 @@ function execFileStdin(file, args, input, opts = {}) {
       if (err) { err.stderr = stderr; err.stdout = stdout; reject(err); } else resolve({ stdout, stderr });
     });
     cp.stdin.on('error', () => { /* child may exit before we finish writing; the exec callback reports it */ });
+    cp.stdin.end(input);
+  });
+}
+
+// Like execFileStdin but ALSO inherits a list of already-open fds into the child at positions 3,4,5…
+// (GHSA-vh59 O-02). sandbox-prepare opens the instance's namespace fds ONCE and enters via
+// nsenter --mount=/proc/self/fd/3 … -- so the ns the helper enters is pinned to those fds and immune
+// to the pid being reused between the inspect and the nsenter. The stdio array maps extraFds[i] -> the
+// child's fd 3+i (node dup2's them, clearing cloexec on the child's copies).
+function spawnStdinFds(file, args, input, extraFds = [], opts = {}) {
+  return new Promise((resolve, reject) => {
+    const cp = spawn(file, args, { stdio: ['pipe', 'pipe', 'pipe', ...extraFds], ...opts });
+    let stdout = '', stderr = '';
+    cp.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    cp.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    cp.on('error', reject);
+    cp.on('close', (code) => {
+      if (code === 0) resolve({ stdout, stderr });
+      else { const e = new Error(`${file} exited with code ${code}`); e.stdout = stdout; e.stderr = stderr; reject(e); }
+    });
+    cp.stdin.on('error', () => { /* child may exit before we finish writing; close reports it */ });
     cp.stdin.end(input);
   });
 }
@@ -546,7 +568,7 @@ const PREPARED = new Set();
 async function sandboxPrepare(req, deps = {}) {
   const io = deps.fs || fs;
   const run = deps.run || execFileAsync;
-  const runStdin = deps.runStdin || execFileStdin;
+  const runFds = deps.runFds || spawnStdinFds;
   const cid = req && req.containerId;
   if (typeof cid !== 'string' || !CONTAINER_NAME_OR_ID_RE.test(cid)) {
     throw Object.assign(new Error(`invalid containerId ${JSON.stringify(cid)}`), { code: 'SANDBOX_BAD_REQUEST' });
@@ -569,38 +591,55 @@ async function sandboxPrepare(req, deps = {}) {
   if (!c.State || !c.State.Running || !Number.isInteger(pid) || pid <= 1) {
     throw Object.assign(new Error(`container ${cid} is not running (pid ${JSON.stringify(pid)})`), { code: 'SANDBOX_BAD_REQUEST' });
   }
-  // O-02 -- PID-reuse TOCTOU guard. `docker inspect` gave us State.Pid, but between that read and the
-  // nsenter below the pid could be freed (PID1 exits) and reused by a host process; nsenter -t would
-  // then enter the WRONG process's namespaces and run the mount script there as root. Verify the pid
-  // still belongs to THIS container by its cgroup (the daemon-assigned full Id appears in the cgroup
-  // path): a host process that stole the pid is not in the container's cgroup. Read right before the
-  // nsenter to keep the window minimal.
+  // O-02 -- PID-reuse TOCTOU. `docker inspect` gave us State.Pid, but between that read and the nsenter
+  // the pid could be freed (PID1 exits) and reused by a host process; entering by `-t <pid>` would then
+  // land in the WRONG process's namespaces and run the mount script there as root. Fix: open the
+  // instance's namespace fds ONCE now (by /proc/<pid>/ns/*); a held fd refers to that exact ns instance
+  // forever, so a later pid reuse cannot redirect us. We then enter via nsenter --mount=/proc/self/fd/3
+  // … (the fds inherited into the child), never by pid. Opening by path still races a reuse that happens
+  // before this open, so right after we verify (below) that pid <pid> really is this container.
   const fullId = c.Id || cid;
-  let cgroup = '';
-  try { cgroup = io.readFileSync(`/proc/${pid}/cgroup`, 'utf8'); }
-  catch (e) { throw Object.assign(new Error(`cannot read /proc/${pid}/cgroup for ${cid}: ${e.message}`), { code: 'SANDBOX_BAD_REQUEST' }); }
-  if (!fullId || !cgroup.includes(fullId)) {
-    throw Object.assign(new Error(`refusing sandbox-prepare: pid ${pid} is not in container ${cid}'s cgroup (pid reuse?)`), { code: 'SANDBOX_BAD_REQUEST' });
-  }
-  // C-01 once-guard: refuse a second prepare for this boot (see PREPARED above).
-  const preparedSet = deps.preparedSet || PREPARED;
-  const bootKey = `${fullId}:${(c.State && c.State.StartedAt) || ''}`;
-  if (preparedSet.has(bootKey)) {
-    throw Object.assign(new Error(`refusing sandbox-prepare: ${cid} already prepared this boot`), { code: 'SANDBOX_ALREADY_PREPARED' });
-  }
-  // The trusted script: the helper's OWN root-owned copy, never the container's bind.
-  const scriptPath = path.join(APPARMOR_DIR, instanceSandbox.PREPARE_FILE);
-  let script;
-  try { script = io.readFileSync(scriptPath, 'utf8'); }
-  catch (e) { throw new Error(`sandbox-prepare.sh not readable at ${scriptPath}: ${e.message}`); }
-  // Run inside the container's namespaces via the in-container pinned busybox, script on stdin.
-  const nsArgs = ['-t', String(pid), '-m', '-p', '-C', '--', instanceSandbox.C_BUSYBOX, 'sh'];
+  const openSync = io.openSync ? io.openSync.bind(io) : fs.openSync;
+  const closeSync = io.closeSync ? io.closeSync.bind(io) : fs.closeSync;
+  let nsFds;
   try {
-    const { stderr } = await runStdin('nsenter', nsArgs, script);
-    preparedSet.add(bootKey);
-    return { prepared: true, pid, stderr: (stderr || '').trim().slice(-2000) };
+    nsFds = ['mnt', 'pid', 'cgroup'].map((n) => openSync(`/proc/${pid}/ns/${n}`, 'r'));
   } catch (e) {
-    throw new Error(`sandbox-prepare nsenter failed for ${cid} (pid ${pid}): ${e.message}${e.stderr ? ` -- ${String(e.stderr).trim().slice(-2000)}` : ''}`);
+    throw Object.assign(new Error(`cannot open namespace fds for ${cid} (pid ${pid}): ${e.message}`), { code: 'SANDBOX_BAD_REQUEST' });
+  }
+  try {
+    // Verify, AFTER pinning the fds, that pid <pid> is this container: the daemon-assigned full Id
+    // appears in the pid's cgroup path. A host process that stole the pid is not in the container's
+    // cgroup -> refuse. If a reuse happened before the open above, this read sees the wrong cgroup too.
+    let cgroup = '';
+    try { cgroup = io.readFileSync(`/proc/${pid}/cgroup`, 'utf8'); }
+    catch (e) { throw Object.assign(new Error(`cannot read /proc/${pid}/cgroup for ${cid}: ${e.message}`), { code: 'SANDBOX_BAD_REQUEST' }); }
+    if (!fullId || !cgroup.includes(fullId)) {
+      throw Object.assign(new Error(`refusing sandbox-prepare: pid ${pid} is not in container ${cid}'s cgroup (pid reuse?)`), { code: 'SANDBOX_BAD_REQUEST' });
+    }
+    // C-01 once-guard: refuse a second prepare for this boot (see PREPARED above).
+    const preparedSet = deps.preparedSet || PREPARED;
+    const bootKey = `${fullId}:${(c.State && c.State.StartedAt) || ''}`;
+    if (preparedSet.has(bootKey)) {
+      throw Object.assign(new Error(`refusing sandbox-prepare: ${cid} already prepared this boot`), { code: 'SANDBOX_ALREADY_PREPARED' });
+    }
+    // The trusted script: the helper's OWN root-owned copy, never the container's bind.
+    const scriptPath = path.join(APPARMOR_DIR, instanceSandbox.PREPARE_FILE);
+    let script;
+    try { script = io.readFileSync(scriptPath, 'utf8'); }
+    catch (e) { throw new Error(`sandbox-prepare.sh not readable at ${scriptPath}: ${e.message}`); }
+    // Enter via the HELD ns fds (passed as fd 3/4/5 -> /proc/self/fd/3…), not `-t <pid>` -- pid-reuse
+    // proof. The script goes to the in-container pinned busybox on stdin.
+    const nsArgs = ['--mount=/proc/self/fd/3', '--pid=/proc/self/fd/4', '--cgroup=/proc/self/fd/5', '--', instanceSandbox.C_BUSYBOX, 'sh'];
+    try {
+      const { stderr } = await runFds('nsenter', nsArgs, script, nsFds);
+      preparedSet.add(bootKey);
+      return { prepared: true, pid, stderr: (stderr || '').trim().slice(-2000) };
+    } catch (e) {
+      throw new Error(`sandbox-prepare nsenter failed for ${cid} (pid ${pid}): ${e.message}${e.stderr ? ` -- ${String(e.stderr).trim().slice(-2000)}` : ''}`);
+    }
+  } finally {
+    for (const fd of nsFds) { try { closeSync(fd); } catch { /* noop */ } }
   }
 }
 

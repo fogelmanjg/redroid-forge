@@ -62,10 +62,12 @@ test('#81 apply-limits rejects an out-of-range cpus', async () => {
   await assert.rejects(helper.applyLimits({ sandboxId: 'cab6963b', cpus: '2' }, { writeFile: async () => {} }), /cpus/); // must be a number, not a string
 });
 
-test('load-apparmor runs apparmor_parser -r on the profile file and reports both profiles', async () => {
+test('load-apparmor runs apparmor_parser -r on the profile file and reports the strict profile', async () => {
   const calls = [];
   const res = await helper.loadApparmor({}, { run: async (file, args) => { calls.push([file, args]); } });
   assert.deepEqual(res.loaded, helper.APPARMOR_PROFILES);
+  // since 1.6.16 there is a single profile (the retired -setup profile is gone)
+  assert.deepEqual(res.loaded, ['redroid-forge-instance']);
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], 'apparmor_parser');
   assert.ok(calls[0][1].includes('-r'));
@@ -274,18 +276,24 @@ test('sandbox-asset-ensure probes absent, then writes the pinned content atomica
 // its own script, never the container's.
 const OWNED = { Id: 'abc123def4567890', State: { Running: true, Pid: 4242, StartedAt: '2026-12-24T17:00:00Z' }, Config: { Labels: { 'redroid-forge.owned': '1' } }, Name: '/redroid-x' };
 function prepareDeps(inspectJson, { scriptBytes = '#!/bin/sh\necho prep\n', cgroup, preparedSet } = {}) {
-  const calls = { run: [], stdin: [] };
+  const calls = { run: [], fds: [], opened: [], closed: [] };
   const id = (inspectJson && typeof inspectJson === 'object') ? inspectJson.Id : undefined;
   // O-02: the helper reads /proc/<pid>/cgroup and requires the container's full Id in it. Default to a
   // cgroup that contains the Id (happy path); a test can override `cgroup` to simulate pid reuse.
   const cgroupContent = cgroup != null ? cgroup : `0::/system.slice/docker-${id || 'x'}.scope\n`;
+  let nextFd = 100;
   return {
     calls,
     deps: {
       ownerId: '', namePrefixes: [], preparedSet,
-      fs: { readFileSync: (p) => (String(p).includes('/cgroup') ? cgroupContent : scriptBytes) },
+      fs: {
+        readFileSync: (p) => (String(p).includes('/cgroup') ? cgroupContent : scriptBytes),
+        // O-02: the helper opens the instance's ns fds once and enters via /proc/self/fd/N.
+        openSync: (p) => { const fd = nextFd++; calls.opened.push([p, fd]); return fd; },
+        closeSync: (fd) => { calls.closed.push(fd); },
+      },
       run: async (file, args) => { calls.run.push([file, ...args]); return typeof inspectJson === 'string' ? inspectJson : JSON.stringify(inspectJson); },
-      runStdin: async (file, args, input) => { calls.stdin.push({ file, args, input }); return { stdout: '', stderr: '' }; },
+      runFds: async (file, args, input, fds) => { calls.fds.push({ file, args, input, fds }); return { stdout: '', stderr: '' }; },
     },
   };
 }
@@ -295,28 +303,28 @@ test('sandbox-prepare refuses an invalid containerId (no docker/nsenter call)', 
   await assert.rejects(helper.sandboxPrepare({ containerId: 'bad id with spaces' }, deps), /invalid containerId/);
   await assert.rejects(helper.sandboxPrepare({ containerId: '../etc' }, deps), /invalid containerId/);
   assert.deepEqual(calls.run, []);
-  assert.deepEqual(calls.stdin, []);
+  assert.deepEqual(calls.fds, []);
 });
 
 test('sandbox-prepare refuses a container that is not owned by this forge (no nsenter)', async () => {
   const notOwned = { State: { Running: true, Pid: 5 }, Config: { Labels: {} }, Name: '/someone-else' };
   const { deps, calls } = prepareDeps(notOwned);
   await assert.rejects(helper.sandboxPrepare({ containerId: 'redroid-x' }, deps), /not owned by this forge/);
-  assert.equal(calls.stdin.length, 0, 'must not nsenter a non-owned container');
+  assert.equal(calls.fds.length, 0, 'must not nsenter a non-owned container');
 });
 
 test('sandbox-prepare refuses a container with a mismatched owner id (no nsenter)', async () => {
   const otherOwner = { State: { Running: true, Pid: 5 }, Config: { Labels: { 'redroid-forge.owned': '1', 'redroid-forge.owner': 'other' } }, Name: '/redroid-x' };
   const { deps, calls } = prepareDeps(otherOwner);
   await assert.rejects(helper.sandboxPrepare({ containerId: 'redroid-x' }, { ...deps, ownerId: 'mine' }), /not owned by this forge/);
-  assert.equal(calls.stdin.length, 0);
+  assert.equal(calls.fds.length, 0);
 });
 
 test('sandbox-prepare refuses a container that is not running (no nsenter)', async () => {
   const stopped = { State: { Running: false, Pid: 0 }, Config: { Labels: { 'redroid-forge.owned': '1' } }, Name: '/redroid-x' };
   const { deps, calls } = prepareDeps(stopped);
   await assert.rejects(helper.sandboxPrepare({ containerId: 'redroid-x' }, deps), /not running/);
-  assert.equal(calls.stdin.length, 0);
+  assert.equal(calls.fds.length, 0);
 });
 
 test('sandbox-prepare nsenters the instance ns and feeds the TRUSTED script to the in-container busybox', async () => {
@@ -326,20 +334,26 @@ test('sandbox-prepare nsenters the instance ns and feeds the TRUSTED script to t
   assert.equal(r.pid, 4242);
   // ownership was checked via a single docker inspect
   assert.deepEqual(calls.run[0], ['docker', 'inspect', 'redroid-x']);
-  // exactly one nsenter, into mount/pid/cgroup ns of pid 4242, running the in-container pinned busybox
-  assert.equal(calls.stdin.length, 1);
-  const { file, args, input } = calls.stdin[0];
+  // O-02: it opened the three ns fds of pid 4242 (held, so pid reuse cannot redirect the entry)...
+  assert.deepEqual(calls.opened.map((o) => o[0]), ['/proc/4242/ns/mnt', '/proc/4242/ns/pid', '/proc/4242/ns/cgroup']);
+  const openedFds = calls.opened.map((o) => o[1]);
+  // exactly one nsenter, entering via the HELD fds (/proc/self/fd/3…), not `-t <pid>`
+  assert.equal(calls.fds.length, 1);
+  const { file, args, input, fds } = calls.fds[0];
   assert.equal(file, 'nsenter');
-  assert.deepEqual(args, ['-t', '4242', '-m', '-p', '-C', '--', '/.redroid-forge/busybox', 'sh']);
+  assert.deepEqual(args, ['--mount=/proc/self/fd/3', '--pid=/proc/self/fd/4', '--cgroup=/proc/self/fd/5', '--', '/.redroid-forge/busybox', 'sh']);
+  assert.deepEqual(fds, openedFds, 'the held ns fds are passed to the child for /proc/self/fd/3..5');
   // the script fed on stdin is the helper's OWN trusted copy, not anything from the container
   assert.equal(input, 'TRUSTED-PREPARE-SCRIPT');
+  // the fds are closed afterwards (finally)
+  assert.deepEqual(calls.closed.sort(), openedFds.slice().sort());
 });
 
 test('sandbox-prepare refuses when the pid is not in the container cgroup (O-02 pid reuse, no nsenter)', async () => {
   // docker inspect says pid 4242, but /proc/4242/cgroup belongs to some other (host) process now.
   const { deps, calls } = prepareDeps(OWNED, { cgroup: '0::/system.slice/sshd.service\n' });
   await assert.rejects(helper.sandboxPrepare({ containerId: 'redroid-x' }, deps), /not in container .* cgroup \(pid reuse\?\)/);
-  assert.equal(calls.stdin.length, 0, 'must not nsenter when the pid no longer belongs to the container');
+  assert.equal(calls.fds.length, 0, 'must not nsenter when the pid no longer belongs to the container');
 });
 
 test('sandbox-prepare is a once-guard per boot: a second prepare is refused without re-nsentering (C-01)', async () => {
@@ -347,10 +361,10 @@ test('sandbox-prepare is a once-guard per boot: a second prepare is refused with
   const { deps, calls } = prepareDeps(OWNED, { preparedSet: set });
   const r1 = await helper.sandboxPrepare({ containerId: 'redroid-x' }, deps);
   assert.equal(r1.prepared, true);
-  assert.equal(calls.stdin.length, 1);
+  assert.equal(calls.fds.length, 1);
   // second call, same boot (same Id + StartedAt) -> refused, no second nsenter
   await assert.rejects(helper.sandboxPrepare({ containerId: 'redroid-x' }, deps), /already prepared this boot/);
-  assert.equal(calls.stdin.length, 1, 'the re-invocation must not run the in-container binary again');
+  assert.equal(calls.fds.length, 1, 'the re-invocation must not run the in-container binary again');
 });
 
 test('sandbox-prepare allows a real re-prepare after a restart (new StartedAt)', async () => {
@@ -362,5 +376,5 @@ test('sandbox-prepare allows a real re-prepare after a restart (new StartedAt)',
   const { deps: deps2, calls: calls2 } = prepareDeps(rebooted, { preparedSet: set });
   const r2 = await helper.sandboxPrepare({ containerId: 'redroid-x' }, deps2);
   assert.equal(r2.prepared, true);
-  assert.equal(calls2.stdin.length, 1, 'a genuine re-prepare after restart must proceed');
+  assert.equal(calls2.fds.length, 1, 'a genuine re-prepare after restart must proceed');
 });
