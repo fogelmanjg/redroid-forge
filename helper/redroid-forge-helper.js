@@ -601,10 +601,13 @@ async function sandboxPrepare(req, deps = {}) {
   const fullId = c.Id || cid;
   const openSync = io.openSync ? io.openSync.bind(io) : fs.openSync;
   const closeSync = io.closeSync ? io.closeSync.bind(io) : fs.closeSync;
-  let nsFds;
+  // Open incrementally into a pre-declared array so a failure on the 2nd/3rd open still closes the fds
+  // already opened (the `finally` below only runs for the main block).
+  const nsFds = [];
   try {
-    nsFds = ['mnt', 'pid', 'cgroup'].map((n) => openSync(`/proc/${pid}/ns/${n}`, 'r'));
+    for (const n of ['mnt', 'pid', 'cgroup']) nsFds.push(openSync(`/proc/${pid}/ns/${n}`, 'r'));
   } catch (e) {
+    for (const fd of nsFds) { try { closeSync(fd); } catch { /* noop */ } }
     throw Object.assign(new Error(`cannot open namespace fds for ${cid} (pid ${pid}): ${e.message}`), { code: 'SANDBOX_BAD_REQUEST' });
   }
   try {
