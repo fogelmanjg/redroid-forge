@@ -26,6 +26,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.18] - 2026-12-24
+
+### Security
+- **The hardened helper starts on a fresh clone (GHSA-3ch8 L-01).** `install-helper.sh` lists `backend/data/self-update` in the systemd unit's `ReadWritePaths`, but a clean checkout ships only `backend/data/.gitkeep`, so the directory was missing and — with `ProtectSystem=strict` — systemd refused to start the unit (`status=226/NAMESPACE`), crash-looping the helper. The secure default never came up out of the box, which pushes an operator toward the easy privileged (root-equivalent) fallback; so although it is fail-closed and not a host escape, it weakened the posture. The installer now creates the directory and gives it the forge data dir's owner (it is shared: the forge writes `running.json` and reads the logs, the helper writes the `.log`). Found in the live-install phase on a fresh Debian trixie clone; verified by reproducing the crash-loop and confirming the fixed installer brings the helper up.
+- **`sandbox-prepare` enters the instance by held namespace fds, not by pid (GHSA-3ch8 O-02).** The helper resolved `State.Pid` from `docker inspect` and then entered with `nsenter -t <pid>`, which re-resolved the pid at `nsenter` time — a sub-millisecond window in which the pid could be freed and reused by a host process, so the helper would enter the wrong namespaces. It now opens the instance's namespace fds once (`/proc/<pid>/ns/{mnt,pid,cgroup}`), verifies the pid still belongs to the container by cgroup after pinning them, and enters via `nsenter --mount=/proc/self/fd/… ` with those fds inherited into the child. A held ns fd refers to that exact namespace instance regardless of later pid reuse, so the entry target can no longer be swapped.
+
+### Changed
+- Removed the retired `redroid-forge-instance-setup` AppArmor profile from the helper's profile lists and the `PROFILE_SETUP` export (GHSA-3ch8 O-04, cosmetic). The `.apparmor` file dropped that profile in 1.6.17; this clears the last references so a reader does not have to double-check why a now-undefined profile is still named.
+
+### Notes
+- Residuals disclosed in the v1.6.17 audit and deliberately accepted: the once-guard is in-memory (a helper restart resets it — the AppArmor immutability, not the guard, is the barrier), and the ext4 parser remains reachable (the minimal kernel surface apexd's APEX images and `/data` require; an inherited kernel surface, not a forge defect).
+
 ## [1.6.17] - 2026-12-24
 
 ### Security
