@@ -333,6 +333,11 @@ const DEVICE_ALLOW_PREFIXES = Object.freeze(['/dev/dri/', '/dev/dma_heap/']);
 // number or `*`. Configurable because a host's binderfs major can differ from 238.
 const DEFAULT_ALLOWED_DEVICE_MAJORS = Object.freeze([7, 10, 238]);
 const DEVICE_CGROUP_RULE_RE = /^([cb]) (\d+):(\d+|\*) ([rwm]+)$/;
+// A `*` minor is safe only for majors that are a single dedicated class: loop (block 7) and binderfs
+// (char 238). Char major 10 is the whole misc class (kvm 10:232, fuse, uinput, vhost, mapper/control)
+// -- `c 10:* rwm` + CAP_MKNOD lets an instance mknod and reach any of those (GHSA-9xp8 M-01), so a
+// major-10 rule must name an exact minor. Legacy binder on misc (10) therefore needs explicit minors.
+const WILDCARD_MINOR_MAJORS = Object.freeze([7, 238]);
 
 // NetworkMode: block only the two modes that break the container boundary -- `host` (shares the
 // host's network namespace) and `container:<id>`/`ns:<path>` (joins another's). bridge / none /
@@ -382,7 +387,11 @@ function seccompEquals(a, b) {
 // apparmor the known profile name, no-new-privileges only true. Any other SecurityOpt (an unknown
 // key, a different profile) is refused. Returns an error string or null. Only called when at least
 // one expected value is configured; the unconfined denylist (securityOptWeakens) is the floor below.
-function securityOptError(opt, { expectedSeccomp = null, expectedApparmor = null } = {}) {
+// `requireProfilePin` (R-01 / GHSA-9xp8): in walled mode the proxy MUST be able to pin the profile.
+// If the trusted profile could not be loaded (`expected*` is null), a custom seccomp/apparmor cannot
+// be verified -- so we fail CLOSED (refuse it) instead of silently accepting it, rather than let the
+// by-value check degrade back to the unconfined denylist. A loud, safe failure the operator fixes.
+function securityOptError(opt, { expectedSeccomp = null, expectedApparmor = null, requireProfilePin = false } = {}) {
   const raw = String(opt);
   const eq = raw.indexOf('=');
   const co = raw.indexOf(':');
@@ -393,11 +402,15 @@ function securityOptError(opt, { expectedSeccomp = null, expectedApparmor = null
     return /^(true|1)$/i.test(val.trim()) ? null : 'SecurityOpt no-new-privileges must be true';
   }
   if (key === 'seccomp') {
-    if (expectedSeccomp == null) return null;
+    if (expectedSeccomp == null) {
+      return requireProfilePin ? 'SecurityOpt seccomp cannot be verified: the expected instance profile is unavailable (failing closed)' : null;
+    }
     return seccompEquals(val, expectedSeccomp) ? null : 'SecurityOpt seccomp is not the expected instance profile';
   }
   if (key === 'apparmor') {
-    if (expectedApparmor == null) return null;
+    if (expectedApparmor == null) {
+      return requireProfilePin ? 'SecurityOpt apparmor cannot be verified: the expected instance profile is unavailable (failing closed)' : null;
+    }
     return val.trim() === String(expectedApparmor).trim() ? null : `SecurityOpt apparmor ${JSON.stringify(val.slice(0, 40))} is not the expected profile`;
   }
   return `SecurityOpt ${JSON.stringify(raw.slice(0, 40))} is not allowed`;
@@ -417,7 +430,11 @@ function deviceHostPathAllowed(p) {
 function deviceCgroupRuleAllowed(rule, allowedMajors = DEFAULT_ALLOWED_DEVICE_MAJORS) {
   const m = DEVICE_CGROUP_RULE_RE.exec(String(rule || '').trim());
   if (!m) return false;
-  return allowedMajors.includes(Number(m[2]));
+  const major = Number(m[2]);
+  if (!allowedMajors.includes(major)) return false;
+  // A `*` minor is only allowed for a single-class major (loop, binderfs); never for misc (10).
+  if (m[3] === '*' && !WILDCARD_MINOR_MAJORS.includes(major)) return false;
+  return true;
 }
 
 // Validate a `POST /containers/create` body against the allowlist. `allowedBindPrefixes` are
@@ -426,7 +443,7 @@ function deviceCgroupRuleAllowed(rule, allowedMajors = DEFAULT_ALLOWED_DEVICE_MA
 // { ok, errors, body } where body has the ownership label forced on (the forge cannot create an
 // unlabelled container to dodge scoping). The one thing never negotiable: no privileged container,
 // no host namespace, no docker-socket bind -- the wall.
-function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allowedDeviceMajors = DEFAULT_ALLOWED_DEVICE_MAJORS, allowedNetworks = [], expectedSeccomp = null, expectedApparmor = null } = {}) {
+function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allowedDeviceMajors = DEFAULT_ALLOWED_DEVICE_MAJORS, allowedNetworks = [], expectedSeccomp = null, expectedApparmor = null, requireProfilePin = false } = {}) {
   const errors = [];
   const spec = body && typeof body === 'object' ? body : {};
   const host = spec.HostConfig && typeof spec.HostConfig === 'object' ? spec.HostConfig : {};
@@ -471,8 +488,8 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
       errors.push(`SecurityOpt ${JSON.stringify(String(opt).slice(0, 32))} weakens confinement and is not allowed`);
       continue;
     }
-    if (expectedSeccomp != null || expectedApparmor != null) {
-      const e = securityOptError(opt, { expectedSeccomp, expectedApparmor });
+    if (expectedSeccomp != null || expectedApparmor != null || requireProfilePin) {
+      const e = securityOptError(opt, { expectedSeccomp, expectedApparmor, requireProfilePin });
       if (e) errors.push(e);
     }
   }

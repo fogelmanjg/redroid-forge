@@ -510,17 +510,19 @@ function startDockerProxy() {
   // assets dir (the same read-only, git-/image-provided backend/assets/instance-sandbox the helper
   // loads the AppArmor profiles from), NOT the runtime-materialised sandbox-assets dir -- that one is
   // forge-writable, so pinning to it would let a compromised forge rewrite both the profile it sends
-  // AND the baseline, defeating the pin. If unreadable the pin degrades to the unconfined denylist
-  // (safe, just weaker) -- say so.
+  // AND the baseline, defeating the pin. The proxy IS the walled posture, so it runs with
+  // requireProfilePin=true: if this profile is unreadable the proxy FAILS CLOSED (refuses a custom
+  // seccomp/apparmor it cannot verify) rather than degrade to the unconfined denylist (GHSA-9xp8
+  // R-01). That stops instance creates until the operator fixes it -- a loud, safe failure.
   const expectedApparmor = process.env.REDROID_FORGE_INSTANCE_APPARMOR_PROFILE || instanceSandbox.PROFILE_SETUP;
   let expectedSeccomp = null;
   const trustedAssetsDir = process.env.REDROID_FORGE_HELPER_APPARMOR_DIR;
   if (trustedAssetsDir) {
     try { expectedSeccomp = fs.readFileSync(path.join(trustedAssetsDir, instanceSandbox.SECCOMP_FILE), 'utf8'); }
-    catch { /* fall through to the warning */ }
+    catch { /* fall through to the error */ }
   }
   if (!expectedSeccomp) {
-    log('docker-proxy: instance seccomp profile not readable -- SecurityOpt seccomp is NOT pinned (check REDROID_FORGE_HELPER_APPARMOR_DIR holds the instance assets)');
+    log('docker-proxy: ERROR instance seccomp profile not readable -- FAILING CLOSED: a custom SecurityOpt seccomp/apparmor will be refused, so instance creates will fail until REDROID_FORGE_HELPER_APPARMOR_DIR holds the instance assets');
   }
   const proxy = createDockerProxy({
     realSocketPath: process.env.REDROID_FORGE_DOCKER_REAL_SOCK || '/var/run/docker.sock',
@@ -534,6 +536,7 @@ function startDockerProxy() {
     allowedNetworks,
     expectedSeccomp,
     expectedApparmor,
+    requireProfilePin: true, // the proxy is the walled posture: never silently skip the profile pin
     log: (m) => log(`docker-proxy: ${m}`),
   });
   proxy.start()
@@ -548,4 +551,21 @@ module.exports = {
   helperAdbRange, hostIpv4s,
 };
 
-if (require.main === module) { startServer(); startDockerProxy(); }
+// GHSA-9xp8 R-02: the out-of-checkout relocation + hardened unit only exist when the helper was
+// installed with helper/install-helper.sh (which sets REDROID_FORGE_HELPER_INSTALL_DIR and runs the
+// code from a root-owned dir under ProtectSystem=strict). If we are running straight from the forge
+// checkout (a .git next to us) or without that env, the code root runs is forge-writable -- say so
+// loudly at startup so it is not a silent downgrade.
+function warnIfNotHardened() {
+  const installed = (process.env.REDROID_FORGE_HELPER_INSTALL_DIR || '').trim();
+  let inCheckout = false;
+  try { inCheckout = fs.existsSync(path.join(__dirname, '..', '.git')); } catch { /* ignore */ }
+  if (!installed || inCheckout) {
+    log('WARNING not installed via helper/install-helper.sh'
+      + (inCheckout ? ' (running from a git checkout -- the code root runs is forge-writable)' : '')
+      + (!installed ? ' (REDROID_FORGE_HELPER_INSTALL_DIR unset -- no out-of-checkout relocation / ProtectSystem)' : '')
+      + ' -- the walled-mode hardening (GHSA-7g32 A-03) is NOT in effect; install with install-helper.sh');
+  }
+}
+
+if (require.main === module) { warnIfNotHardened(); startServer(); startDockerProxy(); }

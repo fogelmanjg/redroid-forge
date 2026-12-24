@@ -495,3 +495,28 @@ test('regression: a legitimate unprivileged instance spec and a plain exec still
   assert.equal(policy.validateCreateSpec(legit, { allowedBindPrefixes: ['/dev', '/opt/redroid-forge'] }).ok, true);
   assert.equal(policy.validateExecSpec({ Cmd: ['sh'], AttachStdout: true, Privileged: false }).ok, true);
 });
+
+// GHSA-9xp8 R-01: in walled mode (requireProfilePin) the seccomp/apparmor pin must FAIL CLOSED when
+// the expected profile is unavailable, never silently accept a custom (unverifiable) profile.
+test('R-01: requireProfilePin fails closed on a custom seccomp when no expected profile is configured', () => {
+  const spec = { HostConfig: { SecurityOpt: ['seccomp={"defaultAction":"SCMP_ACT_ALLOW"}'] } };
+  // without the flag (non-walled / legacy): the old degrade-to-denylist behaviour, accepted
+  assert.equal(policy.validateCreateSpec(spec, { allowedBindPrefixes: ['/dev'] }).ok, true);
+  // walled, no expected profile loaded: refused
+  assert.equal(policy.validateCreateSpec(spec, { allowedBindPrefixes: ['/dev'], requireProfilePin: true }).ok, false);
+  // no-new-privileges is still fine under the flag
+  assert.equal(policy.validateCreateSpec({ HostConfig: { SecurityOpt: ['no-new-privileges:true'] } }, { allowedBindPrefixes: ['/dev'], requireProfilePin: true }).ok, true);
+  // with the expected profile present, a matching one passes even under the flag
+  const prof = '{"defaultAction":"SCMP_ACT_ERRNO"}';
+  assert.equal(policy.validateCreateSpec({ HostConfig: { SecurityOpt: [`seccomp=${prof}`] } }, { allowedBindPrefixes: ['/dev'], requireProfilePin: true, expectedSeccomp: prof }).ok, true);
+});
+
+// GHSA-9xp8 M-01: a `*` minor is only allowed for single-class majors (loop 7, binderfs 238), never
+// for misc (char 10): `c 10:* rwm` + CAP_MKNOD would reach kvm/fuse/uinput/vhost.
+test('M-01: a wildcard minor on misc major 10 is refused; exact minor ok; loop/binderfs wildcard ok', () => {
+  assert.equal(policy.deviceCgroupRuleAllowed('c 10:* rwm'), false);
+  assert.equal(policy.deviceCgroupRuleAllowed('c 10:54 rwm'), true);
+  assert.equal(policy.deviceCgroupRuleAllowed('c 238:* rmw'), true);
+  assert.equal(policy.deviceCgroupRuleAllowed('b 7:* rmw'), true);
+  assert.equal(policy.deviceCgroupRuleAllowed('c 1:* rwm'), false); // mem major never allowed anyway
+});
