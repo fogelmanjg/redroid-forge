@@ -59,7 +59,27 @@ MEMINFO_DIR="${MEMINFO_DIR:-/run/redroid-forge/meminfo}"
 # forge-writable backend/data subdirs -- a writable bind source is a TOCTOU-able symlink escape).
 # sandbox assets live in the helper's own install dir (wait-init.sh + sandbox-prepare.sh copied here, busybox uploaded by the
 # forge from its image via the sandbox-asset-ensure op); meminfo is MEMINFO_DIR under RuntimeDirectory.
-BIND_PREFIXES="/dev/binderfs/,${VAAPI_DIR},${INSTALL_DIR}/backend/assets/instance-sandbox,${MEMINFO_DIR}"
+# Binder bind sources (GHSA-h4xf L-02): binderfs hosts bind nodes under /dev/binderfs/ (one dir prefix
+# covers every slot). Legacy-binder hosts (e.g. Debian: binder_linux devices=binder,hwbinder,vndbinder --
+# see backend/src/lib/binder.js, which supports and documents this) bind /dev/binder{,N}, /dev/hwbinder{,N},
+# /dev/vndbinder{,N} directly under /dev. The proxy matches prefixes at a path boundary (a===prefix ||
+# a startsWith prefix+'/'), so a family prefix like /dev/binder does NOT cover /dev/binder1 -- and /dev is
+# too broad. So on a legacy host we ENUMERATE the actual binder nodes present and allow each exactly.
+# Detect legacy the same way binder.js does (no binderfs control node). Override with BINDER_BIND_PREFIXES.
+BINDER_BIND_PREFIXES="${BINDER_BIND_PREFIXES:-}"
+if [ -z "$BINDER_BIND_PREFIXES" ]; then
+  if [ -e /dev/binderfs/binder-control ]; then
+    BINDER_BIND_PREFIXES="/dev/binderfs/"
+  else
+    # legacy binder: add each existing node exactly (never a broad /dev). A later `devices=` extension
+    # needs a reboot anyway; re-run this installer afterwards to pick up the new nodes.
+    for _n in /dev/binder /dev/hwbinder /dev/vndbinder /dev/binder[0-9]* /dev/hwbinder[0-9]* /dev/vndbinder[0-9]*; do
+      [ -e "$_n" ] && BINDER_BIND_PREFIXES="${BINDER_BIND_PREFIXES:+$BINDER_BIND_PREFIXES,}$_n"
+    done
+    [ -n "$BINDER_BIND_PREFIXES" ] || echo "install-helper: WARNING no binder nodes found (/dev/binder*, /dev/binderfs) -- unprivileged instance creation will 403 until binder is set up (see backend/scripts/binder-devices.js)" >&2
+  fi
+fi
+BIND_PREFIXES="${BINDER_BIND_PREFIXES},${VAAPI_DIR},${INSTALL_DIR}/backend/assets/instance-sandbox,${MEMINFO_DIR}"
 
 echo "install-helper: SRC_DIR=$SRC_DIR -> INSTALL_DIR=$INSTALL_DIR (unit=$UNIT_NAME, owner=$OWNER_ID)"
 
