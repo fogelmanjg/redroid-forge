@@ -436,7 +436,7 @@ router.post('/', async (req, res) => {
     await binder.loadHostNodes(); // #71 piece 4: refresh the host legacy-binder snapshot (helper; no-op on binderfs)
     const slot = binder.nextFreeSlot({ inUse: await binder.slotsInUseOnHost(runtime.docker).catch(() => []) });
     const volumeName = `redroid-forge-${name}`;
-    const binds = [...(await binder.binderBinds(slot)), `${volumeName}:/data`, ...meminfoFix.prepareBinds(volumeName, resources.memoryMb)];
+    const binds = [...(await binder.binderBinds(slot)), `${volumeName}:/data`, ...(await meminfoFix.prepareBinds(volumeName, resources.memoryMb))];
 
     const cmd = [
       `androidboot.redroid_width=${display.width}`,
@@ -928,7 +928,7 @@ async function recreateUnprivilegedRuntime(instance) {
   const binds = [
     ...(await binder.binderBinds(instance.binderSlot)),
     `${instance.volumeName}:/data`,
-    ...meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb),
+    ...(await meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb)),
   ];
   const cmd = [
     `androidboot.redroid_width=${display.width}`,
@@ -1025,7 +1025,7 @@ async function recreatePrivilegedRuntime(instance) {
   const binds = [
     ...(await binder.binderBinds(instance.binderSlot)),
     `${instance.volumeName}:/data`,
-    ...meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb),
+    ...(await meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb)),
   ];
   const cmd = [
     `androidboot.redroid_width=${display.width}`,
@@ -1516,7 +1516,7 @@ router.post('/:id/display', async (req, res) => {
     const binds = [
       ...(await binder.binderBinds(instance.binderSlot)),
       `${instance.volumeName}:/data`,
-      ...meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb),
+      ...(await meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb)),
     ];
     const cmd = [
       `androidboot.redroid_width=${display.width}`,
@@ -2001,7 +2001,7 @@ router.delete('/:id', async (req, res) => {
     await releaseWifiFixes(instance);
     await runtime.remove(instance.containerId, { force: true });
     if (instance.volumeName) await runtime.removeVolume(instance.volumeName);
-    meminfoFix.cleanup(instance.volumeName);
+    await meminfoFix.cleanup(instance.volumeName);
     // #70: drop the instance's assembled /system overlay payload (arm-translation/gapps, hundreds
     // of MB). No-op for a privileged or payload-less instance.
     if (instance.sandboxId) unprivilegedLifecycle.cleanupPayload(instance.sandboxId);
@@ -2258,7 +2258,7 @@ function startVideoSessionTracker() {
     // not at the next meminfo tick.
     onOpenChange(instanceId, has) {
       videoMemory.setOpen(instanceId, has);
-      try { meminfoFix.refresh(instanceId); } catch { /* next tick */ }
+      meminfoFix.refresh(instanceId).catch(() => { /* next tick */ });
     },
   });
   tracker.start();

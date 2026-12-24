@@ -52,8 +52,18 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const store = require('./store');
 const videoMemory = require('./videoMemory');
+const meminfoContent = require('./meminfoContent');
+const forgeHelper = require('./forgeHelper');
 
 const execFileAsync = promisify(execFile);
+
+// GHSA-pwxr: in walled mode the meminfo dir is root-owned (not forge-writable) so a compromised
+// forge cannot plant a symlink in a bind source and win a TOCTOU race against Docker's mount-time
+// re-resolution. The forge then cannot write the file itself -- it renders the bytes (it still owns
+// the state the render needs: videoMemory sessions, the instance's cgroup) and the helper writes
+// them in the root-owned dir. Set by the walled compose/env; unset on-host and under `node --test`,
+// where the forge writes directly as before (no privilege boundary there to protect).
+const VIA_HELPER = /^(1|true|yes)$/i.test(process.env.REDROID_FORGE_MEMINFO_VIA_HELPER || '');
 
 // Unlike the other REDROID_FORGE_*_DIR vars that are genuinely optional (REDROID_HWENC_ARTIFACTS_DIR,
 // REDROID_FORGE_VIRTWIFI_KO_PATH), this one is NOT optional once redroid-forge itself runs in a
@@ -105,42 +115,23 @@ function hostFilePath(volumeName) {
   return path.join(DATA_DIR, volumeName, 'meminfo');
 }
 
-// Pure. Clamped so the fields stay internally consistent (free+cached <= total) even if a read
-// lands mid-update or a cgroup number is momentarily inconsistent -- cosmetic only, Android reads
-// a slightly-off snapshot for at most one tick (REFRESH_MS), never a nonsensical one.
-// #39: swapTotalKb/swapFreeKb = the swap the instance may use and how much of it is still free
-// (0/0 without swap, as before).
-function render({ totalKb, freeKb, cachedKb, swapTotalKb = 0, swapFreeKb = 0 }) {
-  const t = Math.max(0, Math.round(totalKb));
-  const st = Math.max(0, Math.round(swapTotalKb));
-  const sf = Math.max(0, Math.min(st, Math.round(swapFreeKb)));
-  const f = Math.max(0, Math.min(t, Math.round(freeKb)));
-  const c = Math.max(0, Math.min(t - f, Math.round(cachedKb)));
-  const avail = f + c;
-  const line = (label, kb) => `${label}:`.padEnd(16) + `${kb} kB\n`;
-  // Only the fields Android's boot-time/low-memory path actually consults -- a real
-  // /proc/meminfo has ~50 fields, the rest are not read anywhere in that path and would only be
-  // extra bytes to keep in sync on every tick.
-  return (
-    line('MemTotal', t)
-    + line('MemFree', f)
-    + line('MemAvailable', avail)
-    + line('Buffers', 0)
-    + line('Cached', c)
-    + line('SwapCached', 0)
-    + line('SwapTotal', st)
-    + line('SwapFree', sf)
-    + line('Dirty', 0)
-    + line('Shmem', 0)
-    + line('Slab', 0)
-    + line('VmallocTotal', t)
-  );
-}
+// render() moved to the shared pure lib meminfoContent.js (both the forge and the helper need it).
+const render = meminfoContent.render;
 
-function writeFile(volumeName, fields) {
+// Write the rendered meminfo for `volumeName`. In walled mode (VIA_HELPER) the forge hands the bytes
+// to the helper, which writes them in its root-owned meminfo dir (GHSA-pwxr: the bind source must
+// not be forge-writable); on-host/tests it writes directly as before. Either way returns the HOST
+// bind-source path (DATA_DIR/<vol>/meminfo), which both sides agree on because the walled compose
+// points DATA_DIR and the helper's meminfo root at the same host path.
+async function writeFile(volumeName, fields) {
+  const content = render(fields);
   const file = hostFilePath(volumeName);
+  if (VIA_HELPER) {
+    await forgeHelper.meminfoWrite(volumeName, content);
+    return file;
+  }
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, render(fields));
+  fs.writeFileSync(file, content);
   return file;
 }
 
@@ -149,12 +140,12 @@ function writeFile(volumeName, fields) {
 // (no bind added) when the instance has no memory cap: Android seeing the real host RAM is not
 // wrong when nothing is capping it below that, there is nothing to correct. `volumeName`, not
 // `name` -- see hostFilePath's own comment on why this has to be the immutable one.
-function prepareBinds(volumeName, memoryMb) {
+async function prepareBinds(volumeName, memoryMb) {
   if (!memoryMb) return [];
   const totalKb = memoryMb * 1024;
   // A freshly created container has ~0 used yet -- refresh() corrects this within REFRESH_MS of
   // the first tick once it is actually running.
-  const file = writeFile(volumeName, { totalKb, freeKb: totalKb, cachedKb: 0 });
+  const file = await writeFile(volumeName, { totalKb, freeKb: totalKb, cachedKb: 0 });
   // Onto IN_CONTAINER_SRC, not /proc/meminfo directly -- see the file comment on why the actual
   // /proc/meminfo bind has to happen later, post-boot (installRcTrigger).
   return [`${file}:${IN_CONTAINER_SRC}`];
@@ -261,7 +252,7 @@ function readMatch(file, re) {
 // POST /:id/resources, or a recreate (new containerId, same instanceId -- see
 // routes/instances.js's own comment on why `id` stays stable across one), is picked up on the
 // very next tick with no extra wiring at either of those call sites.
-function refresh(instanceId) {
+async function refresh(instanceId) {
   const instance = store.get(instanceId);
   if (!instance || !instance.memoryMb || !instance.containerId) return;
   const cg = cgroupPath(instance.containerId);
@@ -294,7 +285,7 @@ function refresh(instanceId) {
   });
   const swapTotalKb = (instance.swapMb || 0) * 1024;
   const swapUsedKb = swapTotalKb ? (readMatch(path.join(cg, 'memory.swap.current'), /^(\d+)/) || 0) / 1024 : 0;
-  writeFile(instance.volumeName, { totalKb, freeKb, cachedKb, swapTotalKb, swapFreeKb: swapTotalKb - swapUsedKb });
+  await writeFile(instance.volumeName, { totalKb, freeKb, cachedKb, swapTotalKb, swapFreeKb: swapTotalKb - swapUsedKb });
 }
 
 // Idempotent and safe to call on every create/start/restart/recreate, same style as
@@ -304,7 +295,7 @@ function scheduleRefresh(instance) {
   release(instance.id);
   if (!instance.memoryMb) return;
   timers.set(instance.id, setInterval(() => {
-    try { refresh(instance.id); } catch (e) { warn(`tick failed for ${instance.id}: ${e.message}`); }
+    refresh(instance.id).catch((e) => warn(`tick failed for ${instance.id}: ${e.message}`));
   }, REFRESH_MS));
 }
 
@@ -317,8 +308,14 @@ function release(instanceId) {
 }
 
 // Mirrors the instance's own volume removal on delete -- the generated file is derived state,
-// not something worth keeping around once the instance it was for is gone.
-function cleanup(volumeName) {
+// not something worth keeping around once the instance it was for is gone. In walled mode the dir
+// is the helper's (root-owned), so the helper removes it; never fails the delete.
+async function cleanup(volumeName) {
+  if (VIA_HELPER) {
+    try { await forgeHelper.meminfoCleanup(volumeName); }
+    catch (e) { warn(`cleanup via helper failed for ${volumeName}: ${e.message}`); }
+    return;
+  }
   fs.rmSync(path.join(DATA_DIR, volumeName), { recursive: true, force: true });
 }
 

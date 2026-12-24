@@ -128,6 +128,16 @@ async function ensureInstanceIsolation(networkName, selfContainer, opts = {}) {
   return request({ op: 'instance-isolation-ensure', networkName, selfContainer }, opts);
 }
 
+// GHSA-pwxr: write the instance's fake /proc/meminfo in the helper's root-owned meminfo dir (the
+// bind source, kept out of reach of the forge so no symlink can be planted there). The forge renders
+// the bytes; the helper re-validates the volume name and writes atomically.
+async function meminfoWrite(volumeName, content, opts = {}) {
+  return request({ op: 'meminfo-write', volumeName, content }, opts);
+}
+async function meminfoCleanup(volumeName, opts = {}) {
+  return request({ op: 'meminfo-cleanup', volumeName }, opts);
+}
+
 module.exports = {
   request, ping, applyLimits, loadApparmor, SOCKET_PATH,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
@@ -135,5 +145,5 @@ module.exports = {
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
   hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes, binderEnsureNodes,
   instanceHealthSnapshot, instanceKillHelpers, instanceRestartSystemServer,
-  ensureInstanceIsolation,
+  ensureInstanceIsolation, meminfoWrite, meminfoCleanup,
 };

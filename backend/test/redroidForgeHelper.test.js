@@ -169,3 +169,45 @@ test('helperAdbRange defaults to 5555-5595', () => {
     if (prev === undefined) delete process.env.REDROID_FORGE_HELPER_ADB_RANGE; else process.env.REDROID_FORGE_HELPER_ADB_RANGE = prev;
   }
 });
+
+// GHSA-pwxr: the helper writes the instance meminfo file (the forge no longer can -- its dir is
+// root-owned) so a compromised forge cannot plant a symlink in the bind source and win a TOCTOU.
+// The helper re-validates the volume name (never trusts the caller) and writes atomically.
+test('meminfo-write refuses a volume name that could escape the dir (no fs op happens)', async () => {
+  for (const bad of ['../etc', 'a/b', '', '.hidden', 'PathOnHo\u017ft', 'x'.repeat(200)]) {
+    const calls = [];
+    const mockFs = { mkdirSync: () => calls.push('m'), writeFileSync: () => calls.push('w'), renameSync: () => calls.push('r') };
+    await assert.rejects(helper.meminfoWrite({ volumeName: bad, content: 'x' }, { fs: mockFs }), /invalid meminfo volume/);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('meminfo-write refuses non-string or oversized content', async () => {
+  const mockFs = { mkdirSync() {}, writeFileSync() {}, renameSync() {} };
+  await assert.rejects(helper.meminfoWrite({ volumeName: 'redroid-forge-x', content: 123 }, { fs: mockFs }), /invalid meminfo content/);
+  await assert.rejects(helper.meminfoWrite({ volumeName: 'redroid-forge-x', content: 'a'.repeat(5000) }, { fs: mockFs }), /invalid meminfo content/);
+});
+
+test('meminfo-write writes to a tmp then renames onto the final file, under the meminfo dir', async () => {
+  const ops = [];
+  const mockFs = {
+    mkdirSync: (p) => ops.push(['mkdir', p]),
+    writeFileSync: (p, v) => ops.push(['write', p, v]),
+    renameSync: (a, b) => ops.push(['rename', a, b]),
+  };
+  const res = await helper.meminfoWrite({ volumeName: 'redroid-forge-cap', content: 'MemTotal: 1 kB\n' }, { fs: mockFs });
+  assert.match(res.path, /\/redroid-forge-cap\/meminfo$/);
+  assert.equal(ops[0][0], 'mkdir');
+  assert.match(ops[0][1], /\/redroid-forge-cap$/);
+  assert.equal(ops[1][0], 'write');
+  assert.match(ops[1][1], /\.meminfo\.tmp\./); // never writes the final name directly
+  assert.equal(ops[2][0], 'rename');
+  assert.match(ops[2][2], /\/meminfo$/); // atomic swap onto the final file
+});
+
+test('meminfo-cleanup refuses an unsafe name, else removes the vol dir', async () => {
+  await assert.rejects(helper.meminfoCleanup({ volumeName: '../../etc' }, { fs: { rmSync() {} } }), /invalid meminfo volume/);
+  const rm = [];
+  await helper.meminfoCleanup({ volumeName: 'redroid-forge-cap' }, { fs: { rmSync: (p) => rm.push(p) } });
+  assert.match(rm[0], /\/redroid-forge-cap$/);
+});

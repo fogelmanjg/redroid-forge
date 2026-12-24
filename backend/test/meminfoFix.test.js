@@ -21,7 +21,7 @@ const meminfoFix = require('../src/lib/meminfoFix');
 // eslint-disable-next-line global-require
 const store = require('../src/lib/store');
 
-function withFakeStore(fn) {
+async function withFakeStore(fn) {
   const fakeStore = new Map();
   const getRestore = store.get;
   const upsertRestore = store.upsert;
@@ -30,7 +30,7 @@ function withFakeStore(fn) {
   store.upsert = (instance) => { fakeStore.set(instance.id, instance); return instance; };
   store.remove = (id) => fakeStore.delete(id);
   try {
-    return fn(fakeStore);
+    return await fn(fakeStore);
   } finally {
     store.get = getRestore;
     store.upsert = upsertRestore;
@@ -58,14 +58,14 @@ test('render never goes negative on a momentarily inconsistent read', () => {
   assert.match(out, /MemFree:\s+0 kB/);
 });
 
-test('prepareBinds returns nothing for an instance with no memory cap', () => {
-  assert.deepStrictEqual(meminfoFix.prepareBinds('no-cap-instance', null), []);
-  assert.deepStrictEqual(meminfoFix.prepareBinds('no-cap-instance', undefined), []);
-  assert.deepStrictEqual(meminfoFix.prepareBinds('no-cap-instance', 0), []);
+test('prepareBinds returns nothing for an instance with no memory cap', async () => {
+  assert.deepStrictEqual(await meminfoFix.prepareBinds('no-cap-instance', null), []);
+  assert.deepStrictEqual(await meminfoFix.prepareBinds('no-cap-instance', undefined), []);
+  assert.deepStrictEqual(await meminfoFix.prepareBinds('no-cap-instance', 0), []);
 });
 
-test('prepareBinds writes the host file sized to the cap and binds it onto the stable in-container path', () => {
-  const binds = meminfoFix.prepareBinds('capped-instance', 4096);
+test('prepareBinds writes the host file sized to the cap and binds it onto the stable in-container path', async () => {
+  const binds = await meminfoFix.prepareBinds('capped-instance', 4096);
   assert.strictEqual(binds.length, 1);
   const [bind] = binds;
   // NOT bound directly onto /proc/meminfo -- see the file comment on why that bind alone gets
@@ -88,8 +88,8 @@ test('cgroupPath finds the systemd-driver layout, then the cgroupfs one, then ne
   assert.strictEqual(meminfoFix.cgroupPath('does-not-exist'), null);
 });
 
-test("refresh reads the container's real cgroup usage and rewrites the host file", () => {
-  withFakeStore(() => {
+test("refresh reads the container's real cgroup usage and rewrites the host file", async () => {
+  await withFakeStore(async () => {
     const containerId = 'refresh-container';
     const cg = path.join(cgroupRoot, 'docker', containerId);
     fs.mkdirSync(cg, { recursive: true });
@@ -98,9 +98,9 @@ test("refresh reads the container's real cgroup usage and rewrites the host file
 
     const instance = { id: 'inst-1', name: 'refresh-instance', volumeName: 'redroid-forge-refresh-instance', memoryMb: 4096, containerId };
     store.upsert(instance);
-    meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb);
+    await meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb);
 
-    meminfoFix.refresh(instance.id);
+    await meminfoFix.refresh(instance.id);
 
     const content = fs.readFileSync(meminfoFix.hostFilePath(instance.volumeName), 'utf8');
     assert.match(content, /MemTotal:\s+4194304 kB/);
@@ -109,8 +109,8 @@ test("refresh reads the container's real cgroup usage and rewrites the host file
   });
 });
 
-test('refresh counts the inactive page cache as free, so a cgroup full of cache is not "out of memory"', () => {
-  withFakeStore(() => {
+test('refresh counts the inactive page cache as free, so a cgroup full of cache is not "out of memory"', async () => {
+  await withFakeStore(async () => {
     // retrato-foto, 24/11/2026: 3 GB cap, all of it in use, 1.6 GB of that page cache (0.5 inactive).
     const containerId = 'cache-full-container';
     const cg = path.join(cgroupRoot, 'docker', containerId);
@@ -121,9 +121,9 @@ test('refresh counts the inactive page cache as free, so a cgroup full of cache 
       `anon ${1242 * MB}\nfile ${1600 * MB}\nactive_file ${1088 * MB}\ninactive_file ${512 * MB}\n`);
     const instance = { id: 'inst-cache', name: 'cache', volumeName: 'redroid-forge-cache', memoryMb: 3072, containerId };
     store.upsert(instance);
-    meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb);
+    await meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb);
 
-    meminfoFix.refresh(instance.id);
+    await meminfoFix.refresh(instance.id);
 
     const content = fs.readFileSync(meminfoFix.hostFilePath(instance.volumeName), 'utf8');
     assert.match(content, /MemFree:\s+524288 kB/); // 0 truly free + 512 MB inactive cache
@@ -132,15 +132,15 @@ test('refresh counts the inactive page cache as free, so a cgroup full of cache 
   });
 });
 
-test('refresh is a no-op for an instance with no cap, no container, or an unknown cgroup', () => {
-  withFakeStore(() => {
-    assert.doesNotThrow(() => meminfoFix.refresh('no-such-instance'));
+test('refresh is a no-op for an instance with no cap, no container, or an unknown cgroup', async () => {
+  await withFakeStore(async () => {
+    await assert.doesNotReject(meminfoFix.refresh('no-such-instance'));
 
     store.upsert({ id: 'inst-2', name: 'uncapped', memoryMb: null, containerId: 'whatever' });
-    assert.doesNotThrow(() => meminfoFix.refresh('inst-2'));
+    await assert.doesNotReject(meminfoFix.refresh('inst-2'));
 
     store.upsert({ id: 'inst-3', name: 'gone', memoryMb: 2048, containerId: 'no-cgroup-for-this-one' });
-    assert.doesNotThrow(() => meminfoFix.refresh('inst-3'));
+    await assert.doesNotReject(meminfoFix.refresh('inst-3'));
   });
 });
 
@@ -185,9 +185,9 @@ test('installRcTrigger is a no-op for an instance with no memory cap (never copi
 // fails to bind-mount onto a file target and the container can never start again. Found for real
 // on a live instance. Fixed by keying everything off volumeName (immutable once set at creation,
 // never re-derived from the renamable `name`) instead, so a rename has nothing to keep in sync.
-test("prepareBinds/hostFilePath are keyed by volumeName, which an instance rename never touches -- renaming `name` alone can't orphan the bind", () => {
+test("prepareBinds/hostFilePath are keyed by volumeName, which an instance rename never touches -- renaming `name` alone can't orphan the bind", async () => {
   const instance = { id: 'inst-5', name: 'original-name', volumeName: 'redroid-forge-original-name', memoryMb: 2048, containerId: null };
-  meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb);
+  await meminfoFix.prepareBinds(instance.volumeName, instance.memoryMb);
   const fileBeforeRename = meminfoFix.hostFilePath(instance.volumeName);
   assert.ok(fs.existsSync(fileBeforeRename));
 
@@ -198,10 +198,10 @@ test("prepareBinds/hostFilePath are keyed by volumeName, which an instance renam
   assert.ok(fs.existsSync(meminfoFix.hostFilePath(renamed.volumeName)), 'still the same file, nothing moved');
 });
 
-test("cleanup removes the instance's generated directory", () => {
-  meminfoFix.prepareBinds('to-delete', 2048);
+test("cleanup removes the instance's generated directory", async () => {
+  await meminfoFix.prepareBinds('to-delete', 2048);
   assert.ok(fs.existsSync(meminfoFix.hostFilePath('to-delete')));
-  meminfoFix.cleanup('to-delete');
+  await meminfoFix.cleanup('to-delete');
   assert.ok(!fs.existsSync(path.dirname(meminfoFix.hostFilePath('to-delete'))));
 });
 

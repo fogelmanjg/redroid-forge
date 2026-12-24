@@ -61,6 +61,10 @@ const binderHost = require('./binderHost');
 const instanceHealthHost = require('./instanceHealthHost');
 // #1.6.9: installs the forge->instance firewall rules on the isolated bridge (enable_icc=false).
 const instanceIsolationHost = require('./instanceIsolationHost');
+// GHSA-pwxr: shared pure lib for the per-instance /proc/meminfo file. The forge renders the bytes;
+// this helper writes them in a root-owned dir so the bind source is never forge-writable (no planted
+// symlink, no TOCTOU). Both sides import it so the volume-name check and layout cannot drift.
+const meminfoContent = require('../backend/src/lib/meminfoContent');
 
 const VERSION = 1;
 const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge/helper.sock';
@@ -68,6 +72,10 @@ const SOCKET_PATH = process.env.REDROID_FORGE_HELPER_SOCK || '/run/redroid-forge
 // helper; dev points this at the repo's assets dir.
 const APPARMOR_DIR = process.env.REDROID_FORGE_HELPER_APPARMOR_DIR
   || path.join(__dirname, '..', 'backend', 'assets', 'instance-sandbox');
+// GHSA-pwxr: root-owned dir holding each instance's fake /proc/meminfo, bind-mounted into instances.
+// Must be the SAME host path the forge puts in the bind (its REDROID_FORGE_MEMINFO_FIX_DIR); the
+// walled compose sets both to this. Owned by root, so the forge cannot plant a symlink here.
+const MEMINFO_DIR = process.env.REDROID_FORGE_HELPER_MEMINFO_DIR || '/run/redroid-forge/meminfo';
 
 // --- validation (every request is re-checked here, the caller is never trusted) ---
 const SANDBOX_ID_RE = /^[0-9a-f]{6,32}$/;           // hex, no dashes (instanceCgroup.slicePath relies on it)
@@ -416,6 +424,33 @@ async function instanceIsolationEnsure(req, deps = {}) {
   return r;
 }
 
+// GHSA-pwxr: write one instance's fake /proc/meminfo in MEMINFO_DIR (root-owned). The volume name is
+// re-validated here (never trust the caller) so it cannot escape the dir, the content is size-capped,
+// and the write is atomic (tmp in the same dir + rename) so Android never reads a half-written file.
+// Because this dir is not forge-writable, the forge cannot plant a symlink in the bind source --
+// closing the TOCTOU the forge-side realpath could not.
+async function meminfoWrite(req, deps = {}) {
+  const io = deps.fs || fs;
+  const vol = meminfoContent.assertSafeVolumeName(req.volumeName);
+  if (typeof req.content !== 'string' || Buffer.byteLength(req.content, 'utf8') > meminfoContent.MAX_CONTENT_BYTES) {
+    throw Object.assign(new Error('invalid meminfo content'), { code: 'MEMINFO_BAD_REQUEST' });
+  }
+  const dir = path.join(MEMINFO_DIR, vol);
+  io.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'meminfo');
+  const tmp = path.join(dir, `.meminfo.tmp.${process.pid}.${Date.now()}`);
+  io.writeFileSync(tmp, req.content, { mode: 0o644 });
+  io.renameSync(tmp, file);
+  return { path: file };
+}
+
+async function meminfoCleanup(req, deps = {}) {
+  const io = deps.fs || fs;
+  const vol = meminfoContent.assertSafeVolumeName(req.volumeName);
+  io.rmSync(path.join(MEMINFO_DIR, vol), { recursive: true, force: true });
+  return {};
+}
+
 const OPS = {
   ping: async () => ({ version: VERSION }),
   'apply-limits': applyLimits,
@@ -450,6 +485,8 @@ const OPS = {
   'instance-kill-helpers': instanceKillHelpers,
   'instance-restart-system-server': instanceRestartSystemServer,
   'instance-isolation-ensure': instanceIsolationEnsure,
+  'meminfo-write': meminfoWrite,
+  'meminfo-cleanup': meminfoCleanup,
 };
 
 async function handle(reqRaw) {
@@ -461,7 +498,7 @@ async function handle(reqRaw) {
     const result = await OPS[op](req);
     return { ok: true, ...result };
   } catch (e) {
-    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST' || e.code === 'BINDER_BAD_REQUEST' || e.code === 'IH_BAD_REQUEST' || e.code === 'ISO_BAD_REQUEST') return { ok: false, error: e.message };
+    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST' || e.code === 'BINDER_BAD_REQUEST' || e.code === 'IH_BAD_REQUEST' || e.code === 'ISO_BAD_REQUEST' || e.code === 'MEMINFO_BAD_REQUEST') return { ok: false, error: e.message };
     log(`op ${op} failed: ${e.message}${e.stderr ? ` -- ${e.stderr}` : ''}`);
     return { ok: false, error: `op failed: ${e.message}` };
   }
@@ -547,6 +584,7 @@ function startDockerProxy() {
 
 module.exports = {
   applyLimits, loadApparmor, handle, startServer, startDockerProxy, envList, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES,
+  meminfoWrite, meminfoCleanup,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   helperAdbRange, hostIpv4s,
 };
