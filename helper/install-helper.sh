@@ -42,15 +42,23 @@ OWNER_ID="${REDROID_FORGE_PROXY_OWNER_ID:-dev}"
 INSTANCE_NETWORK="${REDROID_FORGE_INSTANCE_NETWORK:-redroid-forge-net}"
 VAAPI_DIR="${VAAPI_DIR:-/dev/vaapi-helper}"
 BIND_DATA_DIR="${BIND_DATA_DIR:-$SRC_DIR/backend/data}"
+# GHSA-pwxr: the per-instance meminfo file is bind-mounted RW into instances, so its dir MUST be
+# root-owned (not forge-writable) or a compromised forge could plant a symlink there and win a
+# TOCTOU against Docker's mount-time re-resolution. Under RuntimeDirectory=redroid-forge (tmpfs,
+# root-owned); the helper writes it, the forge only names the path in the bind.
+MEMINFO_DIR="${MEMINFO_DIR:-/run/redroid-forge/meminfo}"
 
 [ -n "$NODE_BIN" ] && [ -x "$NODE_BIN" ] || die "NODE_BIN is not an executable node path (got '$NODE_BIN'); set NODE_BIN="
 [ -f "$SRC_DIR/helper/redroid-forge-helper.js" ] || die "SRC_DIR '$SRC_DIR' is not a redroid-forge checkout"
 [ -f "$SRC_DIR/backend/assets/instance-sandbox/redroid-forge-instance.seccomp.json" ] || die "instance sandbox assets missing under SRC_DIR"
 
 # The only host paths a legitimate instance binds (GHSA-7g32 A-03/A-04): binder nodes, the VA-API
-# socket dir, and the two per-instance data subdirs. Deliberately NOT /dev (too broad) and NOT the
-# checkout root (its helper/ + backend/src/ are the code the root helper runs).
-BIND_PREFIXES="/dev/binderfs/,${VAAPI_DIR},${BIND_DATA_DIR}/sandbox-assets,${BIND_DATA_DIR}/meminfo-fix"
+# socket dir, the sandbox assets, and the root-owned meminfo dir. Deliberately NOT /dev (too broad)
+# and NOT the checkout root (its helper/ + backend/src/ are the code the root helper runs).
+# GHSA-pwxr: meminfo is the ROOT-OWNED MEMINFO_DIR, not the old forge-writable backend/data/meminfo-fix
+# (a writable bind source is a TOCTOU-able symlink escape). sandbox-assets is still listed here (its
+# binds are read-only); moving it root-owned too needs the busybox-static piece and is tracked apart.
+BIND_PREFIXES="/dev/binderfs/,${VAAPI_DIR},${BIND_DATA_DIR}/sandbox-assets,${MEMINFO_DIR}"
 
 echo "install-helper: SRC_DIR=$SRC_DIR -> INSTALL_DIR=$INSTALL_DIR (unit=$UNIT_NAME, owner=$OWNER_ID)"
 
@@ -111,6 +119,9 @@ Environment=REDROID_FORGE_DOCKER_PROXY_BIND_PREFIXES=$BIND_PREFIXES
 Environment=REDROID_FORGE_DOCKER_PROXY_VOLUME_PREFIXES=redroid-forge-
 Environment=REDROID_FORGE_DOCKER_PROXY_NETWORKS=$INSTANCE_NETWORK
 Environment=REDROID_FORGE_INSTANCE_NETWORK=$INSTANCE_NETWORK
+# GHSA-pwxr: where the helper writes each instance's meminfo (root-owned; the forge's
+# REDROID_FORGE_MEMINFO_FIX_DIR must point at the SAME host path for the bind to resolve).
+Environment=REDROID_FORGE_HELPER_MEMINFO_DIR=$MEMINFO_DIR
 # Lets selfUpdate.sh find and re-run this installer after a git pull (self-describing .install-env).
 Environment=REDROID_FORGE_HELPER_INSTALL_DIR=$INSTALL_DIR
 Environment=REDROID_FORGE_HELPER_UNIT=$UNIT_NAME
@@ -150,6 +161,7 @@ REDROID_FORGE_PROXY_OWNER_ID='$OWNER_ID'
 REDROID_FORGE_INSTANCE_NETWORK='$INSTANCE_NETWORK'
 VAAPI_DIR='$VAAPI_DIR'
 BIND_DATA_DIR='$BIND_DATA_DIR'
+MEMINFO_DIR='$MEMINFO_DIR'
 HELPER_ADB_RANGE='${HELPER_ADB_RANGE:-}'
 HELPER_FWKNOP_CHAIN='${HELPER_FWKNOP_CHAIN:-}'
 ENV

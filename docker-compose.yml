@@ -145,6 +145,10 @@ services:
       # the Docker socket, so this also has to be a real HOST path, bound at the SAME path on
       # both sides, not a container-internal one.
       - REDROID_FORGE_MEMINFO_FIX_DIR=${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}
+      # GHSA-pwxr: in the walled posture set this to 1 so the forge hands the meminfo bytes to the
+      # helper (root-owned dir) instead of writing the bind source itself. Empty/off on the direct
+      # on-host path (the forge writes directly, as before).
+      - REDROID_FORGE_MEMINFO_VIA_HELPER=${REDROID_FORGE_MEMINFO_VIA_HELPER:-}
       # #70: per-instance /system overlay payloads (arm-translation, gapps). Same host==container
       # requirement as meminfo above -- the forge assembles here AND Docker binds it as the overlay
       # source, which it resolves on the HOST. Bound at the same path on both sides below.
@@ -257,7 +261,12 @@ services:
       # Same trick, single file instead of a directory, for the virt_wifi.ko above.
       - ${REDROID_FORGE_VIRTWIFI_KO_PATH:-/dev/null}:${REDROID_FORGE_VIRTWIFI_KO_PATH:-/dev/null}:ro
       - ${REDROID_FORGE_BACKUPS_DIR:-${PWD}/backend/data/backups}:${REDROID_FORGE_BACKUPS_DIR:-${PWD}/backend/data/backups}
-      - ${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}:${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}
+      # GHSA-pwxr: on the direct path the forge writes this dir, so it is bind-mounted here (the mount
+      # follows MEMINFO_FIX_DIR by default). In the WALLED path (REDROID_FORGE_MEMINFO_VIA_HELPER=1)
+      # the HELPER owns the dir and the forge must NOT be able to write it (a writable bind source is a
+      # TOCTOU-able symlink escape) -- the walled deploy sets REDROID_FORGE_MEMINFO_MOUNT=/dev/null so
+      # this mount vanishes while MEMINFO_FIX_DIR still names the host path for the per-instance bind.
+      - ${REDROID_FORGE_MEMINFO_MOUNT:-${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}}:${REDROID_FORGE_MEMINFO_MOUNT:-${REDROID_FORGE_MEMINFO_FIX_DIR:-${PWD}/backend/data/meminfo-fix}}
       # #70 payload overlays -- same host==container bind as meminfo right above.
       - ${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}:${REDROID_FORGE_PAYLOAD_ROOT:-${PWD}/backend/data/payloads}
       # #70 sandbox bind sources (setup.sh + static busybox) -- same host==container bind; the forge
