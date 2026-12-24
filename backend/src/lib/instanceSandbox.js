@@ -62,8 +62,12 @@ const CAPS = [
   // group 1: Docker default baseline
   'AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD',
   'NET_BIND_SERVICE', 'NET_RAW', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT',
-  // group 2: redroid/Android extras
-  'AUDIT_CONTROL', 'BLOCK_SUSPEND', 'DAC_READ_SEARCH', 'IPC_LOCK', 'NET_ADMIN', 'SYSLOG',
+  // group 2: redroid/Android extras.
+  // GHSA-89hw L-04: CAP_SYSLOG is intentionally NOT here. It only gated reading the host's /dev/kmsg
+  // (the klogctl/syslog() syscall is already seccomp-denied); the instance does not need to READ the
+  // host kernel log, and we no longer expose /dev/kmsg (see hostConfig) -- so the cap has no legitimate
+  // use and granting it only re-opened the host-log read path.
+  'AUDIT_CONTROL', 'BLOCK_SUSPEND', 'DAC_READ_SEARCH', 'IPC_LOCK', 'NET_ADMIN',
   'SYS_ADMIN', 'SYS_NICE', 'SYS_PTRACE', 'SYS_RESOURCE', 'WAKE_ALARM',
 ];
 
@@ -116,10 +120,13 @@ function hostConfig({
     { PathOnHost: '/dev/loop-control', PathInContainer: '/dev/loop-control', CgroupPermissions: 'rwm' },
     { PathOnHost: renderNode, PathInContainer: renderNode, CgroupPermissions: 'rwm' },
     { PathOnHost: '/dev/dma_heap/system', PathInContainer: '/dev/dma_heap/system', CgroupPermissions: 'rwm' },
-    // redroid's init logs its whole boot to /dev/kmsg; a privileged container has the host's. Give
-    // it explicitly (char 1:11) so init behaves as it does privileged and the boot is visible in
-    // the host ring buffer.
-    { PathOnHost: '/dev/kmsg', PathInContainer: '/dev/kmsg', CgroupPermissions: 'rwm' },
+    // GHSA-89hw L-04: we used to expose the host's /dev/kmsg (char 1:11) so redroid's init could log its
+    // boot into the host ring buffer "like a privileged container". But /dev/kmsg is NOT namespaced -- it
+    // is the GLOBAL host kernel log, so the instance could READ host device names, network events and
+    // OTHER instances' activity (their AppArmor denials, runc ops): a cross-boundary info leak. init's
+    // kmsg logging is best-effort (it boots without it), so we no longer map the node at all; combined
+    // with dropping CAP_SYSLOG above and the seccomp syslog() deny, the instance has no path to the host
+    // kernel log.
     ...extraDevices,
   ];
   return {

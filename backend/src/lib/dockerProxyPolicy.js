@@ -329,13 +329,16 @@ const ALLOWED_HOSTCONFIG_KEYS = new Set([
 const ALLOWED_CAPS = new Set([
   'AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD', 'NET_BIND_SERVICE',
   'NET_RAW', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT',
-  'AUDIT_CONTROL', 'BLOCK_SUSPEND', 'DAC_READ_SEARCH', 'IPC_LOCK', 'NET_ADMIN', 'SYSLOG',
+  'AUDIT_CONTROL', 'BLOCK_SUSPEND', 'DAC_READ_SEARCH', 'IPC_LOCK', 'NET_ADMIN',
   'SYS_ADMIN', 'SYS_NICE', 'SYS_PTRACE', 'SYS_RESOURCE', 'WAKE_ALARM',
+  // GHSA-89hw L-04: CAP_SYSLOG removed (it only gated reading the host /dev/kmsg, which we no longer expose).
 ]);
 
-// Host device nodes an instance legitimately gets (sandbox: loop-control, render node, dma_heap,
-// kmsg; vaapi: render nodes). Exact paths + dir prefixes; /dev/mem, /dev/sda, ... are refused.
-const DEVICE_ALLOW_EXACT = new Set(['/dev/loop-control', '/dev/kmsg']);
+// Host device nodes an instance legitimately gets (sandbox: loop-control, render node, dma_heap;
+// vaapi: render nodes). Exact paths + dir prefixes; /dev/mem, /dev/sda, ... are refused.
+// GHSA-89hw L-04: /dev/kmsg removed -- it is the global (non-namespaced) host kernel log, a cross-tenant
+// info leak; the instance no longer gets it.
+const DEVICE_ALLOW_EXACT = new Set(['/dev/loop-control']);
 const DEVICE_ALLOW_PREFIXES = Object.freeze(['/dev/dri/', '/dev/dma_heap/']);
 
 // DeviceCgroupRules the forge grants: binderfs (char 238), legacy misc/binder (char 10) and loop

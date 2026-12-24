@@ -22,7 +22,7 @@ test('CAPS is the exact vetted set: Docker baseline + redroid extras, dangerous 
   assert.deepEqual([...sandbox.CAPS].sort(), [
     'AUDIT_CONTROL', 'AUDIT_WRITE', 'BLOCK_SUSPEND', 'CHOWN', 'DAC_OVERRIDE', 'DAC_READ_SEARCH',
     'FOWNER', 'FSETID', 'IPC_LOCK', 'KILL', 'MKNOD', 'NET_ADMIN', 'NET_BIND_SERVICE', 'NET_RAW',
-    'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYSLOG', 'SYS_ADMIN', 'SYS_CHROOT', 'SYS_NICE',
+    'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_ADMIN', 'SYS_CHROOT', 'SYS_NICE',
     'SYS_PTRACE', 'SYS_RESOURCE', 'WAKE_ALARM',
   ]);
 });

@@ -206,7 +206,7 @@ test('validateCreateSpec: binds under an allowed prefix, named volumes, and devi
         '/srv/redroid-forge/assets/busybox:/bb:ro',
         '/dev/dri/renderD128:/dev/dri/renderD128',
       ],
-      Devices: [{ PathOnHost: '/dev/kmsg', PathInContainer: '/dev/kmsg', CgroupPermissions: 'rwm' }],
+      Devices: [{ PathOnHost: '/dev/loop-control', PathInContainer: '/dev/loop-control', CgroupPermissions: 'rwm' }],
     },
   }, { allowedBindPrefixes: PREFIXES });
   assert.equal(r.ok, true, r.errors.join('; '));
@@ -315,10 +315,11 @@ test('wall: SecurityOpt that turns a profile off is refused; real profiles pass'
 });
 
 test('wall: Devices restricted to the instance device set', () => {
-  for (const ok of ['/dev/loop-control', '/dev/kmsg', '/dev/dri/renderD128', '/dev/dma_heap/system']) {
+  for (const ok of ['/dev/loop-control', '/dev/dri/renderD128', '/dev/dma_heap/system']) {
     assert.equal(policy.deviceHostPathAllowed(ok), true, ok);
   }
-  for (const bad of ['/dev/mem', '/dev/sda', '/dev/kmem', '/dev/port', '/dev']) {
+  // GHSA-89hw L-04: /dev/kmsg (host kernel log) is no longer an allowed device.
+  for (const bad of ['/dev/kmsg', '/dev/mem', '/dev/sda', '/dev/kmem', '/dev/port', '/dev']) {
     assert.equal(policy.deviceHostPathAllowed(bad), false, bad);
   }
   const r = policy.validateCreateSpec({ HostConfig: { Devices: [{ PathOnHost: '/dev/sda', PathInContainer: '/dev/sda', CgroupPermissions: 'rwm' }] } }, { allowedBindPrefixes: PREFIXES });
@@ -350,7 +351,6 @@ test('wall: a realistic unprivileged sandbox create spec passes end to end', () 
         { PathOnHost: '/dev/loop-control', PathInContainer: '/dev/loop-control', CgroupPermissions: 'rwm' },
         { PathOnHost: '/dev/dri/renderD128', PathInContainer: '/dev/dri/renderD128', CgroupPermissions: 'rwm' },
         { PathOnHost: '/dev/dma_heap/system', PathInContainer: '/dev/dma_heap/system', CgroupPermissions: 'rwm' },
-        { PathOnHost: '/dev/kmsg', PathInContainer: '/dev/kmsg', CgroupPermissions: 'rwm' },
       ],
       DeviceCgroupRules: ['c 238:* rmw', 'b 7:216 rmw', 'b 7:217 rmw'],
       Binds: [
