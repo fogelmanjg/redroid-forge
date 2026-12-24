@@ -1,0 +1,3 @@
+# redroid-forge release signing identity (GHSA-9xp8 O-01).
+# Verify a tag:  git -c gpg.ssh.allowedSignersFile=.github/allowed_signers tag -v <tag>
+jgustavo@jgustavo-server01 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJeiZmgDR4xa8dN8zQSDuJ8HQ8wBJ1Bm4jXmKZ4HvEz8
