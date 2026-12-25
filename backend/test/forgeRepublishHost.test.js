@@ -78,12 +78,14 @@ test('republish: writes the override under the self-update dir and recreates wit
   const r = await rt.republish({ container: 'redroid-forge', port: 8100, publishHosts: ['192.168.1.50', '127.0.0.1'] });
 
   assert.equal(writes.length, 1);
-  assert.equal(writes[0].f, `/srv/forge/helper/state/${OVERRIDE_NAME}`);
+  // GHSA-89hw bugfix: the override lives under the already-writable, gitignored self-update data dir
+  // (in the unit ReadWritePaths), not <checkout>/helper/state which ProtectHome left read-only.
+  assert.equal(writes[0].f, `/srv/forge/backend/data/self-update/${OVERRIDE_NAME}`);
   assert.match(writes[0].c, /192\.168\.1\.50:8100:8100/);
   assert.equal(starts.length, 1);
   assert.equal(starts[0].action, 'recreate');
   assert.equal(starts[0].port, 8100);
-  assert.deepEqual(starts[0].extraConfigFiles, [`/srv/forge/helper/state/${OVERRIDE_NAME}`]);
+  assert.deepEqual(starts[0].extraConfigFiles, [`/srv/forge/backend/data/self-update/${OVERRIDE_NAME}`]);
   assert.deepEqual(r.publish, ['192.168.1.50:8100:8100']);
 });
 

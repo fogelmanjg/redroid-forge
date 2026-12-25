@@ -70,9 +70,14 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
   const inRange = (port) => !adbRange || (port >= adbRange.start && port <= adbRange.end);
   let daemonProcess = null;
   let provider = 'builtin'; // which knock provider is active (set by ensureDaemon); openAdb honours it
-  const openTimers = new Map(); // "hostIp:port" -> Timeout
-  const openState = new Map();  // "hostIp:port" -> { sourceIp, openUntil }
-  const key = (hostIp, port) => `${hostIp}:${port}`;
+  // GHSA-89hw F-03: timers + state are keyed per RULE (its exact iptables args), NOT per hostIp:port.
+  // Keying by interface meant a second open on the same interface (e.g. a different sourceIp, or the
+  // same one with a fresh window) clearTimeout'd the first rule's expiry, leaving that ACCEPT orphaned
+  // in the chain past its window (gone only on the next helper-restart sweep). Per-rule timers never
+  // cancel each other, so every temp rule self-expires on its own deadline.
+  const openTimers = new Map(); // ruleId -> Timeout
+  const openState = new Map();  // ruleId -> { hostIp, port, sourceIp, openUntil }
+  const ruleId = (ruleArgs) => ruleArgs.join('\u0001');
 
   // A previous helper killed uncleanly can leave an fwknopd with our exact config still alive on the
   // host; matching our own config path never touches the host's unrelated fwknop-server (SSH).
@@ -98,23 +103,29 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
     await exec('iptables', ['-D', CHAIN, ...fw.establishedArgs(containerIp, hostIp, port)]).catch(() => {});
   }
 
+  // Advisory per-interface state for the UI: open if ANY temp rule for this interface is still live;
+  // report the one that stays open longest (and its sourceIp).
   function getState(hostIp, port) {
-    const s = openState.get(key(hostIp, port));
-    if (!s || s.openUntil < Date.now()) return { open: false };
-    return { open: true, sourceIp: s.sourceIp, openUntil: s.openUntil };
+    const now = Date.now();
+    let best = null;
+    for (const s of openState.values()) {
+      if (s.hostIp === hostIp && s.port === port && s.openUntil >= now && (!best || s.openUntil > best.openUntil)) best = s;
+    }
+    return best ? { open: true, sourceIp: best.sourceIp, openUntil: best.openUntil } : { open: false };
   }
 
-  function armExpiry(hostIp, port, ruleArgs, remainingMs) {
-    const k = key(hostIp, port);
-    const existing = openTimers.get(k);
-    if (existing) clearTimeout(existing);
+  function armExpiry(entry, remainingMs) {
+    const id = ruleId(entry.ruleArgs);
+    const existing = openTimers.get(id);
+    if (existing) clearTimeout(existing); // re-arming this exact rule (e.g. the restart sweep)
     const timer = setTimeout(() => {
-      exec('iptables', ['-D', CHAIN, ...ruleArgs]).catch(() => {});
-      openTimers.delete(k);
-      openState.delete(k);
+      exec('iptables', ['-D', CHAIN, ...entry.ruleArgs]).catch(() => {});
+      openTimers.delete(id);
+      openState.delete(id);
     }, Math.max(0, remainingMs));
     if (timer.unref) timer.unref();
-    openTimers.set(k, timer);
+    openTimers.set(id, timer);
+    openState.set(id, { hostIp: entry.hostIp, port: entry.port, sourceIp: entry.sourceIp, openUntil: entry.openUntil });
   }
 
   // The temporary ACCEPT a successful open installs: guard rules first, then (only under the builtin
@@ -140,8 +151,7 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
     const openUntil = Date.now() + seconds * 1000;
     const args = fw.tempArgs(containerIp, hostIp, port, sourceIp, openUntil);
     await exec('iptables', ['-I', CHAIN, '1', ...args]); // ahead of every other rule in the chain
-    armExpiry(hostIp, port, args, seconds * 1000);
-    openState.set(key(hostIp, port), { sourceIp, openUntil });
+    armExpiry({ hostIp, port, sourceIp, openUntil, ruleArgs: args }, seconds * 1000);
     return getState(hostIp, port);
   }
 
@@ -160,8 +170,7 @@ function createFwknopRuntime({ exec = execFileAsync, spawn = spawnReal, fs = fsR
         await exec('iptables', ['-D', CHAIN, ...rule.ruleArgs]).catch(() => {}); // eslint-disable-line no-await-in-loop
         continue;
       }
-      openState.set(key(rule.hostIp, rule.port), { sourceIp: undefined, openUntil: rule.openUntil });
-      armExpiry(rule.hostIp, rule.port, rule.ruleArgs, rule.openUntil - now);
+      armExpiry({ hostIp: rule.hostIp, port: rule.port, sourceIp: rule.sourceIp, openUntil: rule.openUntil, ruleArgs: rule.ruleArgs }, rule.openUntil - now);
     }
   }
 

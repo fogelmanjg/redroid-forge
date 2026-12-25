@@ -378,3 +378,81 @@ test('sandbox-prepare allows a real re-prepare after a restart (new StartedAt)',
   assert.equal(r2.prepared, true);
   assert.equal(calls2.fds.length, 1, 'a genuine re-prepare after restart must proceed');
 });
+
+// --- GHSA-89hw M-01 / M-02: hwsim ownership guards in the TCB -----------------------------------
+
+const HEX64 = (c) => c.repeat(64);
+function inspectJson(id, { owned = true, running = true, pid = 4242 } = {}) {
+  return JSON.stringify([{
+    Id: id, State: { Running: running, Pid: pid },
+    Config: { Labels: owned ? { 'redroid-forge.owned': '1' } : {} },
+    Name: owned ? '/redroid-x' : '/someone-else',
+  }]);
+}
+
+test('M-01: hwsim-claim refuses a pid that is not a forge-owned instance init', async () => {
+  const ownedId = HEX64('a');
+  const foreignId = HEX64('b');
+  const claims = [];
+  const runtime = { claimPhy: async (a) => { claims.push(a); return { moved: a.phy, pid: a.pid }; } };
+  const run = async (file, args) => (file === 'docker' && args[0] === 'inspect'
+    ? inspectJson(args[1], { owned: args[1] === ownedId, pid: 4242 })
+    : '');
+  // owned instance init -> claim proceeds
+  const fsOwned = { readFileSync: () => `0::/system.slice/docker-${ownedId}.scope\n` };
+  await helper.hwsimClaim({ phy: 'phy5', pid: 4242 }, { fs: fsOwned, run, runtime, ownerId: '', namePrefixes: [] });
+  assert.equal(claims.length, 1);
+  // a pid in a container this forge does NOT own -> refused, claimPhy never called
+  const fsForeign = { readFileSync: () => `0::/system.slice/docker-${foreignId}.scope\n` };
+  await assert.rejects(
+    helper.hwsimClaim({ phy: 'phy5', pid: 4242 }, { fs: fsForeign, run, runtime, ownerId: '', namePrefixes: [] }),
+    /not owned by this forge/,
+  );
+  assert.equal(claims.length, 1, 'claimPhy must not run for a non-owned pid');
+  // a pid not inside any container -> refused
+  const fsHost = { readFileSync: () => '0::/init.scope\n' };
+  await assert.rejects(
+    helper.hwsimClaim({ phy: 'phy5', pid: 4242 }, { fs: fsHost, run, runtime, ownerId: '', namePrefixes: [] }),
+    /not inside a docker container/,
+  );
+});
+
+test('M-01: hwsim-claim refuses when the pid is not the container init (State.Pid mismatch / reuse)', async () => {
+  const ownedId = HEX64('a');
+  const runtime = { claimPhy: async () => { throw new Error('should not be reached'); } };
+  const run = async (file, args) => (file === 'docker' && args[0] === 'inspect' ? inspectJson(args[1], { owned: true, pid: 9999 }) : '');
+  const fs = { readFileSync: () => `0::/system.slice/docker-${ownedId}.scope\n` };
+  await assert.rejects(
+    helper.hwsimClaim({ phy: 'phy5', pid: 4242 }, { fs, run, runtime, ownerId: '', namePrefixes: [] }),
+    /not the running init/,
+  );
+});
+
+test('M-02: kmod-reload refuses while an owned instance still holds a wifi phy; allows otherwise', async () => {
+  const ownedId = HEX64('c');
+  const run = async (file, args) => {
+    if (file === 'docker' && args[0] === 'ps') return `${ownedId}\n`;
+    if (file === 'docker' && args[0] === 'inspect') return inspectJson(args[1], { owned: true, pid: 777 });
+    return '';
+  };
+  const holding = { pidHasPhy: async () => true, reloadModule: async () => ({ reloaded: true }) };
+  await assert.rejects(
+    helper.kmodReload({ name: 'mac80211_hwsim' }, { run, runtime: holding, ownerId: '', namePrefixes: [] }),
+    /still using a fake-WiFi radio/,
+  );
+  const free = { pidHasPhy: async () => false, reloadModule: async () => ({ reloaded: true, radios: 20 }) };
+  const r = await helper.kmodReload({ name: 'mac80211_hwsim' }, { run, runtime: free, ownerId: '', namePrefixes: [] });
+  assert.equal(r.reloaded, true);
+});
+
+test('M-02: kmod-reload does not block a non-owned instance that holds a phy', async () => {
+  const foreignId = HEX64('d');
+  const run = async (file, args) => {
+    if (file === 'docker' && args[0] === 'ps') return `${foreignId}\n`;
+    if (file === 'docker' && args[0] === 'inspect') return inspectJson(args[1], { owned: false, pid: 55 });
+    return '';
+  };
+  const rt = { pidHasPhy: async () => true, reloadModule: async () => ({ reloaded: true }) };
+  const r = await helper.kmodReload({ name: 'mac80211_hwsim' }, { run, runtime: rt, ownerId: 'mine', namePrefixes: [] });
+  assert.equal(r.reloaded, true, 'another forge\'s instance must not block our reload');
+});

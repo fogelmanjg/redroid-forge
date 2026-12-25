@@ -391,8 +391,74 @@ async function kmodEnsure(req, deps = {}) {
   const rt = deps.runtime || hwsim();
   return rt.ensureModule(req.name, { radios: req.radios });
 }
+// The ownership options the proxy/sandbox checks use, from deps or the helper's own env.
+function ownOptsFrom(deps = {}) {
+  return {
+    ownerId: deps.ownerId != null ? deps.ownerId : (process.env.REDROID_FORGE_DOCKER_PROXY_OWNER_ID || ''),
+    namePrefixes: deps.namePrefixes || envList('REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES'),
+  };
+}
+
+// GHSA-89hw M-01: a hwsim phy may only move into the netns of an instance THIS forge owns. The forge
+// used to pass a raw pid the helper trusted (alive-only), so a compromised forge could move a fake
+// radio into ANY pid's netns (another forge's instance, or pid 1 = the host default netns). Map the
+// pid -> its container via /proc/<pid>/cgroup, inspect it, and require forge ownership AND that the
+// pid really is that container's running init (State.Pid) -- which also closes a pid-reuse race.
+const CONTAINER_ID_IN_CGROUP_RE = /\bdocker[-/]([0-9a-f]{64})(?:\.scope)?\b/;
+async function assertPidOwnsForgeInstance(pid, deps = {}) {
+  const io = deps.fs || fs;
+  const run = deps.run || execFileAsync;
+  if (!Number.isInteger(pid) || pid <= 1) {
+    throw Object.assign(new Error(`invalid pid ${JSON.stringify(pid)}`), { code: 'KMOD_BAD_REQUEST' });
+  }
+  let cgroup;
+  try { cgroup = io.readFileSync(`/proc/${pid}/cgroup`, 'utf8'); }
+  catch (e) { throw Object.assign(new Error(`cannot read cgroup for pid ${pid}: ${e.message}`), { code: 'KMOD_BAD_REQUEST' }); }
+  const m = CONTAINER_ID_IN_CGROUP_RE.exec(String(cgroup));
+  if (!m) throw Object.assign(new Error(`pid ${pid} is not inside a docker container`), { code: 'KMOD_BAD_REQUEST' });
+  const cid = m[1];
+  let info;
+  try { info = JSON.parse(await run('docker', ['inspect', cid])); }
+  catch (e) { throw Object.assign(new Error(`cannot inspect container ${cid}: ${e.message}`), { code: 'KMOD_BAD_REQUEST' }); }
+  const c = Array.isArray(info) ? info[0] : info;
+  if (!c) throw Object.assign(new Error(`container ${cid} not found`), { code: 'KMOD_BAD_REQUEST' });
+  const labels = (c.Config && c.Config.Labels) || {};
+  if (!dockerProxyPolicy.ownershipOk({ labels, name: c.Name || '' }, ownOptsFrom(deps))) {
+    throw Object.assign(new Error(`refusing hwsim claim: pid ${pid}'s container ${cid} is not owned by this forge`), { code: 'KMOD_BAD_REQUEST' });
+  }
+  if (!(c.State && c.State.Running) || c.State.Pid !== pid) {
+    throw Object.assign(new Error(`pid ${pid} is not the running init of container ${cid} (State.Pid ${c.State && c.State.Pid})`), { code: 'KMOD_BAD_REQUEST' });
+  }
+  return cid;
+}
+
+// GHSA-89hw M-02: does any RUNNING instance this forge owns still hold a wifi phy? The forge's own
+// "reload only if no other instance uses hwsim" guard is not trustworthy (a compromised forge could
+// call kmod-reload directly and rmmod mac80211_hwsim out from under every fake-WiFi instance), so the
+// helper re-checks it. Enumeration failures fail OPEN (do not block) -- the forge's guard still runs.
+async function anyOwnedInstanceHoldsHwsim(deps = {}) {
+  const run = deps.run || execFileAsync;
+  const rt = deps.runtime || hwsim();
+  let ids = [];
+  try { ids = (await run('docker', ['ps', '-q', '--no-trunc'])).split('\n').map((s) => s.trim()).filter(Boolean); }
+  catch { return false; }
+  const ownOpts = ownOptsFrom(deps);
+  for (const id of ids) {
+    let c;
+    try { c = (JSON.parse(await run('docker', ['inspect', id])))[0]; } catch { continue; } // eslint-disable-line no-await-in-loop
+    if (!c || !c.State || !c.State.Running || !Number.isInteger(c.State.Pid)) continue;
+    const labels = (c.Config && c.Config.Labels) || {};
+    if (!dockerProxyPolicy.ownershipOk({ labels, name: c.Name || '' }, ownOpts)) continue;
+    if (await rt.pidHasPhy(c.State.Pid)) return true; // eslint-disable-line no-await-in-loop
+  }
+  return false;
+}
+
 async function kmodReload(req, deps = {}) {
   const rt = deps.runtime || hwsim();
+  if (req.name === 'mac80211_hwsim' && await anyOwnedInstanceHoldsHwsim(deps)) {
+    throw Object.assign(new Error('refusing to reload mac80211_hwsim: an instance this forge owns is still using a fake-WiFi radio'), { code: 'KMOD_BAD_REQUEST' });
+  }
   return rt.reloadModule(req.name, { radios: req.radios });
 }
 async function hwsimList(req, deps = {}) {
@@ -401,6 +467,7 @@ async function hwsimList(req, deps = {}) {
 }
 async function hwsimClaim(req, deps = {}) {
   const rt = deps.runtime || hwsim();
+  await assertPidOwnsForgeInstance(req.pid, deps); // GHSA-89hw M-01: pid must be an owned instance's init
   return rt.claimPhy({ phy: req.phy, pid: req.pid });
 }
 async function hwsimRelease(req, deps = {}) {
@@ -587,11 +654,7 @@ async function sandboxPrepare(req, deps = {}) {
   if (!c) throw Object.assign(new Error(`container ${cid} not found`), { code: 'SANDBOX_BAD_REQUEST' });
   const labels = (c.Config && c.Config.Labels) || {};
   const name = c.Name || '';
-  const ownOpts = {
-    ownerId: deps.ownerId != null ? deps.ownerId : (process.env.REDROID_FORGE_DOCKER_PROXY_OWNER_ID || ''),
-    namePrefixes: deps.namePrefixes || envList('REDROID_FORGE_DOCKER_PROXY_NAME_PREFIXES'),
-  };
-  if (!dockerProxyPolicy.ownershipOk({ labels, name }, ownOpts)) {
+  if (!dockerProxyPolicy.ownershipOk({ labels, name }, ownOptsFrom(deps))) {
     throw Object.assign(new Error(`refusing sandbox-prepare: ${cid} is not owned by this forge`), { code: 'SANDBOX_BAD_REQUEST' });
   }
   const pid = c.State && c.State.Pid;
@@ -804,6 +867,7 @@ module.exports = {
   meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   helperAdbRange, hostIpv4s,
+  hwsimClaim, kmodReload, // GHSA-89hw M-01/M-02 (exported for tests)
 };
 
 // GHSA-9xp8 R-02: the out-of-checkout relocation + hardened unit only exist when the helper was

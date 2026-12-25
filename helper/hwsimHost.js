@@ -89,6 +89,19 @@ function createHwsimHost({ execFile, fs, virtWifiKoPath } = {}) {
     return { moved: phy, pid: Number(pid) };
   }
 
+  // Does `pid`'s netns currently hold any wifi phy? `iw dev` is netlink (per-netns), not sysfs, so it
+  // lists exactly what is in that netns. An instance only ever receives hwsim (fake) radios via
+  // claimPhy, so any phy here means a live fake-WiFi instance -- used by the helper's M-02 guard that
+  // refuses a host mac80211_hwsim reload while an owned instance is still using it.
+  async function pidHasPhy(pid) {
+    hk.assertPid(pid);
+    if (!pidAlive(pid)) return false;
+    try {
+      const out = await execFileAsync('nsenter', ['-t', String(pid), '-n', 'iw', 'dev']);
+      return hk.parsePhyIfacePairs(out).length > 0;
+    } catch { return false; }
+  }
+
   // Release every hwsim phy currently in `pid`'s netns back to the host default netns (netns 1).
   // Best-effort per phy (a known kernel gap on some hosts; see hwsimWifi.js) -- never throws on a
   // single phy, returns what it managed.
@@ -140,7 +153,7 @@ function createHwsimHost({ execFile, fs, virtWifiKoPath } = {}) {
   }
 
   return {
-    ensureModule, reloadModule, moduleLoaded, listPhys, claimPhy, releasePhys, isHwsimPhy,
+    ensureModule, reloadModule, moduleLoaded, listPhys, claimPhy, releasePhys, isHwsimPhy, pidHasPhy,
     resetStaleWlanIface, neighProbe,
   };
 }

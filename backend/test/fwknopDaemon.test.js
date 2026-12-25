@@ -96,6 +96,28 @@ test('openAdb: guards + SPA knock + a tagged temp ACCEPT inserted at the top, st
   assert.deepEqual(rt.getState('100.73.0.50', 5560).open, true);
 });
 
+test('F-03: concurrent opens on one interface each self-expire; the first is not orphaned', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { exec, calls } = fakeExec();
+  const rt = createFwknopRuntime({ exec });
+  await rt.openAdb('172.18.0.9', '100.73.0.50', 5560, '10.0.0.5', 60, { rijndael: 'RJ', hmac: 'HM' });
+  await rt.openAdb('172.18.0.9', '100.73.0.50', 5560, '10.0.0.6', 120, { rijndael: 'RJ', hmac: 'HM' });
+  const inserts = calls.filter((c) => c.file === 'iptables' && c.args[0] === '-I');
+  assert.equal(inserts.length, 2, 'two distinct temp rules, one per sourceIp');
+  assert.ok(inserts.some((c) => c.args.includes('10.0.0.5')) && inserts.some((c) => c.args.includes('10.0.0.6')));
+  // Advance past the FIRST window (60s) but not the second (120s): only the first rule is removed,
+  // the second stays live. Under the old per-interface keying the second open cancelled the first's
+  // timer, so the first ACCEPT was orphaned (never deleted) -- this is the regression guard.
+  t.mock.timers.tick(61_000);
+  const dels = calls.filter((c) => c.file === 'iptables' && c.args[0] === '-D');
+  assert.ok(dels.some((c) => c.args.includes('10.0.0.5')), 'first rule deleted on its own deadline');
+  assert.ok(!dels.some((c) => c.args.includes('10.0.0.6')), 'second rule not touched yet');
+  assert.equal(rt.getState('100.73.0.50', 5560).open, true, 'interface still open via the second rule');
+  t.mock.timers.tick(60_000); // now past the second window too
+  assert.ok(calls.filter((c) => c.file === 'iptables' && c.args[0] === '-D').some((c) => c.args.includes('10.0.0.6')));
+  assert.equal(rt.getState('100.73.0.50', 5560).open, false);
+});
+
 test('sweepStaleTempRules deletes expired rules and keeps future ones', async () => {
   const future = Date.now() + 60_000;
   const past = Date.now() - 60_000;

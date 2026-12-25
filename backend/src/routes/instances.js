@@ -384,6 +384,11 @@ router.post('/', async (req, res) => {
     // GHSA-89hw L-06: a non-loopback bind (exposing the instance's root, no-auth ADB on a routable
     // address) is only allowed when authentication is actually on and a real account exists.
     instanceParams.assertNetworkExposureAllowed(bindHosts, { authMode: auth.AUTH_MODE, userCount: userStore.listUsers().length });
+    // GHSA-89hw F-04: honour knockRequiredHosts IN the create request (validated against bindHosts).
+    // Previously create silently dropped it, so an instance meant as "exposed + knock-gated" booted
+    // EXPOSED WITHOUT a guard until a later PUT /:id/knock-hosts -- a window of ungated exposure. We
+    // persist it below and applyKnockGuards right after upsert, like /:id/start does.
+    const knockRequiredHosts = instanceParams.parseKnockRequiredHosts(req.body, bindHosts, []);
     // #85: lmkd post-kill cooldown, baked into the boot cmdline below. Defaults to 2000ms.
     const killTimeoutMs = instanceParams.parseKillTimeoutMs(req.body);
     // #70: per-instance sandbox choice, a self-documenting tri-state (parseMode throws 400 on a
@@ -532,6 +537,7 @@ router.post('/', async (req, res) => {
         cpusetCpus: resources.cpusetCpus || null,
         cpus: resources.cpus || null,
         bindHosts,
+        knockRequiredHosts,
         killTimeoutMs,
         ownerId: req.user && req.user.id ? [req.user.id] : [],
         createdId: (req.user && req.user.id) || null,
@@ -546,6 +552,7 @@ router.post('/', async (req, res) => {
         maxCachedApps: require('../lib/dedicatedApp').DEFAULT_CACHED_LIMIT,
       };
       store.upsert(instance);
+      if (knockRequiredHosts.length) await applyKnockGuards(instance); // F-04: gate before returning
       scheduleWifiFixes(instance);
       meminfoFix.scheduleRefresh(instance);
       moduleRunner.scheduleRuntimeFixups(injectIds, containerId, { androidVersion: img.androidVersion });
@@ -614,6 +621,7 @@ router.post('/', async (req, res) => {
       cpusetCpus: resources.cpusetCpus || null,
       cpus: resources.cpus || null,
       bindHosts,
+      knockRequiredHosts, // GHSA-89hw F-04: honoured at create (guard applied after start, below)
       killTimeoutMs,
       // A request with no account behind it (the loopback admin, auth "none") has no id: it used to
       // be stored as [null], and adding an owner later from the UI then failed with '"ownerIds"
@@ -640,6 +648,7 @@ router.post('/', async (req, res) => {
     await cpuFix.ensure(instance);
     await psiFix.ensure(instance);
     await runtime.start(containerId);
+    if (knockRequiredHosts.length) await applyKnockGuards(instance); // F-04: gate before returning
     scheduleWifiFixes(instance);
     meminfoFix.scheduleRefresh(instance);
     // Stage 6: fire-and-forget post-boot fixups (the same pattern as
@@ -873,6 +882,7 @@ async function bootUnprivileged({
   const { injectIds } = unprivilegedLifecycle.splitModules(requiredModuleIds);
   const payloadCtx = { display: { width: display.width, height: display.height }, androidVersion: img.androidVersion };
   const payloadDir = await unprivilegedLifecycle.ensurePayload(sandboxId, requiredModuleIds, payloadCtx);
+  try {
   const renderNode = unprivilegedLifecycle.renderNodeFor();
   await moduleRunner.ensureHostInfraReady(requiredModuleIds);
   // The container is created referencing the two instance AppArmor profiles by name, so they must
@@ -919,6 +929,13 @@ async function bootUnprivileged({
     },
   );
   return { containerId, injectIds };
+  } catch (e) {
+    // GHSA-89hw housekeeping: the payload dir was assembled before the container; if anything after
+    // that fails (the container is torn down above), drop the now-orphaned per-instance payload dir
+    // instead of leaking it under backend/data/payloads. No-op if it was never created.
+    unprivilegedLifecycle.cleanupPayload(sandboxId);
+    throw e;
+  }
 }
 
 // #70 -- start AND restart for an unprivileged instance: a full RE-CREATE. Its DeviceCgroupRules
@@ -1724,7 +1741,9 @@ router.get('/:id/adb-access', async (req, res) => {
 // never the connecting device (see fwknop.js's own header comment for why that is sound: this
 // project's role+ownership check just above IS the "prior authenticated channel"). `minutes`
 // defaults to 1 (the agreed window); anything longer comes back as a `warning`, never a 4xx --
-// explicit decision (ROADMAP Phase 9: "a riesgo del administrador").
+// explicit decision (ROADMAP Phase 9: "a riesgo del administrador") -- but bounded (F-02), because
+// a window is how long the port ANSWERS before a client connects, which is minutes, not hours.
+const ADB_ACCESS_MAX_MINUTES = 60;
 router.post('/:id/adb-access', async (req, res) => {
   const instance = store.get(req.params.id);
   if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
@@ -1742,6 +1761,9 @@ router.post('/:id/adb-access', async (req, res) => {
     const minutes = minutesRaw === undefined || minutesRaw === null ? 1 : Number(minutesRaw);
     if (!Number.isFinite(minutes) || minutes <= 0) {
       throw httpError('"minutes" must be a positive number', 400);
+    }
+    if (minutes > ADB_ACCESS_MAX_MINUTES) { // GHSA-89hw F-02: bound the exposure window
+      throw httpError(`"minutes" must be at most ${ADB_ACCESS_MAX_MINUTES}`, 400);
     }
     const containerIp = await runtime.getBridgeIp(instance.containerId).catch(() => undefined);
     if (!containerIp) throw httpError("This instance is not running -- there is nothing to open access to", 409);

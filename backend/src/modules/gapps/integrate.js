@@ -57,22 +57,25 @@ function dbPackages() {
 
 // -> { pkg, source: 'db'|'local' }, throws with a message that tells the user what to do.
 async function resolveAndVerify(dir = GAPPS_DIR, packages = dbPackages()) {
+  // GHSA-89hw nit: these are operator preconditions (the BYO Google files are missing or do not
+  // match), not a forge fault -- carry httpStatus 428 (Precondition Required) so the create returns a
+  // 4xx the user can act on, not a 500 that reads like a bug. The messages already say what to do.
   const local = readLocalPackage(dir);
   if (!local) {
-    throw new Error(
+    throw Object.assign(new Error(
       `GApps: there are no files in ${dir}. This project does not download Google software: `
       + 'put it there yourself (backend/scripts/gapps-extract-sdk.js extracts it from the Google Play '
       + 'system image of the Android SDK) and try again.',
-    );
+    ), { httpStatus: 428 });
   }
   const chosen = bundle.choosePackage(packages, local);
-  if (chosen.error) throw new Error(`GApps: ${chosen.error}`);
+  if (chosen.error) throw Object.assign(new Error(`GApps: ${chosen.error}`), { httpStatus: 428 });
 
   const verdict = await bundle.verifyBundle(dir, chosen.pkg.archivos);
   if (!verdict.ok) {
     const shown = verdict.problems.slice(0, 6).join('; ');
     const more = verdict.problems.length > 6 ? ` (+${verdict.problems.length - 6} more)` : '';
-    throw new Error(`GApps: the files in ${dir} do not match the package definition, nothing was injected: ${shown}${more}`);
+    throw Object.assign(new Error(`GApps: the files in ${dir} do not match the package definition, nothing was injected: ${shown}${more}`), { httpStatus: 428 });
   }
   return chosen;
 }

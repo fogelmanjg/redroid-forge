@@ -47,6 +47,15 @@ BIND_DATA_DIR="${BIND_DATA_DIR:-$SRC_DIR/backend/data}"
 # TOCTOU against Docker's mount-time re-resolution. Under RuntimeDirectory=redroid-forge (tmpfs,
 # root-owned); the helper writes it, the forge only names the path in the bind.
 MEMINFO_DIR="${MEMINFO_DIR:-/run/redroid-forge/meminfo}"
+# GHSA-89hw G-01: per-instance /system overlay payloads (gapps, arm-translation, ...) are assembled by
+# the forge under this root and bind-mounted :ro into the instance at the same host path, so the proxy
+# must allow binds under it or walled create 403s ("not under an allowed prefix") -- which made the two
+# flagship BYO modules uninstallable in walled mode. Must MATCH docker-compose.yml's REDROID_FORGE_PAYLOAD_ROOT
+# (default ${PWD}/backend/data/payloads == $BIND_DATA_DIR/payloads). Unlike meminfo this dir IS forge-
+# writable, but allowing it does not reintroduce the GHSA-pwxr TOCTOU: the helper's dockerProxy
+# bindSymlinkEscape realpath-resolves every bind source and re-checks it is still under an allowed
+# prefix, so a planted symlink (payloads/x -> /etc) resolves outside the allowlist and is refused.
+PAYLOAD_ROOT="${REDROID_FORGE_PAYLOAD_ROOT:-$BIND_DATA_DIR/payloads}"
 
 [ -n "$NODE_BIN" ] && [ -x "$NODE_BIN" ] || die "NODE_BIN is not an executable node path (got '$NODE_BIN'); set NODE_BIN="
 [ -f "$SRC_DIR/helper/redroid-forge-helper.js" ] || die "SRC_DIR '$SRC_DIR' is not a redroid-forge checkout"
@@ -79,7 +88,7 @@ if [ -z "$BINDER_BIND_PREFIXES" ]; then
     [ -n "$BINDER_BIND_PREFIXES" ] || echo "install-helper: WARNING no binder nodes found (/dev/binder*, /dev/binderfs) -- unprivileged instance creation will 403 until binder is set up (see backend/scripts/binder-devices.js)" >&2
   fi
 fi
-BIND_PREFIXES="${BINDER_BIND_PREFIXES},${VAAPI_DIR},${INSTALL_DIR}/backend/assets/instance-sandbox,${MEMINFO_DIR}"
+BIND_PREFIXES="${BINDER_BIND_PREFIXES},${VAAPI_DIR},${INSTALL_DIR}/backend/assets/instance-sandbox,${MEMINFO_DIR},${PAYLOAD_ROOT}"
 
 echo "install-helper: SRC_DIR=$SRC_DIR -> INSTALL_DIR=$INSTALL_DIR (unit=$UNIT_NAME, owner=$OWNER_ID)"
 
@@ -91,7 +100,9 @@ mkdir -p "$STAGE/helper" "$STAGE/backend/src/lib" "$STAGE/backend/assets"
 cp -a "$SRC_DIR/helper/." "$STAGE/helper/"
 cp -a "$SRC_DIR/backend/src/lib/." "$STAGE/backend/src/lib/"
 cp -a "$SRC_DIR/backend/assets/instance-sandbox" "$STAGE/backend/assets/"
-# the helper's writable state dir travels with the install (ports-override from forge-republish).
+# the helper's writable state dir travels with the install (under INSTALL_DIR, which is in the unit
+# ReadWritePaths): used by the fwknop daemon (helper/state/fwknop). The forge-republish ports-override
+# lives under backend/data/self-update instead (also writable; see helper/forgeRepublishHost.js).
 mkdir -p "$STAGE/helper/state"
 # never ship the installer's own copy of test material or node_modules (there are none, but be safe).
 rm -rf "$STAGE/helper/"*.test.js "$STAGE/backend/src/lib/"*.test.js 2>/dev/null || true

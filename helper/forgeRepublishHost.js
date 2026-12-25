@@ -84,11 +84,13 @@ function createForgeRepublishHost({ fs = require('fs'), path = nodePath, selfUpd
     // The UI port AND every extra forge-owned port that must follow the same interfaces (#94: the
     // launcher test port). `port` alone still drives the self-update health check below.
     const entries = publishEntries(publishHosts, [port, ...extraPorts]); // validates ports + hosts, may throw
-    // The helper's OWN writable dir under the checkout (unit ReadWritePaths; ProtectHome=read-only
-    // makes the rest of the checkout read-only to the helper) -- NOT backend/data/self-update, which
-    // the helper cannot write. compose still reads it fine (any absolute host path works in the -f
-    // chain). gitignored.
-    const dir = path.join(ctx.workingDir, 'helper', 'state');
+    // Write the override into the self-update data dir. ProtectHome=read-only makes the checkout
+    // read-only to the helper EXCEPT the unit's ReadWritePaths, and the installer only lists
+    // INSTALL_DIR and this self-update dir -- NOT <checkout>/helper/state, where this used to write,
+    // so under /home republish failed EROFS/ENOENT (the one gated path to expose the forge, which
+    // pushed the operator toward an unsafe workaround). This dir is already writable and gitignored;
+    // compose reads the override fine from here (any absolute host path works in the -f chain).
+    const dir = path.join(ctx.workingDir, 'backend', 'data', 'self-update');
     try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { /* best effort */ }
     const file = path.join(dir, OVERRIDE_NAME);
     fs.writeFileSync(file, overrideYaml(ctx.service, entries), { mode: 0o644 });

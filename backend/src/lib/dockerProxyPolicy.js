@@ -339,11 +339,21 @@ const ALLOWED_CAPS = new Set([
 // Host device nodes an instance legitimately gets (sandbox: loop-control, render node, dma_heap;
 // vaapi: render nodes). Exact paths + dir prefixes; /dev/mem, /dev/sda, ... are refused.
 // GHSA-89hw L-04: /dev/kmsg is the global (non-namespaced) host kernel log -- a cross-tenant READ leak.
-// It is allowed here because android-15's init needs to WRITE it to boot, but the sandbox maps it with
-// device-cgroup 'wm' (write+mknod, no read) and keeps CAP_SYSLOG dropped, so the instance cannot READ
-// the host ring buffer. The proxy allows the path; instanceSandbox.js enforces the write-only perms.
+// It is allowed here because android-15's init needs to WRITE it to boot, but it must be mapped with
+// device-cgroup 'wm' (write+mknod, no read) and CAP_SYSLOG dropped, so the instance cannot READ the
+// host ring buffer. GHSA-89hw L-09: the proxy (the TCB that constrains a COMPROMISED forge) must
+// enforce the write-only part itself, not trust instanceSandbox.js -- a `Devices` entry carries an
+// implicit device-cgroup rule (`c 1:11 <perms>`) and `/dev/kmsg` is major 1, which the explicit
+// DeviceCgroupRules allowlist (DEFAULT_ALLOWED_DEVICE_MAJORS) already rejects, so a compromised forge
+// could only re-open the read via a `Devices:[{PathOnHost:'/dev/kmsg', CgroupPermissions:'rwm'}]`.
+// DEVICE_NO_READ pins such paths to a read-less permission string in the Devices loop below, so the
+// "no read, independent of the host's dmesg_restrict" barrier lives in the proxy, not only the forge.
 const DEVICE_ALLOW_EXACT = new Set(['/dev/loop-control', '/dev/kmsg']);
 const DEVICE_ALLOW_PREFIXES = Object.freeze(['/dev/dri/', '/dev/dma_heap/']);
+// Allowed device paths that must never be mapped readable (write/mknod only), enforced on Devices[].
+const DEVICE_NO_READ = new Set(['/dev/kmsg']);
+// A Devices[] CgroupPermissions string is some subset of r/w/m (Docker's device permission bits).
+const DEVICE_PERMS_RE = /^[rwm]{1,3}$/;
 
 // DeviceCgroupRules the forge grants: binderfs (char 238), legacy misc/binder (char 10) and loop
 // (block 7). A rule is `<c|b> <major>:<minor> <perms>`; the major must be numeric and on this list,
@@ -569,8 +579,13 @@ function validateCreateSpec(body, { allowedBindPrefixes = [], ownerId = '', allo
   }
   for (const dev of host.Devices || []) {
     const dp = dev && dev.PathOnHost;
-    if (pathHasTraversal(dp)) errors.push(`Devices host path ${JSON.stringify(dp)} contains a ".." segment and is not allowed`);
-    else if (!deviceHostPathAllowed(dp)) errors.push(`Devices host path ${JSON.stringify(dp)} is not on the allowlist`);
+    if (pathHasTraversal(dp)) { errors.push(`Devices host path ${JSON.stringify(dp)} contains a ".." segment and is not allowed`); continue; }
+    if (!deviceHostPathAllowed(dp)) { errors.push(`Devices host path ${JSON.stringify(dp)} is not on the allowlist`); continue; }
+    // GHSA-89hw L-09: a Devices entry carries an implicit device-cgroup rule, so its CgroupPermissions
+    // are part of the grant and the proxy must bound them -- not trust the forge to set them safely.
+    const perms = String((dev && dev.CgroupPermissions) == null ? 'rwm' : dev.CgroupPermissions);
+    if (!DEVICE_PERMS_RE.test(perms)) errors.push(`Devices entry ${JSON.stringify(dp)} has invalid CgroupPermissions ${JSON.stringify(dev && dev.CgroupPermissions)}`);
+    else if (DEVICE_NO_READ.has(dp) && perms.includes('r')) errors.push(`Devices entry ${JSON.stringify(dp)} must be write-only (no "r"): ${JSON.stringify(perms)}`);
   }
   for (const rule of host.DeviceCgroupRules || []) {
     if (!deviceCgroupRuleAllowed(rule, allowedDeviceMajors)) errors.push(`DeviceCgroupRules entry ${JSON.stringify(rule)} is not on the allowlist`);

@@ -535,7 +535,7 @@ async function checkFwknop() {
     };
   } else {
     base = alive
-      ? { status: 'ok', detail: `fwknopd running (built-in provider), using this project's own chain (${chainName}).` }
+      ? { status: 'ok', detail: `fwknopd running (built-in provider), using this project's own chain (${chainName}). The real gate on a knock-required interface is the forge's own login plus a temporary, per-source-IP firewall opening; the SPA "knock" is a best-effort extra layer (defense in depth), not the primary protection -- so an interface stays safe even where no fwknopd is present.` }
       : {
         status: anyGated ? 'fail' : 'warn',
         detail: anyGated

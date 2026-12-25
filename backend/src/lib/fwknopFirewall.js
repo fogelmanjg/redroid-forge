@@ -115,7 +115,9 @@ function parseTempRuleLine(rawLine) {
   const comment = tokens[ci + 1];
   if (!comment || !comment.startsWith(`${TEMP_TAG}:`)) return null;
   const [, hostIp, port, openUntilStr] = comment.split(':');
-  return { hostIp, port: Number(port), openUntil: Number(openUntilStr), ruleArgs: tokens.slice(2) };
+  const si = tokens.indexOf('-s');
+  const sourceIp = si === -1 ? undefined : tokens[si + 1].replace(/\/(32|128)$/, '');
+  return { hostIp, port: Number(port), sourceIp, openUntil: Number(openUntilStr), ruleArgs: tokens.slice(2) };
 }
 
 // ---- validators (the re-check surface: the helper runs these on every request, never trusting

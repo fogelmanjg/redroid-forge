@@ -327,6 +327,26 @@ test('wall: Devices restricted to the instance device set', () => {
   assert.equal(r.ok, false);
 });
 
+test('wall: Devices CgroupPermissions are bounded; /dev/kmsg is pinned write-only (GHSA-89hw L-09)', () => {
+  // Look at the Devices-perms error specifically, so other fields of a minimal spec don't confuse it.
+  const devErr = (dev) => (policy.validateCreateSpec({ HostConfig: { Devices: [dev] } }, { allowedBindPrefixes: PREFIXES })
+    .errors || []).filter((e) => /Devices entry/.test(e));
+  const kmsg = (perms) => ({ PathOnHost: '/dev/kmsg', PathInContainer: '/dev/kmsg', CgroupPermissions: perms });
+  // kmsg write-only is fine (what the sandbox maps); read is refused by the proxy itself (the TCB),
+  // so a compromised forge cannot re-open the host-ring-buffer read regardless of dmesg_restrict.
+  assert.deepEqual(devErr(kmsg('wm')), []);
+  for (const bad of ['rwm', 'rw', 'r']) {
+    assert.equal(devErr(kmsg(bad)).length, 1, bad);
+    assert.match(devErr(kmsg(bad))[0], /write-only/);
+  }
+  // garbage permission strings are refused outright (not silently treated as full access)
+  assert.match(devErr(kmsg('rwmx'))[0] || '', /invalid CgroupPermissions/);
+  assert.match(devErr({ PathOnHost: '/dev/loop-control', CgroupPermissions: 'nope' })[0] || '', /invalid CgroupPermissions/);
+  // an ordinary device keeps full rwm; a missing perms string defaults sanely (no error)
+  assert.deepEqual(devErr({ PathOnHost: '/dev/loop-control', CgroupPermissions: 'rwm' }), []);
+  assert.deepEqual(devErr({ PathOnHost: '/dev/loop-control' }), []);
+});
+
 test('wall: DeviceCgroupRules limited to allowed majors; wildcard/all and mem/disk majors refused', () => {
   for (const ok of ['c 238:* rmw', 'b 7:216 rmw', 'c 10:54 rwm']) {
     assert.equal(policy.deviceCgroupRuleAllowed(ok), true, ok);
