@@ -26,6 +26,21 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.23] - 2026-12-25
+
+Fixes the android-15 black screen on Debian 13 / kernel 6.12 hosts (#129) and restores the walled-mode
+host introspection that the #70/#71 hardening had silently broken. Marked as a pre-release: it fixes a
+real blocker and is validated end to end on both an Intel/Debian-13/6.12 host and an AMD/Ubuntu/6.8 host,
+but is published for a prod shakedown before being promoted to a stable release.
+
+### Fixed
+- **android-15 instances no longer compose a black screen in walled mode on `nsdelegate` hosts (#129).** On Debian 13 (and any host whose cgroup2 is mounted with `nsdelegate` — systemd sets it there, Ubuntu does not) lmkd registers its PSI trigger by writing `/proc/pressure/memory` (bound to the instance's own cgroup `memory.pressure`). `nsdelegate` makes the cgroup-namespace root a delegation boundary, so that write fails with `EPERM` → lmkd crash-loops → system_server never comes up → SurfaceFlinger composes pure black. `sandbox-prepare.sh` now runs the instance under a child cgroup `rf` *below* the delegation boundary ("child-as-root"): it creates `rf`, moves the pre-init process tree into it, binds `rf` over `/sys/fs/cgroup`, and binds `rf`'s `memory.pressure` over `/proc/pressure/memory`. lmkd can then write its trigger (a child it owns), `rf`'s recursive pressure still aggregates the whole instance, and the resource ceiling is unaffected (it lives on the parent slice, above the namespace root). Uniform across hosts (on a non-`nsdelegate` host `rf` is just a writable child); the privileged path is unchanged.
+- **The fake `/proc/meminfo` tracks real usage again in walled mode (#129).** `meminfoFix.refresh()` resolved an instance's cgroup by the privileged layout (`system.slice/docker-<id>.scope`), which never matches the walled layout (`redroid.slice/.../redroid-forge-<id>.slice/docker-<id>.scope`), so every refresh silently no-op'd and the fake meminfo stayed frozen at its placeholder (`MemFree == MemTotal`, `Cached == 0`). It now reads the instance's live memory stats through the helper (which resolves the scope from the init pid), so MemFree/Cached reflect the real cgroup usage — restoring both a correct meminfo and per-instance OOM protection (lmkd sees real free memory, not a constant 4 GB). Also fixes a frozen-file bug: the helper wrote the per-instance meminfo with a temp-file rename, which swapped the inode the container had bind-mounted at boot so updates never reached inside; it now writes in place.
+- **App memory, scrcpy video-session tracking and the OOM-kill counter work in walled mode (#50, #53, #54, #83).** These read host `/proc`/cgroup directly, which the forge lost when #70/#71 dropped `pid:host` and moved it off the host cgroup tree. They now go through the privileged helper (the same pattern `binder.js` already used), so app memory (`/:id/apps`), the video-session tracker and the per-instance OOM-kill counter report real data again instead of empty/zero. The OOM-kill counter also now reads the parent slice where the ceiling (and the kill) actually lands, not the leaf scope where it always read zero. Liveness checks (`isRunning`) move from a cgroup-directory probe (which could not see a walled instance) to a Docker inspect through the proxy, correct in both modes.
+
+### Security
+- **The forge no longer mounts the host `/sys/fs/cgroup` in walled mode.** With every cgroup read moved to the helper (above), the hardened (walled) container drops its read-only `/sys/fs/cgroup` bind entirely — it has no host-cgroup access at all and asks the helper, which owns it. The bind moves to the privileged prod override, where the forge has no helper and reads the tree directly (`docker-compose.yml`, `docker-compose.prod-privileged.yml`, `docs/SECURITY-MODEL.md`).
+
 ## [1.6.22] - 2026-12-25
 
 ### Security
