@@ -62,13 +62,32 @@ $X mount -t proc -o nosuid,nodev,noexec,hidepid=invisible,gid=3009 proc /proc
 # meminfo fix: bind the forge-generated fake /proc/meminfo (bound onto /vendor at create) over /proc.
 [ -f /vendor/.redroid-forge-meminfo ] && $X mount -o bind /vendor/.redroid-forge-meminfo /proc/meminfo
 
-# cpuFix + psiFix: binds the strict profile forbids the instance (onto /sys/devices/** and /proc/**).
+# cpuFix: bind the strict profile forbids the instance (onto /sys/devices/**).
 if [ -f /vendor/etc/redroid-forge-cpus ]; then
   for f in online possible present; do
     $X mount -o bind /vendor/etc/redroid-forge-cpus /sys/devices/system/cpu/$f
   done
 fi
-[ -f /sys/fs/cgroup/memory.pressure ] && $X mount -o bind /sys/fs/cgroup/memory.pressure /proc/pressure/memory
+
+# psiFix v2 "child-as-root" (#129): lmkd registers a PSI trigger by WRITING /proc/pressure/memory
+# (bound here onto the instance's own cgroup memory.pressure). On a host whose cgroup2 is mounted with
+# `nsdelegate` (Debian 13 / systemd; Ubuntu does not) the cgroup-NAMESPACE ROOT is a delegation
+# boundary: a process inside cannot write its own root's control files, so lmkd's trigger write gets
+# EPERM -> lmkd crash-loops -> system_server never comes up -> SurfaceFlinger composes black (#129 on
+# n02, kernel 6.12; server01/6.8 has no nsdelegate so the old root-ns bind worked there). Fix: make a
+# child cgroup `rf` BELOW that boundary, move the whole pre-init process tree into it, and bind `rf`
+# over /sys/fs/cgroup so Android runs entirely inside `rf`. `rf` is a child of the ns-root, so lmkd
+# CAN write its trigger there, and rf's recursive pressure still aggregates the whole instance. The
+# resource ceiling is untouched (enforced on the parent slice, above the ns-root and unreachable).
+# Uniform: on a non-nsdelegate host `rf` is just a writable child too. Security-reviewed 25/12/2026:
+# equal-or-more restrictive than the old bind (the memory controller is not delegated to `rf`, and
+# the bind hides the ns-root R). This is why the host-side cgroup readers tolerate a trailing `/rf`.
+if [ -f /sys/fs/cgroup/memory.pressure ]; then
+  $X mkdir -p /sys/fs/cgroup/rf
+  for p in $($X cat /sys/fs/cgroup/cgroup.procs); do echo "$p" > /sys/fs/cgroup/rf/cgroup.procs 2>/dev/null || true; done
+  $X mount --bind /sys/fs/cgroup/rf /sys/fs/cgroup
+  $X mount -o bind /sys/fs/cgroup/memory.pressure /proc/pressure/memory
+fi
 
 # /proc/sys outside net.*: copies on tmpfs. Android writes these; the host's are never reached. This
 # is also what HIDES the host's core_pattern/sysrq from the instance (the strict profile also denies
