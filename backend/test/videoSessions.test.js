@@ -55,8 +55,15 @@ test('readMemory: used leaves out the inactive page cache', () => {
   fs.writeFileSync(path.join(d, 'memory.stat'), `anon 1\nfile 9\ninactive_file ${512 * 1024 * 1024}\n`);
   assert.deepEqual(vs.readMemory(CID, { cgroupRoot: root }), { currentMb: 2048, usedMb: 1536 });
   assert.equal(vs.readMemory(CID2, { cgroupRoot: root }), null);
-  assert.equal(vs.isRunning(CID, { cgroupRoot: root }), true);
-  assert.equal(vs.isRunning(CID2, { cgroupRoot: root }), false);
+});
+
+test('memoryFromStats maps the helper instance-mem-stats bytes to readMemory shape (walled path)', () => {
+  assert.deepEqual(
+    vs.memoryFromStats({ currentBytes: 2048 * 1024 * 1024, inactiveFileBytes: 512 * 1024 * 1024 }),
+    { currentMb: 2048, usedMb: 1536 },
+  );
+  assert.equal(vs.memoryFromStats({ currentBytes: 0 }), null);
+  assert.equal(vs.memoryFromStats(null), null);
 });
 
 test('selectToKeep: same rule as the crash logs; open sessions always stay', () => {

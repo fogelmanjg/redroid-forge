@@ -125,20 +125,55 @@ function createInstanceHealthHost({
   // Read a host file as utf8 (/proc/<pid>/cgroup, /sys/fs/cgroup/.../memory.events). Injectable.
   readFile = (p) => fs.promises.readFile(p, 'utf8'),
 } = {}) {
-  // #83 (memory-runaway): the instance's cumulative cgroup-OOM-kill count. The instance's own cgroup
-  // path comes from its init pid (`docker inspect` -> /proc/<pid>/cgroup, the v2 `0::<path>` line);
-  // `<path>/memory.events` has `oom_kill <n>`. Cumulative -- the RATE (a loop) is the caller's job
-  // across polls. Best-effort: any failure (older kernel, path moved, not privileged) returns null.
+  // #83 (memory-runaway): the instance's cumulative cgroup-OOM-kill count. Resolve the instance's
+  // cgroup from its init pid (`docker inspect` -> /proc/<pid>/cgroup, the v2 `0::<path>` line), then
+  // read memory.events of the per-instance SLICE, not the scope. The walled cap lives on the parent
+  // slice redroid-forge-<id>.slice (measured on n02: slice memory.max=4.37GB, scope memory.max=~max/
+  // uncapped), so a cap-driven OOM counts on the slice and propagates UP to its ancestors -- never
+  // DOWN to the scope. Reading the scope (as before) therefore saw 0 kills forever in walled, so the
+  // runaway detection never fired. memory.events is hierarchical, so the slice also captures any kill
+  // in its subtree (scope, and the psiFix `rf` child) -- strictly more complete than the scope.
+  // Cumulative -- the RATE (a loop) is the caller's job across polls. This path runs only in the
+  // helper (walled); a privileged forge reads its own layout. Best-effort: any failure returns null.
   async function readOomKills(containerId) {
     try {
       const pid = String(await run('docker', ['inspect', '-f', '{{.State.Pid}}', containerId])).trim();
       if (!/^\d+$/.test(pid) || pid === '0') return null;
       const cg = await readFile(`/proc/${pid}/cgroup`);
-      const rel = (String(cg).split('\n').find((l) => l.startsWith('0::')) || '').slice(3).trim();
+      let rel = (String(cg).split('\n').find((l) => l.startsWith('0::')) || '').slice(3).trim();
       if (!rel.startsWith('/')) return null;
-      const ev = await readFile(`/sys/fs/cgroup${rel}/memory.events`);
+      rel = rel.replace(/\.scope\/.*/, '.scope'); // normalize to the scope (drop a `/rf` or any child)
+      const slice = rel.replace(/\/[^/]+\.scope$/, ''); // the scope's parent = the per-instance slice (the cap lives here)
+      if (slice === rel || !slice) return null; // no scope segment -> unknown layout, skip
+      const ev = await readFile(`/sys/fs/cgroup${slice}/memory.events`);
       const m = /(^|\n)oom_kill\s+(\d+)/.exec(String(ev));
       return m ? Number(m[2]) : null;
+    } catch { return null; }
+  }
+
+  // Raw cgroup v2 memory numbers for one instance, read from the host (meminfoFix synthesizes the
+  // fake /proc/meminfo from these; the forge's own container is unprivileged (#71) and, in the walled
+  // layout, cannot find or read the instance's cgroup -- its CgroupParent is a custom slice, not the
+  // standard docker one). Same pid->`0::<path>` resolution as readOomKills, then truncated at
+  // `docker-<id>.scope` so it reads the SCOPE, which aggregates the whole instance regardless of any
+  // child cgroup the sandbox nests below it (e.g. the psiFix child). Returns null on any failure so
+  // the caller skips the tick (the instance keeps its last file, same as before).
+  async function memStats(containerId) {
+    try {
+      const pid = String(await run('docker', ['inspect', '-f', '{{.State.Pid}}', containerId])).trim();
+      if (!/^\d+$/.test(pid) || pid === '0') return null;
+      const cg = await readFile(`/proc/${pid}/cgroup`);
+      let rel = (String(cg).split('\n').find((l) => l.startsWith('0::')) || '').slice(3).trim();
+      if (!rel.startsWith('/')) return null;
+      rel = rel.replace(/\.scope\/.*/, '.scope'); // read the scope, not a child nested below it
+      const base = `/sys/fs/cgroup${rel}`;
+      const current = Number((/^(\d+)/.exec(String(await readFile(`${base}/memory.current`))) || [])[1]);
+      if (!Number.isFinite(current)) return null;
+      const stat = String(await readFile(`${base}/memory.stat`).catch(() => ''));
+      const fileBytes = Number((/^file\s+(\d+)/m.exec(stat) || [])[1] || 0);
+      const inactiveFileBytes = Math.min(fileBytes, Number((/^inactive_file\s+(\d+)/m.exec(stat) || [])[1] || 0));
+      const swapCurrentBytes = Number((/^(\d+)/.exec(String(await readFile(`${base}/memory.swap.current`).catch(() => '0'))) || [])[1] || 0);
+      return { currentBytes: current, fileBytes, inactiveFileBytes, swapCurrentBytes };
     } catch { return null; }
   }
 
@@ -223,7 +258,7 @@ function createInstanceHealthHost({
     catch (e) { throw bad(`could not signal system_server (pid ${ss.pid}): ${e.message}`); }
   }
 
-  return { snapshot, killHelpers, restartSystemServer };
+  return { snapshot, killHelpers, restartSystemServer, memStats };
 }
 
 module.exports = { createInstanceHealthHost, parseDockerTop, findSystemServer, findPreInitialized, findTopApp, findHungHelpers, CONTAINER_RE };

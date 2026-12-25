@@ -190,7 +190,7 @@ test('meminfo-write refuses non-string or oversized content', async () => {
   await assert.rejects(helper.meminfoWrite({ volumeName: 'redroid-forge-x', content: 'a'.repeat(5000) }, { fs: mockFs }), /invalid meminfo content/);
 });
 
-test('meminfo-write writes to a tmp then renames onto the final file, under the meminfo dir', async () => {
+test('meminfo-write writes the final file IN PLACE (no rename -- a rename would freeze the container bind)', async () => {
   const ops = [];
   const mockFs = {
     mkdirSync: (p) => ops.push(['mkdir', p]),
@@ -202,9 +202,14 @@ test('meminfo-write writes to a tmp then renames onto the final file, under the 
   assert.equal(ops[0][0], 'mkdir');
   assert.match(ops[0][1], /\/redroid-forge-cap$/);
   assert.equal(ops[1][0], 'write');
-  assert.match(ops[1][1], /\.meminfo\.tmp\./); // never writes the final name directly
-  assert.equal(ops[2][0], 'rename');
-  assert.match(ops[2][2], /\/meminfo$/); // atomic swap onto the final file
+  assert.match(ops[1][1], /\/redroid-forge-cap\/meminfo$/); // writes the final file directly, same inode
+  assert.ok(!ops.some((o) => o[0] === 'rename'), 'no rename -- the inode must stay put for the bind');
+});
+
+test('video-session-scan returns the host-side scan of scrcpy servers', async () => {
+  const servers = [{ key: '9:7', pid: 9, containerId: 'a'.repeat(64), startedMs: 1, scid: null }];
+  const res = await helper.videoSessionScan({}, { scan: () => servers });
+  assert.deepEqual(res, { servers });
 });
 
 test('meminfo-cleanup refuses an unsafe name, else removes the vol dir', async () => {

@@ -48,8 +48,8 @@ test('left-behind video session: offers restarting that instance', async () => {
   assert.deepEqual(r.actions[0].params, { name: 'g' });
 });
 
-test('host memory over the RAM: offers Instances and Settings', () => {
-  const r = doctor.checkHostMemory({
+test('host memory over the RAM: offers Instances and Settings', async () => {
+  const r = await doctor.checkHostMemory({
     instances: () => [{ containerId: 'x', memoryMb: 9000 }], isRunning: () => true, headroomMb: () => 384, hostMb: () => 4000,
   });
   assert.deepEqual(r.actions.map((a) => a.tab), ['instances', 'settings']);

@@ -62,6 +62,9 @@ const launcherFirewallHost = require('./launcherFirewallHost');
 const binderHost = require('./binderHost');
 // #81 piece 2: read-only host-side health snapshot of an instance (for the wedge watchdog).
 const instanceHealthHost = require('./instanceHealthHost');
+const appMemoryHost = require('./appMemoryHost');
+// #53/#54: scrcpy video-session scan of the host (the walled forge has no pid:host to read /proc).
+const videoSessions = require('../backend/src/lib/videoSessions');
 // #1.6.9: installs the forge->instance firewall rules on the isolated bridge (enable_icc=false).
 const instanceIsolationHost = require('./instanceIsolationHost');
 // GHSA-pwxr: shared pure lib for the per-instance /proc/meminfo file. The forge renders the bytes;
@@ -204,6 +207,10 @@ function binderHostRt() { if (!binderRuntime) binderRuntime = binderHost.createB
 // #81 piece 2: one instance-health host reader per helper process. Lazily created.
 let healthRuntime = null;
 function instanceHealth() { if (!healthRuntime) healthRuntime = instanceHealthHost.createInstanceHealthHost(); return healthRuntime; }
+
+// #50: one app-memory host gatherer per helper process. Lazily created.
+let appMemoryRuntime = null;
+function appMemoryHostRt() { if (!appMemoryRuntime) appMemoryRuntime = appMemoryHost.createAppMemoryHost(); return appMemoryRuntime; }
 
 // #1.6.9: one instance-isolation firewall runtime per helper process. Lazily created.
 let isoRuntime = null;
@@ -522,6 +529,25 @@ async function instanceHealthSnapshot(req, deps = {}) {
   const rt = deps.runtime || instanceHealth();
   return { snapshot: await rt.snapshot({ containerId: req.container, adbPort: req.adbPort }) };
 }
+// Raw cgroup memory numbers for one instance (meminfoFix reads them from here in the walled layout,
+// where the forge's own container cannot find/read the instance's cgroup). Read-only.
+async function instanceMemStats(req, deps = {}) {
+  const rt = deps.runtime || instanceHealth();
+  return { stats: await rt.memStats(req.container) };
+}
+// #50: raw per-process memory + packages.list + cgroup usage for one instance, read host-side (the
+// walled forge has no pid:host and cannot find/read the instance's /proc or cgroup). Read-only; the
+// forge groups the processes into apps itself.
+async function instanceAppMemory(req, deps = {}) {
+  const rt = deps.runtime || appMemoryHostRt();
+  return await rt.collect(req.container);
+}
+// #53/#54: all scrcpy video-session server processes on the host (pid, container, start time, scid),
+// read host-side. The forge maps them to its own running instances. Read-only.
+async function videoSessionScan(req, deps = {}) {
+  const scan = deps.scan || videoSessions.scanServers;
+  return { servers: scan() };
+}
 // #81 piece 4 (actions): reap the instance's hung adb helpers / soft-restart its system_server. The
 // helper re-derives the targets host-side (never a PID from the forge) and re-validates every field.
 async function instanceKillHelpers(req, deps = {}) {
@@ -545,10 +571,10 @@ async function instanceIsolationEnsure(req, deps = {}) {
 }
 
 // GHSA-pwxr: write one instance's fake /proc/meminfo in MEMINFO_DIR (root-owned). The volume name is
-// re-validated here (never trust the caller) so it cannot escape the dir, the content is size-capped,
-// and the write is atomic (tmp in the same dir + rename) so Android never reads a half-written file.
-// Because this dir is not forge-writable, the forge cannot plant a symlink in the bind source --
-// closing the TOCTOU the forge-side realpath could not.
+// re-validated here (never trust the caller) so it cannot escape the dir, and the content is
+// size-capped. The write is IN PLACE (see the body for why a rename would freeze the container's
+// bind). Because this dir is not forge-writable, the forge cannot plant a symlink in the bind source
+// -- closing the TOCTOU the forge-side realpath could not.
 async function meminfoWrite(req, deps = {}) {
   const io = deps.fs || fs;
   const vol = meminfoContent.assertSafeVolumeName(req.volumeName);
@@ -558,9 +584,16 @@ async function meminfoWrite(req, deps = {}) {
   const dir = path.join(MEMINFO_DIR, vol);
   io.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'meminfo');
-  const tmp = path.join(dir, `.meminfo.tmp.${process.pid}.${Date.now()}`);
-  io.writeFileSync(tmp, req.content, { mode: 0o644 });
-  io.renameSync(tmp, file);
+  // Write IN PLACE (truncate + one write), NOT tmp+rename. The container bind-mounts THIS file (its
+  // inode, frozen at boot); a rename swaps the inode out from under the bind, so the instance stays
+  // pinned to whatever it bound and never sees a refresh -- found live 25/12/2026: a walled
+  // instance's fake meminfo was stuck at the create-time placeholder while the host file updated
+  // fine. The content is a few hundred bytes (a single write()) and Android reads /proc/meminfo in
+  // one read, so a reader sees either the old or the new bytes, never a torn mix; any once-in-a-
+  // lifetime partial is corrected on the next tick. This matches the forge's own on-host write
+  // (fs.writeFileSync, also in place) -- the two modes now behave identically. GHSA-pwxr was about
+  // the bind source being root-owned (it still is: 0644 in this root-only dir), not about rename.
+  io.writeFileSync(file, req.content, { mode: 0o644 });
   return { path: file };
 }
 
@@ -749,6 +782,9 @@ const OPS = {
   'binder-ensure-nodes': binderEnsureNodes,
   'binder-ensure-legacy-access': binderEnsureLegacyWorldAccess,
   'instance-health-snapshot': instanceHealthSnapshot,
+  'instance-mem-stats': instanceMemStats,
+  'instance-app-memory': instanceAppMemory,
+  'video-session-scan': videoSessionScan,
   'instance-kill-helpers': instanceKillHelpers,
   'instance-restart-system-server': instanceRestartSystemServer,
   'instance-isolation-ensure': instanceIsolationEnsure,
@@ -864,7 +900,7 @@ function startDockerProxy() {
 
 module.exports = {
   applyLimits, loadApparmor, handle, startServer, startDockerProxy, envList, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES,
-  meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare,
+  meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare, instanceMemStats, instanceAppMemory, videoSessionScan,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   helperAdbRange, hostIpv4s,
   hwsimClaim, kmodReload, // GHSA-89hw M-01/M-02 (exported for tests)

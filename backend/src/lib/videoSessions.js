@@ -100,7 +100,19 @@ function cgroupDir(containerId, cgroupRoot = CGROUP_ROOT) {
   return null;
 }
 
-// -> { currentMb, usedMb } or null.
+// Map the raw bytes from the helper's instance-mem-stats op to readMemory's shape, so the walled
+// path (which cannot read the host cgroup directly) yields the same { currentMb, usedMb }. Pure.
+function memoryFromStats(stats) {
+  if (!stats) return null;
+  const current = Number(stats.currentBytes);
+  if (!Number.isFinite(current) || current <= 0) return null;
+  const inactive = Number(stats.inactiveFileBytes) || 0;
+  const mb = (b) => Math.round(b / (1024 * 1024));
+  return { currentMb: mb(current), usedMb: mb(Math.max(0, current - inactive)) };
+}
+
+// -> { currentMb, usedMb } or null. The privileged (forge-local) path; walled uses memoryFromStats
+// over the helper's instance-mem-stats op instead (the forge has no host cgroup tree there).
 function readMemory(containerId, { cgroupRoot = CGROUP_ROOT } = {}) {
   const dir = cgroupDir(containerId, cgroupRoot);
   if (!dir) return null;
@@ -188,7 +200,7 @@ function createTracker({
     const mark = (id, r) => { if (!changed.has(id)) changed.set(id, []); if (!changed.get(id).includes(r)) changed.get(id).push(r); };
 
     for (const inst of running) {
-      const mem = memory(inst.containerId);
+      const mem = await memory(inst.containerId);
       if (!mem) continue;
       const kept = (samples.get(inst.id) || []).filter((x) => t - x.t <= SAMPLE_KEEP_MS);
       kept.push({ t, mem });
@@ -198,7 +210,7 @@ function createTracker({
 
     const seen = new Set();
     const own = ownScids();
-    for (const s of scan()) {
+    for (const s of await scan()) {
       const inst = byContainer.get(s.containerId);
       if (!inst) continue;
       seen.add(s.key);
@@ -263,12 +275,11 @@ function createTracker({
   };
 }
 
-// Running = its container has a cgroup right now (no Docker API call on every tick).
-function isRunning(containerId, { cgroupRoot = CGROUP_ROOT } = {}) {
-  return !!containerId && cgroupDir(containerId, cgroupRoot) !== null;
-}
+// Liveness (is the container running) now goes through dockerRuntime.isRunning (the Docker socket /
+// filtering proxy), which works in both postures -- the old cgroup-existence probe here could not
+// run in the walled posture (no host cgroup tree) and always said "not running".
 
 module.exports = {
-  createTracker, isRunning, scanServers, readMemory, parseStartTicks, containerIdFromCgroup, selectToKeep,
+  createTracker, scanServers, readMemory, memoryFromStats, parseStartTicks, containerIdFromCgroup, selectToKeep,
   list, cleanup, describeRecent, fileFor, PEAK_WINDOW_MS, KEEP_LAST, KEEP_MS, TICK_MS,
 };

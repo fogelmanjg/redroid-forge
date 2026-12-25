@@ -75,7 +75,7 @@ is the hardened 1.3.0 default.
 | ~~`network_mode: host`~~ → **`bridge`** | ~~Listening on real interfaces, iptables, port knocking~~ → iptables/port-knocking are in the helper; the forge reaches instance ADB over the container network | ~~Shares the host's network stack~~ → **its own network namespace;** its port is published to host loopback only |
 | `/run/redroid-forge` | Reaching the privileged helper (the broker for every root operation above) | A unix socket; the helper re-validates every request and owns the only root access |
 | `/lib/modules` (read-only) | So the helper can match modules to the running kernel | — |
-| `/sys/fs/cgroup` (read-only) | Reading each instance's real memory use (for the RAM shown inside Android) | Read access to the host's cgroup tree (read-only; writing a limit goes through the helper) |
+| ~~`/sys/fs/cgroup` (read-only)~~ → **(dropped)** | ~~Reading each instance's real memory use~~ → read host-side by the helper (`instance-mem-stats` / `instance-app-memory` / `video-session-scan`) | ~~Read access to the host's cgroup tree~~ → **no host cgroup access;** it asks the helper, which owns it |
 | `/dev/binderfs` | Binder devices for Android | — |
 | `./backend/data` | All of redroid-forge's own state | See "Where it keeps secrets" |
 

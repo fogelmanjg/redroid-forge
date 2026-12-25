@@ -2322,8 +2322,29 @@ async function applyVideoHeadroom({ log = (m) => console.log(`[videoMemory] ${m}
 // #53: records when each video session (scrcpy) starts and ends (lib/videoSessions.js). Started
 // once from server.js.
 function startVideoSessionTracker() {
+  const walled = require('../lib/forgeMode').isWalled();
   const tracker = videoSessions.createTracker({
-    listRunning: async () => store.readAll().filter((i) => videoSessions.isRunning(i.containerId)),
+    // Running = the Docker socket says so (works walled; the old cgroup probe did not -- see
+    // videoSessions.js). Same pattern as the android-restart and health watches above.
+    listRunning: async () => {
+      const out = [];
+      for (const inst of store.readAll()) {
+        if (!inst.containerId) continue;
+        if (await runtime.isRunning(inst.containerId)) out.push(inst);
+      }
+      return out;
+    },
+    // Host /proc + cgroup reads go through the privileged helper when walled (#71), directly
+    // otherwise. The scan is host-global (all scrcpy servers); memory reuses the instance-mem-stats op.
+    scan: walled
+      ? async () => { const r = await forgeHelper.videoSessionScan(); return (r && r.servers) || []; }
+      : () => videoSessions.scanServers(),
+    memory: walled
+      ? async (containerId) => {
+        const r = await forgeHelper.instanceMemStats(containerId).catch(() => null);
+        return r && r.stats ? videoSessions.memoryFromStats(r.stats) : null;
+      }
+      : (containerId) => videoSessions.readMemory(containerId),
     ownScids: () => require('../lib/scrcpy/viewerSession').activeServerScids(),
     // #54: while a session is open, Android sees the video headroom as free memory -- right away,
     // not at the next meminfo tick.

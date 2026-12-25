@@ -87,14 +87,14 @@ test('tracker reports when an instance gets / loses its open sessions, once per 
   assert.deepEqual(calls, [['i1', true], ['i1', false]]);
 });
 
-test('Doctor: host memory -- ok under the host RAM, warn over it, instances without a limit noted', () => {
+test('Doctor: host memory -- ok under the host RAM, warn over it, instances without a limit noted', async () => {
   const inst = (memoryMb) => ({ containerId: 'x', memoryMb });
   const base = { isRunning: () => true, headroomMb: () => 384, hostMb: () => 16000 };
-  const ok = checkHostMemory({ ...base, instances: () => [inst(3072), inst(4096), inst(null)] });
+  const ok = await checkHostMemory({ ...base, instances: () => [inst(3072), inst(4096), inst(null)] });
   assert.equal(ok.status, 'ok');
   assert.match(ok.detail, /7168 MB chosen \+ 768 MB for video sessions = 7936 MB, on a host with 16000 MB/);
   assert.match(ok.detail, /1 running instance\(s\) have no memory limit/);
-  const warn = checkHostMemory({ ...base, instances: () => [inst(8192), inst(8000)] });
+  const warn = await checkHostMemory({ ...base, instances: () => [inst(8192), inst(8000)] });
   assert.equal(warn.status, 'warn');
   assert.ok(warn.fix);
 });

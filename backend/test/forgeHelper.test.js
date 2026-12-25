@@ -50,6 +50,38 @@ test('applyLimits builds the apply-limits request with the limits flattened', as
   await p;
 });
 
+test('instanceMemStats builds the instance-mem-stats request and returns the stats', async () => {
+  const conn = fakeConn();
+  const p = forgeHelper.instanceMemStats('redroid-x', { connect: () => conn });
+  conn.emit('connect');
+  assert.deepEqual(JSON.parse(conn.written[0]), { op: 'instance-mem-stats', container: 'redroid-x' });
+  conn.emit('data', Buffer.from('{"ok":true,"stats":{"currentBytes":123,"fileBytes":9,"inactiveFileBytes":4,"swapCurrentBytes":0}}\n'));
+  const resp = await p;
+  assert.deepEqual(resp.stats, { currentBytes: 123, fileBytes: 9, inactiveFileBytes: 4, swapCurrentBytes: 0 });
+});
+
+test('instanceAppMemory builds the instance-app-memory request and returns the raw gather', async () => {
+  const conn = fakeConn();
+  const p = forgeHelper.instanceAppMemory('redroid-x', { connect: () => conn });
+  conn.emit('connect');
+  assert.deepEqual(JSON.parse(conn.written[0]), { op: 'instance-app-memory', container: 'redroid-x' });
+  conn.emit('data', Buffer.from('{"ok":true,"running":true,"processes":[{"pid":1,"uid":10050}],"packagesList":"com.x 10050\\n","memory":{"usedMb":5,"limitMb":10}}\n'));
+  const resp = await p;
+  assert.equal(resp.running, true);
+  assert.deepEqual(resp.processes, [{ pid: 1, uid: 10050 }]);
+  assert.deepEqual(resp.memory, { usedMb: 5, limitMb: 10 });
+});
+
+test('videoSessionScan builds the video-session-scan request and returns the servers', async () => {
+  const conn = fakeConn();
+  const p = forgeHelper.videoSessionScan({ connect: () => conn });
+  conn.emit('connect');
+  assert.deepEqual(JSON.parse(conn.written[0]), { op: 'video-session-scan' });
+  conn.emit('data', Buffer.from('{"ok":true,"servers":[{"key":"9:7","pid":9,"containerId":"abc","startedMs":1,"scid":null}]}\n'));
+  const resp = await p;
+  assert.deepEqual(resp.servers, [{ key: '9:7', pid: 9, containerId: 'abc', startedMs: 1, scid: null }]);
+});
+
 test('loadApparmor sends the load-apparmor op', async () => {
   const conn = fakeConn();
   const p = forgeHelper.loadApparmor({ connect: () => conn });

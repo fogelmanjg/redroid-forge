@@ -18,6 +18,8 @@
 const fs = require('fs');
 const path = require('path');
 const { execAndroidWithRetry } = require('./androidExec');
+const forgeMode = require('./forgeMode');
+const forgeHelper = require('./forgeHelper');
 
 const PROC_ROOT = process.env.REDROID_FORGE_PROC_ROOT || '/proc';
 const CGROUP_ROOT = process.env.REDROID_FORGE_CGROUP_ROOT || '/sys/fs/cgroup';
@@ -146,18 +148,35 @@ async function thirdPartyPackages(containerId, opts = {}) {
   }
 }
 
-async function list(instance, {
-  procRoot = PROC_ROOT, cgroupRoot = CGROUP_ROOT, exec,
-} = {}) {
+// Gather the host-side inputs ({ processes, byUid, memory }) for one instance, or null if not
+// running. Two paths for the two postures (same split as binder.js):
+//   - walled (#71): the forge has no pid:host and cannot read the instance's /proc, nor find its
+//     cgroup (custom slice) -- the privileged helper reads the raw numbers and returns them; the
+//     grouping below stays in the forge. The helper reads the LIMIT from the slice (the real cap).
+//   - privileged: this process has pid:host and the host cgroup tree, so it reads directly as before.
+async function gather(instance, { procRoot, cgroupRoot, helper = forgeHelper } = {}) {
+  if (forgeMode.isWalled()) {
+    const g = await helper.instanceAppMemory(instance.containerId);
+    if (!g || !g.running) return null;
+    return { processes: g.processes || [], byUid: parsePackagesList(g.packagesList), memory: g.memory || null };
+  }
   const pids = containerPids(instance.containerId, { cgroupRoot });
   if (pids.length === 0) return null; // not running
   const processes = pids.map((pid) => readProcess(pid, procRoot)).filter(Boolean);
   // Any process of the container sees its /data: read packages.list through it.
   const byUid = parsePackagesList(readText(path.join(procRoot, String(pids[0]), 'root', 'data', 'system', 'packages.list')));
+  return { processes, byUid, memory: readCgroupMemory(instance.containerId, cgroupRoot) };
+}
+
+async function list(instance, {
+  procRoot = PROC_ROOT, cgroupRoot = CGROUP_ROOT, exec, helper,
+} = {}) {
+  const g = await gather(instance, { procRoot, cgroupRoot, helper });
+  if (!g) return null; // not running
   const thirdParty = await thirdPartyPackages(instance.containerId, exec ? { exec } : {});
   return {
-    memory: readCgroupMemory(instance.containerId, cgroupRoot),
-    apps: groupApps(processes, byUid, { thirdParty, backgroundDenied: instance.backgroundDenied || [] }),
+    memory: g.memory,
+    apps: groupApps(g.processes, g.byUid, { thirdParty, backgroundDenied: instance.backgroundDenied || [] }),
   };
 }
 
@@ -219,6 +238,6 @@ async function reapply(instance, opts = {}) {
 }
 
 module.exports = {
-  list, thirdPartyPackages, forceStop, setBackground, setCachedLimit, assertCachedLimit, reapply, reapplyScript, assertPackage, CACHED_LIMITS,
+  list, gather, thirdPartyPackages, forceStop, setBackground, setCachedLimit, assertCachedLimit, reapply, reapplyScript, assertPackage, CACHED_LIMITS,
   containerPids, stateFromAdj, parsePackagesList, groupApps, readProcess,
 };

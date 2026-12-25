@@ -311,6 +311,15 @@ async function inspect(containerId) {
   return docker.getContainer(containerId).inspect();
 }
 
+// Is this instance's container running right now? Asks the Docker socket (the filtering proxy in the
+// walled posture), so it works in BOTH postures -- unlike a cgroup-existence probe, which a walled
+// forge cannot do (no host cgroup tree). False on any error (container never created, or gone).
+async function isRunning(containerId) {
+  if (!containerId) return false;
+  try { return (await inspect(containerId)).State.Status === 'running'; }
+  catch { return false; }
+}
+
 // The real host path backing a named volume (what `docker volume inspect` shows as
 // Mountpoint) -- instances use a Docker-managed named volume for /data, not a bind mount
 // to a path redroid-forge picks, so this is the only way to answer "where does my data
@@ -477,7 +486,7 @@ async function runEphemeral(image, cmd, binds, timeoutMs = 30000) {
 
 module.exports = {
   docker, listLocalImageTags, create, start, stop, restart, restartContainer, remove, removeVolume, rename,
-  inspect, inspectVolume, getImageDigest, getPid, getBridgeIp, exec, runEphemeral,
+  inspect, isRunning, inspectVolume, getImageDigest, getPid, getBridgeIp, exec, runEphemeral,
   readLogs, readFile, writeFile, updateResources, expectStart, consumeExpectedStart,
   instanceNetwork, pickInstanceIp,
 };

@@ -35,3 +35,9 @@ services:
       # The raw socket, re-added (the hardened base does not mount it). Root-equivalent -- see
       # docs/SECURITY-MODEL.md; only here until this host runs the proxy.
       - /var/run/docker.sock:/var/run/docker.sock
+      # The host cgroup v2 tree, re-added: a privileged forge has NO helper and reads the tree itself
+      # (the forge-local branch of meminfoFix / appMemory / videoSessions). Read-only, same path,
+      # overriding Docker's automatic private-cgroupns view ("0::/") so every sibling instance's own
+      # docker-<id>.scope/memory.current is visible. The hardened base dropped this bind because the
+      # walled forge reads the tree through the helper instead.
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro

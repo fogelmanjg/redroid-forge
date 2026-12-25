@@ -76,12 +76,10 @@ const VIA_HELPER = /^(1|true|yes)$/i.test(process.env.REDROID_FORGE_MEMINFO_VIA_
 const DATA_DIR = process.env.REDROID_FORGE_MEMINFO_FIX_DIR
   || path.join(__dirname, '..', '..', 'data', 'meminfo-fix');
 
-// Overridable so tests can point it at a fake tree instead of the host's real /sys/fs/cgroup.
-// This process's OWN /sys/fs/cgroup is useless here even unoverridden: Docker gives this
-// container a private cgroup namespace by default, where that path shows only this container's
-// own slice ("0::/"), none of the sibling redroid instances this module needs to read. The real
-// host tree (with every instance's own docker-<id>.scope) has to be bind-mounted in at this same
-// path explicitly -- see docker-compose.yml's own comment on its /sys/fs/cgroup volume entry.
+// Only the PRIVILEGED (forge-local) path below uses this: there the host cgroup tree is bind-mounted
+// in (docker-compose.prod-privileged.yml) because Docker's default private cgroupns shows only "0::/".
+// In the walled posture there is no such bind -- refresh() takes the VIA_HELPER branch and this is
+// never read (the helper reads the host tree). Overridable so tests can point it at a fake tree.
 const CGROUP_ROOT = process.env.REDROID_FORGE_CGROUP_ROOT || '/sys/fs/cgroup';
 
 const REFRESH_MS = 5000;
@@ -247,6 +245,32 @@ function readMatch(file, re) {
   }
 }
 
+// Raw cgroup v2 memory numbers ({ currentBytes, fileBytes, inactiveFileBytes, swapCurrentBytes }),
+// or null when the instance is not up yet / unreadable. Two paths for the two deployment modes:
+//   - walled (VIA_HELPER): the forge's own container is unprivileged (#71), has no host /proc, and in
+//     this layout the instance's cgroup lives under a CUSTOM slice (redroid-forge-<id>.slice) that
+//     cgroupPath() below does NOT match -- so the forge asks the privileged helper, which reads the
+//     scope host-side (it resolves it from the init pid, robust to any child cgroup, e.g. psiFix's).
+//   - privileged: this process can read the host cgroup tree directly and the scope is at the
+//     standard docker systemd/cgroupfs path cgroupPath() knows.
+// Same two candidates/semantics as before; only the walled path is new (it used to silently no-op
+// because cgroupPath() never matched the custom slice, leaving meminfo frozen at the placeholder).
+async function cgroupMemStats(instance) {
+  if (VIA_HELPER) {
+    const r = await forgeHelper.instanceMemStats(instance.containerId);
+    return (r && r.stats) || null;
+  }
+  const cg = cgroupPath(instance.containerId);
+  if (!cg) return null; // not up yet, or neither known cgroup driver layout -- try again next tick
+  const currentBytes = readMatch(path.join(cg, 'memory.current'), /^(\d+)/);
+  if (currentBytes === null) return null;
+  const stat = path.join(cg, 'memory.stat');
+  const fileBytes = readMatch(stat, /^file\s+(\d+)/m) || 0;
+  const inactiveFileBytes = Math.min(fileBytes, readMatch(stat, /^inactive_file\s+(\d+)/m) || 0);
+  const swapCurrentBytes = readMatch(path.join(cg, 'memory.swap.current'), /^(\d+)/) || 0;
+  return { currentBytes, fileBytes, inactiveFileBytes, swapCurrentBytes };
+}
+
 // One tick: re-derive MemFree/MemAvailable/Cached from the container's real cgroup v2 usage.
 // Looked up fresh by instanceId on every tick (never closed over) so a live memory change via
 // POST /:id/resources, or a recreate (new containerId, same instanceId -- see
@@ -255,13 +279,9 @@ function readMatch(file, re) {
 async function refresh(instanceId) {
   const instance = store.get(instanceId);
   if (!instance || !instance.memoryMb || !instance.containerId) return;
-  const cg = cgroupPath(instance.containerId);
-  if (!cg) return; // not up yet, or neither known cgroup driver layout -- try again next tick
-  const currentBytes = readMatch(path.join(cg, 'memory.current'), /^(\d+)/);
-  if (currentBytes === null) return;
-  const stat = path.join(cg, 'memory.stat');
-  const fileBytes = readMatch(stat, /^file\s+(\d+)/m) || 0;
-  const inactiveFileBytes = Math.min(fileBytes, readMatch(stat, /^inactive_file\s+(\d+)/m) || 0);
+  const raw = await cgroupMemStats(instance);
+  if (!raw) return; // not up yet, helper unavailable, or unknown layout -- try again next tick
+  const { currentBytes, fileBytes, inactiveFileBytes, swapCurrentBytes } = raw;
   const totalKb = instance.memoryMb * 1024;
   // The inactive page cache counts as FREE, not as used (1.0.0-rc.3). A cgroup has no kswapd
   // keeping free pages above the watermarks the way a real kernel does: the page cache fills it
@@ -284,7 +304,7 @@ async function refresh(instanceId) {
     extraKb: videoMemory.hasOpen(instance.id) ? videoMemory.headroomMb() * 1024 : 0,
   });
   const swapTotalKb = (instance.swapMb || 0) * 1024;
-  const swapUsedKb = swapTotalKb ? (readMatch(path.join(cg, 'memory.swap.current'), /^(\d+)/) || 0) / 1024 : 0;
+  const swapUsedKb = swapTotalKb ? swapCurrentBytes / 1024 : 0;
   await writeFile(instance.volumeName, { totalKb, freeKb, cachedKb, swapTotalKb, swapFreeKb: swapTotalKb - swapUsedKb });
 }
 

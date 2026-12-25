@@ -1099,14 +1099,16 @@ function readHostSwapMb() {
 // #54: the memory limits of the running instances, video headroom included, against the host's RAM.
 // Limits are ceilings, not reservations, so going over is not an error -- but past the host's RAM,
 // instances that all fill up at once make the HOST run out of memory, not just one instance.
-function checkHostMemory({
+async function checkHostMemory({
   instances = () => store.readAll(),
-  isRunning = (i) => require('./videoSessions').isRunning(i.containerId),
+  isRunning = (i) => runtime.isRunning(i.containerId),
   headroomMb = () => require('./videoMemory').headroomMb(),
   hostMb = () => Math.round(require('os').totalmem() / (1024 * 1024)),
   hostSwapMb = readHostSwapMb,
 } = {}) {
-  const running = instances().filter((i) => i.containerId && isRunning(i));
+  const withContainer = instances().filter((i) => i.containerId);
+  const liveness = await Promise.all(withContainer.map((i) => Promise.resolve(isRunning(i))));
+  const running = withContainer.filter((_, ix) => liveness[ix]);
   const limited = running.filter((i) => i.memoryMb);
   const unlimited = running.length - limited.length;
   const extra = headroomMb();
@@ -1237,7 +1239,7 @@ function checkDataVersion({ dv = require('./dataVersion') } = {}) {
 async function runAll() {
   const [
     dockerSocket, dockerProxy, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
-    activeAdb, adbPortRange, knownDb, forgeHelperCheck, hostSysctlCheck, binderfsCheck,
+    activeAdb, adbPortRange, knownDb, forgeHelperCheck, hostSysctlCheck, binderfsCheck, hostMemoryCheck,
   ] = await Promise.all([
     checkDockerSocket(),
     checkDockerProxy(),
@@ -1254,6 +1256,7 @@ async function runAll() {
     checkForgeHelper(),
     require('./hostSysctl').check().catch((e) => ({ status: 'warn', detail: `host-sysctl check failed: ${e.message}` })),
     checkBinderfs().catch((e) => ({ status: 'warn', detail: `binderfs check failed: ${e.message}` })),
+    checkHostMemory().catch((e) => ({ status: 'warn', detail: `host-memory check failed: ${e.message}` })),
   ]);
 
   const checks = [
@@ -1280,7 +1283,7 @@ async function runAll() {
     { id: 'instance-owners', label: 'Instance owners that no longer exist', ...checkInstanceOwners() },
     { id: 'loopback-trust', label: 'Local requests without login (legacy)', ...checkLoopbackTrust() },
     { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },
-    { id: 'host-memory', label: 'Instance memory against the host', ...checkHostMemory() },
+    { id: 'host-memory', label: 'Instance memory against the host', ...hostMemoryCheck },
     { id: 'module-contracts', label: 'Module contracts waiting for acceptance', ...checkModuleContracts() },
     { id: 'data-version', label: 'Data used by a newer redroid-forge', ...checkDataVersion() },
     { id: 'cached-apps-limit', label: 'Cached apps per instance', ...checkCachedAppsLimit() },

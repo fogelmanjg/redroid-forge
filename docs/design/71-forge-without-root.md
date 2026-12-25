@@ -301,8 +301,10 @@ what the forge still does that needs each flag, done 2026-12-12.
 
 Covered already (helper/proxy): fwknop/iptables-DOCKER-USER (piece 1), all Docker (piece 2, via the
 proxy socket), modprobe/insmod/iw/nsenter/ip/ping + host `/proc/sys` (piece 3). Confirmed clean:
-the forge does **not** write `/sys/fs/cgroup` (the `:ro` bind + helper `apply-limits` cover it — reads
-work unprivileged), and there are no other `nsenter`/`setns` uses.
+the forge does **not** write `/sys/fs/cgroup` (helper `apply-limits` covers it), and there are no
+other `nsenter`/`setns` uses. (Update: the read-only `/sys/fs/cgroup` bind was later dropped from the
+hardened posture too — the cgroup/proc reads moved to the helper's `instance-mem-stats` /
+`instance-app-memory` / `video-session-scan` ops; the bind stays only in the privileged prod override.)
 
 **Still host-dependent — must move before the flip:**
 1. **`scrcpyLauncherTest.js` — iptables on the INPUT chain** (host-net + privileged). DONE

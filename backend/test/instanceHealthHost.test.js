@@ -130,14 +130,37 @@ test('snapshot: reports appCpu (top app) and mem.oomKills (from the cgroup)', as
     },
     readThreadStates: async () => ['S'],
     readFile: async (p) => {
-      if (p === '/proc/4242/cgroup') return '0::/system.slice/docker-abc.scope\n';
-      if (p === '/sys/fs/cgroup/system.slice/docker-abc.scope/memory.events') return 'low 0\nhigh 0\nmax 12\noom 5\noom_kill 372\n';
+      if (p === '/proc/4242/cgroup') return '0::/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/docker-abc.scope\n';
+      // read from the per-instance SLICE (the scope's parent), where the cap and thus the OOM count live
+      if (p === '/sys/fs/cgroup/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/memory.events') return 'low 0\nhigh 0\nmax 12\noom 5\noom_kill 372\n';
       throw new Error(`unexpected readFile ${p}`);
     },
   });
   const snap = await host.snapshot({ containerId: 'redroid-pvz2-juan', adbPort: 5700 });
   assert.deepStrictEqual(snap.appCpu, { name: 'com.ea.game.pvz2_row', pct: 150 });
   assert.strictEqual(snap.mem.oomKills, 372); // oom_kill, not the 5 of `oom`
+});
+
+test('readOomKills: reads the slice (not the scope) and works when init is in the psiFix rf child', async () => {
+  const sliceEvents = '/sys/fs/cgroup/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/memory.events';
+  const scopeEvents = '/sys/fs/cgroup/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/docker-abc.scope/memory.events';
+  const host = createInstanceHealthHost({
+    run: async (file, args) => {
+      if (file === 'docker' && args[0] === 'top') return DOCKER_TOP;
+      if (file === 'docker' && args[0] === 'inspect') return '4242\n';
+      return '';
+    },
+    readThreadStates: async () => ['S'],
+    readFile: async (p) => {
+      // init lives under the rf child: the leaf path ends in /rf, which has no memory.events
+      if (p === '/proc/4242/cgroup') return '0::/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/docker-abc.scope/rf\n';
+      if (p === sliceEvents) return 'oom 2\noom_kill 9\n';
+      if (p === scopeEvents) throw new Error('must not read the scope -- the cap/OOM is on the slice');
+      throw new Error(`unexpected readFile ${p}`);
+    },
+  });
+  const snap = await host.snapshot({ containerId: 'c', adbPort: 5700 });
+  assert.strictEqual(snap.mem.oomKills, 9);
 });
 
 test('snapshot: oomKills is null (best-effort) when the cgroup cannot be read', async () => {
@@ -221,4 +244,47 @@ test('restartSystemServer: container not running -> rejects', async () => {
     kill: () => {}, readThreadStates: async () => [],
   });
   await assert.rejects(() => host.restartSystemServer({ containerId: 'x' }), /not running/);
+});
+
+// Raw cgroup memory stats, read host-side (meminfoFix reads them from here in the walled layout).
+test('memStats: resolves the scope from the init pid, reads current/file/inactive/swap', async () => {
+  const files = {
+    '/proc/777/cgroup': '0::/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/docker-abc.scope\n',
+    '/sys/fs/cgroup/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/docker-abc.scope/memory.current': '1234567\n',
+    '/sys/fs/cgroup/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/docker-abc.scope/memory.stat':
+      'anon 100\nfile 500000\ninactive_file 300000\nslab 10\n',
+    '/sys/fs/cgroup/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/docker-abc.scope/memory.swap.current': '4096\n',
+  };
+  const host = createInstanceHealthHost({
+    run: async (file, args) => { assert.deepStrictEqual(args.slice(0, 2), ['inspect', '-f']); return '777\n'; },
+    readFile: async (p) => { if (p in files) return files[p]; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+  });
+  const s = await host.memStats('redroid-x');
+  assert.deepStrictEqual(s, { currentBytes: 1234567, fileBytes: 500000, inactiveFileBytes: 300000, swapCurrentBytes: 4096 });
+});
+
+test('memStats: strips a child cgroup nested below the scope (e.g. psiFix rf), reads the scope', async () => {
+  const scope = '/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/docker-abc.scope';
+  const files = {
+    '/proc/777/cgroup': `0::${scope}/rf\n`, // init is in the rf child; we want the scope, which aggregates it
+    [`/sys/fs/cgroup${scope}/memory.current`]: '999\n',
+    [`/sys/fs/cgroup${scope}/memory.stat`]: 'file 0\ninactive_file 0\n',
+  };
+  const host = createInstanceHealthHost({
+    run: async () => '777\n',
+    readFile: async (p) => { if (p in files) return files[p]; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+  });
+  const s = await host.memStats('redroid-x');
+  assert.strictEqual(s.currentBytes, 999);
+  assert.strictEqual(s.swapCurrentBytes, 0); // swap file absent -> 0, not a throw
+});
+
+test('memStats: container not up (pid 0) or unreadable -> null', async () => {
+  const down = createInstanceHealthHost({ run: async () => '0\n', readFile: async () => { throw new Error('nope'); } });
+  assert.strictEqual(await down.memStats('x'), null);
+  const nocurrent = createInstanceHealthHost({
+    run: async () => '777\n',
+    readFile: async (p) => (p === '/proc/777/cgroup' ? '0::/a/docker-abc.scope\n' : (() => { throw new Error('ENOENT'); })()),
+  });
+  assert.strictEqual(await nocurrent.memStats('x'), null); // no memory.current -> skip the tick
 });

@@ -79,7 +79,7 @@ lado de cada una está el default endurecido de la 1.3.0.
 | ~~`network_mode: host`~~ → **`bridge`** | ~~escuchar en interfaces reales, iptables, port knocking~~ → iptables/port-knocking están en el ayudante; la forja llega al ADB de las instancias por la red de contenedores | ~~Comparte la red del host~~ → **su propio namespace de red;** su puerto se publica solo en el loopback del host |
 | `/run/redroid-forge` | Llegar al ayudante privilegiado (el broker de todas las operaciones root de arriba) | Un socket unix; el ayudante revalida cada pedido y es el único con acceso root |
 | `/lib/modules` (solo lectura) | Para que el ayudante empareje módulos con el kernel en uso | — |
-| `/sys/fs/cgroup` (solo lectura) | Leer el uso real de memoria de cada instancia (para la RAM que muestra Android) | Lectura del árbol de cgroups del host (solo lectura; escribir un límite va por el ayudante) |
+| ~~`/sys/fs/cgroup` (solo lectura)~~ → **(sacado)** | ~~Leer el uso real de memoria de cada instancia~~ → lo lee el ayudante en el host (`instance-mem-stats` / `instance-app-memory` / `video-session-scan`) | ~~Lectura del árbol de cgroups del host~~ → **sin acceso al cgroup del host;** se lo pide al ayudante, que es el dueño |
 | `/dev/binderfs` | Dispositivos binder para Android | — |
 | `./backend/data` | Todo el estado propio de redroid-forge | Ver "Dónde guarda los secretos" |
 

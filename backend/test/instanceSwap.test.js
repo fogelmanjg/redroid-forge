@@ -33,18 +33,18 @@ test('meminfo shows the instance swap to Android, and none by default', () => {
   assert.equal(field(over, 'SwapFree'), 100); // never more free than total
 });
 
-test('Doctor: swap given to instances against the host swap', () => {
+test('Doctor: swap given to instances against the host swap', async () => {
   const base = { isRunning: () => true, headroomMb: () => 384, hostMb: () => 64000 };
   const inst = (memoryMb, swapMb) => ({ containerId: 'c', memoryMb, swapMb });
-  const ok = checkHostMemory({ ...base, hostSwapMb: () => 8192, instances: () => [inst(4096, 2048), inst(4096, 0)] });
+  const ok = await checkHostMemory({ ...base, hostSwapMb: () => 8192, instances: () => [inst(4096, 2048), inst(4096, 0)] });
   assert.equal(ok.status, 'ok');
   assert.match(ok.detail, /Swap: 2048 MB/);
-  const noSwap = checkHostMemory({ ...base, hostSwapMb: () => 0, instances: () => [inst(4096, 2048)] });
+  const noSwap = await checkHostMemory({ ...base, hostSwapMb: () => 0, instances: () => [inst(4096, 2048)] });
   assert.equal(noSwap.status, 'warn');
   assert.match(noSwap.detail, /no swap/);
-  const short = checkHostMemory({ ...base, hostSwapMb: () => 1024, instances: () => [inst(4096, 2048)] });
+  const short = await checkHostMemory({ ...base, hostSwapMb: () => 1024, instances: () => [inst(4096, 2048)] });
   assert.equal(short.status, 'warn');
-  const without = checkHostMemory({ ...base, hostSwapMb: () => 0, instances: () => [inst(4096, 0)] });
+  const without = await checkHostMemory({ ...base, hostSwapMb: () => 0, instances: () => [inst(4096, 0)] });
   assert.equal(without.status, 'ok');
   assert.doesNotMatch(without.detail, /Swap/);
 });

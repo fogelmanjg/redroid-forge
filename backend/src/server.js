@@ -116,7 +116,7 @@ require('./lib/dedicatedApp').start();
 // #49: crashes and unexpected app closures, read from every running instance.
 require('./lib/appEvents').start({
   instances: () => require('./lib/store').readAll(),
-  isRunning: async (inst) => require('./lib/videoSessions').isRunning(inst.containerId),
+  isRunning: (inst) => require('./lib/dockerRuntime').isRunning(inst.containerId),
 });
 // WS upgrade for the scrcpy viewer (Hito 2 of the web viewer work) -- registered AFTER listen()
 // starts creating the real http.Server(s), but httpListeners.onUpgrade's own comment is what

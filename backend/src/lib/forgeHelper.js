@@ -116,6 +116,22 @@ async function binderEnsureLegacyWorldAccess(paths, opts = {}) { return request(
 async function instanceHealthSnapshot(container, adbPort, opts = {}) {
   return request({ op: 'instance-health-snapshot', container, adbPort }, opts);
 }
+// Raw cgroup memory numbers for one instance ({currentBytes, fileBytes, inactiveFileBytes,
+// swapCurrentBytes}), read host-side by the helper. meminfoFix uses this in the walled layout, where
+// the forge cannot find/read the instance's cgroup itself. Read-only.
+async function instanceMemStats(container, opts = {}) {
+  return request({ op: 'instance-mem-stats', container }, opts);
+}
+// #50: raw per-process memory + packages.list + cgroup usage for one instance, gathered host-side by
+// the helper. appMemory.list uses this in the walled layout (no host /proc); the forge groups it.
+async function instanceAppMemory(container, opts = {}) {
+  return request({ op: 'instance-app-memory', container }, opts);
+}
+// #53/#54: all scrcpy video-session servers on the host, read host-side by the helper (the walled
+// forge has no pid:host). -> { servers: [{ key, pid, containerId, startedMs, scid }] }.
+async function videoSessionScan(opts = {}) {
+  return request({ op: 'video-session-scan' }, opts);
+}
 // #81 piece 4 (actions): reap hung helpers / soft-restart system_server, both re-derived host-side
 // by the helper. The container restart (last resort) is the forge's own runtime.restart, not here.
 async function instanceKillHelpers(container, adbPort, minAgeMs, opts = {}) {
@@ -163,6 +179,6 @@ module.exports = {
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning, forgeRepublish,
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
   hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes, binderEnsureNodes, binderEnsureLegacyWorldAccess,
-  instanceHealthSnapshot, instanceKillHelpers, instanceRestartSystemServer,
+  instanceHealthSnapshot, instanceMemStats, instanceAppMemory, videoSessionScan, instanceKillHelpers, instanceRestartSystemServer,
   ensureInstanceIsolation, meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare,
 };

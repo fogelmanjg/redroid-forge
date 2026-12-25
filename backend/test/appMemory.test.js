@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const am = require('../src/lib/appMemory');
+const forgeMode = require('../src/lib/forgeMode');
 
 test('state from the priority Android gives a process', () => {
   assert.equal(am.stateFromAdj(-800), 'persistent');
@@ -113,4 +114,45 @@ test('Doctor: instances with Android\'s own cached limit get a one-click fix', (
     kind: 'call', method: 'POST', path: '/instances/b/apps/cached-limit', body: { maxCachedApps: 16 },
     label: 'doctor.action.setCachedLimit', params: { name: 'pvz2', n: 16 },
   }]);
+});
+
+// Walled (#71): list() cannot read host /proc, so it gathers from the helper and groups in the forge.
+test('list (walled): gathers raw data from the helper, groups into apps in the forge', async () => {
+  forgeMode._setForTests(true);
+  try {
+    const helper = {
+      instanceAppMemory: async (containerId) => {
+        assert.equal(containerId, 'redroid-w');
+        return {
+          running: true,
+          processes: [
+            { pid: 1, uid: 10100, name: 'com.game', adj: 0, pssKb: 900 * 1024 },
+            { pid: 2, uid: 10100, name: 'com.game:bg', adj: 905, pssKb: 50 * 1024 },
+          ],
+          packagesList: 'com.game 10100 0 /data/user/0/com.game default none 0 0\n',
+          memory: { usedMb: 500, limitMb: 2048 },
+        };
+      },
+    };
+    const r = await am.list({ containerId: 'redroid-w', backgroundDenied: [] },
+      { helper, exec: async () => ({ stdout: 'package:com.game\n' }) });
+    assert.deepEqual(r.memory, { usedMb: 500, limitMb: 2048 }); // limit came from the slice, via the helper
+    assert.equal(r.apps.length, 1);
+    assert.equal(r.apps[0].package, 'com.game');
+    assert.equal(r.apps[0].pssMb, 950);
+    assert.equal(r.apps[0].state, 'foreground');
+    assert.equal(r.apps[0].userApp, true); // pm list packages -3 (via exec) reported it third-party
+  } finally {
+    forgeMode._setForTests(null);
+  }
+});
+
+test('list (walled): helper reports not running -> null', async () => {
+  forgeMode._setForTests(true);
+  try {
+    const helper = { instanceAppMemory: async () => ({ running: false }) };
+    assert.equal(await am.list({ containerId: 'x' }, { helper }), null);
+  } finally {
+    forgeMode._setForTests(null);
+  }
 });
