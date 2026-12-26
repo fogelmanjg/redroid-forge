@@ -439,6 +439,50 @@ async function assertPidOwnsForgeInstance(pid, deps = {}) {
   return cid;
 }
 
+// A read-only op that takes a container id (instance-mem-stats, instance-app-memory) must confirm the
+// container is one THIS forge owns before the helper (root, host namespaces) reads its cgroup/proc on
+// the forge's behalf. Without this a compromised forge could pass ANY container id on the host and have
+// the helper hand back /proc/<pid>/{cmdline,smaps_rollup,oom_score_adj} + packages + uid of a container
+// it does not own (cmdline can carry secrets) -- a superset of what the old :ro /sys/fs/cgroup bind
+// ever exposed. Returns the canonical full id so the caller resolves the scope against a TRUSTED id,
+// which also closes a pid-reuse TOCTOU (the resolved scope must end in docker-<id>.scope).
+async function assertContainerOwned(containerId, deps = {}) {
+  const run = deps.run || execFileAsync;
+  if (typeof containerId !== 'string' || !containerId.trim()) {
+    throw Object.assign(new Error('missing container'), { code: 'OWNERSHIP_DENIED' });
+  }
+  let info;
+  try { info = JSON.parse(await run('docker', ['inspect', containerId])); }
+  catch (e) { throw Object.assign(new Error(`cannot inspect container ${containerId}: ${e.message}`), { code: 'OWNERSHIP_DENIED' }); }
+  const c = Array.isArray(info) ? info[0] : info;
+  if (!c) throw Object.assign(new Error(`container ${containerId} not found`), { code: 'OWNERSHIP_DENIED' });
+  const labels = (c.Config && c.Config.Labels) || {};
+  if (!dockerProxyPolicy.ownershipOk({ labels, name: c.Name || '' }, ownOptsFrom(deps))) {
+    throw Object.assign(new Error(`container ${containerId} is not owned by this forge`), { code: 'OWNERSHIP_DENIED' });
+  }
+  return c.Id;
+}
+
+// The set of running container ids (full) THIS forge owns. Scopes the host-wide video-session scan to
+// the forge's own instances, so a compromised forge never receives session data about containers it
+// does not own. Fails CLOSED (empty set) on an enumeration error -- a read scan simply sees nothing.
+async function ownedContainerIds(deps = {}) {
+  const run = deps.run || execFileAsync;
+  const ownOpts = ownOptsFrom(deps);
+  let ids = [];
+  try { ids = (await run('docker', ['ps', '-q', '--no-trunc'])).split('\n').map((s) => s.trim()).filter(Boolean); }
+  catch { return new Set(); }
+  const owned = new Set();
+  for (const id of ids) {
+    let c;
+    try { c = (JSON.parse(await run('docker', ['inspect', id])))[0]; } catch { continue; } // eslint-disable-line no-await-in-loop
+    if (!c) continue;
+    const labels = (c.Config && c.Config.Labels) || {};
+    if (dockerProxyPolicy.ownershipOk({ labels, name: c.Name || '' }, ownOpts)) owned.add(c.Id);
+  }
+  return owned;
+}
+
 // GHSA-89hw M-02: does any RUNNING instance this forge owns still hold a wifi phy? The forge's own
 // "reload only if no other instance uses hwsim" guard is not trustworthy (a compromised forge could
 // call kmod-reload directly and rmmod mac80211_hwsim out from under every fake-WiFi instance), so the
@@ -527,26 +571,32 @@ async function binderEnsureLegacyWorldAccess(req, deps = {}) {
 // #81 piece 2: read-only health snapshot. instanceHealthHost re-validates container/adbPort.
 async function instanceHealthSnapshot(req, deps = {}) {
   const rt = deps.runtime || instanceHealth();
-  return { snapshot: await rt.snapshot({ containerId: req.container, adbPort: req.adbPort }) };
+  const id = await assertContainerOwned(req.container, deps); // R-02 (pre-existing): owned-only; canonical id ties the scope
+  return { snapshot: await rt.snapshot({ containerId: id, adbPort: req.adbPort }) };
 }
 // Raw cgroup memory numbers for one instance (meminfoFix reads them from here in the walled layout,
 // where the forge's own container cannot find/read the instance's cgroup). Read-only.
 async function instanceMemStats(req, deps = {}) {
   const rt = deps.runtime || instanceHealth();
-  return { stats: await rt.memStats(req.container) };
+  const id = await assertContainerOwned(req.container, deps); // R-02: owned-only; canonical id ties the scope
+  return { stats: await rt.memStats(id) };
 }
 // #50: raw per-process memory + packages.list + cgroup usage for one instance, read host-side (the
 // walled forge has no pid:host and cannot find/read the instance's /proc or cgroup). Read-only; the
 // forge groups the processes into apps itself.
 async function instanceAppMemory(req, deps = {}) {
   const rt = deps.runtime || appMemoryHostRt();
-  return await rt.collect(req.container);
+  const id = await assertContainerOwned(req.container, deps); // R-02: owned-only (cmdline/smaps/uid leak otherwise)
+  return await rt.collect(id);
 }
-// #53/#54: all scrcpy video-session server processes on the host (pid, container, start time, scid),
-// read host-side. The forge maps them to its own running instances. Read-only.
+// #53/#54: the scrcpy video-session server processes on the host, read host-side, SCOPED to the
+// instances THIS forge owns (R-02: scanServers sees every scrcpy on the host, so the helper filters to
+// owned container ids before anything crosses back to the forge -- the forge used to receive the whole
+// host list and filter it itself). Read-only.
 async function videoSessionScan(req, deps = {}) {
   const scan = deps.scan || videoSessions.scanServers;
-  return { servers: scan() };
+  const owned = deps.ownedIds || await ownedContainerIds(deps);
+  return { servers: scan().filter((s) => owned.has(s.containerId)) };
 }
 // #81 piece 4 (actions): reap the instance's hung adb helpers / soft-restart its system_server. The
 // helper re-derives the targets host-side (never a PID from the forge) and re-validates every field.
@@ -584,16 +634,24 @@ async function meminfoWrite(req, deps = {}) {
   const dir = path.join(MEMINFO_DIR, vol);
   io.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'meminfo');
-  // Write IN PLACE (truncate + one write), NOT tmp+rename. The container bind-mounts THIS file (its
-  // inode, frozen at boot); a rename swaps the inode out from under the bind, so the instance stays
-  // pinned to whatever it bound and never sees a refresh -- found live 25/12/2026: a walled
-  // instance's fake meminfo was stuck at the create-time placeholder while the host file updated
-  // fine. The content is a few hundred bytes (a single write()) and Android reads /proc/meminfo in
-  // one read, so a reader sees either the old or the new bytes, never a torn mix; any once-in-a-
-  // lifetime partial is corrected on the next tick. This matches the forge's own on-host write
-  // (fs.writeFileSync, also in place) -- the two modes now behave identically. GHSA-pwxr was about
-  // the bind source being root-owned (it still is: 0644 in this root-only dir), not about rename.
-  io.writeFileSync(file, req.content, { mode: 0o644 });
+  // Write IN PLACE on the SAME inode the container bind-mounts (frozen at boot), NOT tmp+rename: a
+  // rename swaps the inode out from under the bind, so the instance stays pinned to whatever it bound
+  // and never sees a refresh (found live 25/12/2026: a walled instance's fake meminfo was stuck at the
+  // create-time placeholder while the host file updated fine). But do NOT truncate-then-write
+  // (fs.writeFileSync's O_TRUNC), which leaves a window where /proc/meminfo is EMPTY for a concurrent
+  // reader (Android/lmkd). Open without O_TRUNC, overwrite from offset 0, then ftruncate to the new
+  // length: the file is always old-or-new, never empty (a few hundred bytes = one write(), and Android
+  // reads meminfo in one read, so no torn mix). GHSA-pwxr was about the bind source being root-owned
+  // (it still is: 0644 in this root-only dir), not about rename.
+  const buf = Buffer.from(req.content, 'utf8');
+  const C = io.constants || fs.constants;
+  const fd = io.openSync(file, C.O_WRONLY | C.O_CREAT, 0o644);
+  try {
+    io.writeSync(fd, buf, 0, buf.length, 0);
+    io.ftruncateSync(fd, buf.length);
+  } finally {
+    io.closeSync(fd);
+  }
   return { path: file };
 }
 
@@ -802,7 +860,7 @@ async function handle(reqRaw) {
     const result = await OPS[op](req);
     return { ok: true, ...result };
   } catch (e) {
-    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST' || e.code === 'BINDER_BAD_REQUEST' || e.code === 'IH_BAD_REQUEST' || e.code === 'ISO_BAD_REQUEST' || e.code === 'MEMINFO_BAD_REQUEST' || e.code === 'SANDBOX_BAD_REQUEST') return { ok: false, error: e.message };
+    if (e instanceof BadRequest || e.code === 'FW_BAD_REQUEST' || e.code === 'SU_BAD_REQUEST' || e.code === 'SU_RUNNING' || e.code === 'KMOD_BAD_REQUEST' || e.code === 'LFW_BAD_REQUEST' || e.code === 'BINDER_BAD_REQUEST' || e.code === 'IH_BAD_REQUEST' || e.code === 'ISO_BAD_REQUEST' || e.code === 'MEMINFO_BAD_REQUEST' || e.code === 'SANDBOX_BAD_REQUEST' || e.code === 'OWNERSHIP_DENIED') return { ok: false, error: e.message };
     log(`op ${op} failed: ${e.message}${e.stderr ? ` -- ${e.stderr}` : ''}`);
     return { ok: false, error: `op failed: ${e.message}` };
   }
@@ -900,7 +958,7 @@ function startDockerProxy() {
 
 module.exports = {
   applyLimits, loadApparmor, handle, startServer, startDockerProxy, envList, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES,
-  meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare, instanceMemStats, instanceAppMemory, videoSessionScan,
+  meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare, instanceHealthSnapshot, instanceMemStats, instanceAppMemory, videoSessionScan,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   helperAdbRange, hostIpv4s,
   hwsimClaim, kmodReload, // GHSA-89hw M-01/M-02 (exported for tests)

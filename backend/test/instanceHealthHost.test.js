@@ -136,7 +136,7 @@ test('snapshot: reports appCpu (top app) and mem.oomKills (from the cgroup)', as
       throw new Error(`unexpected readFile ${p}`);
     },
   });
-  const snap = await host.snapshot({ containerId: 'redroid-pvz2-juan', adbPort: 5700 });
+  const snap = await host.snapshot({ containerId: 'abc', adbPort: 5700 });
   assert.deepStrictEqual(snap.appCpu, { name: 'com.ea.game.pvz2_row', pct: 150 });
   assert.strictEqual(snap.mem.oomKills, 372); // oom_kill, not the 5 of `oom`
 });
@@ -159,7 +159,7 @@ test('readOomKills: reads the slice (not the scope) and works when init is in th
       throw new Error(`unexpected readFile ${p}`);
     },
   });
-  const snap = await host.snapshot({ containerId: 'c', adbPort: 5700 });
+  const snap = await host.snapshot({ containerId: 'abc', adbPort: 5700 });
   assert.strictEqual(snap.mem.oomKills, 9);
 });
 
@@ -259,7 +259,7 @@ test('memStats: resolves the scope from the init pid, reads current/file/inactiv
     run: async (file, args) => { assert.deepStrictEqual(args.slice(0, 2), ['inspect', '-f']); return '777\n'; },
     readFile: async (p) => { if (p in files) return files[p]; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
   });
-  const s = await host.memStats('redroid-x');
+  const s = await host.memStats('abc');
   assert.deepStrictEqual(s, { currentBytes: 1234567, fileBytes: 500000, inactiveFileBytes: 300000, swapCurrentBytes: 4096 });
 });
 
@@ -274,7 +274,7 @@ test('memStats: strips a child cgroup nested below the scope (e.g. psiFix rf), r
     run: async () => '777\n',
     readFile: async (p) => { if (p in files) return files[p]; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
   });
-  const s = await host.memStats('redroid-x');
+  const s = await host.memStats('abc');
   assert.strictEqual(s.currentBytes, 999);
   assert.strictEqual(s.swapCurrentBytes, 0); // swap file absent -> 0, not a throw
 });
@@ -286,5 +286,15 @@ test('memStats: container not up (pid 0) or unreadable -> null', async () => {
     run: async () => '777\n',
     readFile: async (p) => (p === '/proc/777/cgroup' ? '0::/a/docker-abc.scope\n' : (() => { throw new Error('ENOENT'); })()),
   });
-  assert.strictEqual(await nocurrent.memStats('x'), null); // no memory.current -> skip the tick
+  assert.strictEqual(await nocurrent.memStats('abc'), null); // no memory.current -> skip the tick
+});
+
+test('memStats: R-02b -- the resolved scope must end in docker-<id>.scope (pid reuse) -> null', async () => {
+  const host = createInstanceHealthHost({
+    run: async () => '777\n',
+    readFile: async (p) => (p === '/proc/777/cgroup'
+      ? '0::/redroid.slice/redroid-forge.slice/redroid-forge-x.slice/docker-abc.scope\n'
+      : (() => { throw new Error('must not read: scope does not match the requested id'); })()),
+  });
+  assert.strictEqual(await host.memStats('deadbeef'), null); // scope is docker-abc, not docker-deadbeef
 });

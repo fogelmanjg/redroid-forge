@@ -143,6 +143,7 @@ function createInstanceHealthHost({
       let rel = (String(cg).split('\n').find((l) => l.startsWith('0::')) || '').slice(3).trim();
       if (!rel.startsWith('/')) return null;
       rel = rel.replace(/\.scope\/.*/, '.scope'); // normalize to the scope (drop a `/rf` or any child)
+      if (!rel.endsWith(`docker-${containerId}.scope`)) return null; // R-02b: tie the scope to the (canonical) id -- pid-reuse
       const slice = rel.replace(/\/[^/]+\.scope$/, ''); // the scope's parent = the per-instance slice (the cap lives here)
       if (slice === rel || !slice) return null; // no scope segment -> unknown layout, skip
       const ev = await readFile(`/sys/fs/cgroup${slice}/memory.events`);
@@ -166,6 +167,7 @@ function createInstanceHealthHost({
       let rel = (String(cg).split('\n').find((l) => l.startsWith('0::')) || '').slice(3).trim();
       if (!rel.startsWith('/')) return null;
       rel = rel.replace(/\.scope\/.*/, '.scope'); // read the scope, not a child nested below it
+      if (!rel.endsWith(`docker-${containerId}.scope`)) return null; // R-02b: tie the scope to the id (pid-reuse)
       const base = `/sys/fs/cgroup${rel}`;
       const current = Number((/^(\d+)/.exec(String(await readFile(`${base}/memory.current`))) || [])[1]);
       if (!Number.isFinite(current)) return null;

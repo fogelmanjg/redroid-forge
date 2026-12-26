@@ -41,7 +41,7 @@ function host(overrides = {}) {
 }
 
 test('collect: walks into the rf child, reuses readProcess, reads packages.list, sums memory (usage=scope, limit=slice)', async () => {
-  const r = await host().collect('redroid-x');
+  const r = await host().collect('abc');
   assert.equal(r.running, true);
   assert.deepEqual(r.processes, [{ pid: 1000, uid: 10050, name: 'com.x', adj: 0, pssKb: 51200 }]);
   assert.match(r.packagesList, /^com\.x 10050 /);
@@ -50,13 +50,19 @@ test('collect: walks into the rf child, reuses readProcess, reads packages.list,
 });
 
 test('collect: limit is null when the slice is uncapped (memory.max = "max")', async () => {
-  const r = await host({ files: { [`${CG}${SLICE}/memory.max`]: 'max\n' } }).collect('redroid-x');
+  const r = await host({ files: { [`${CG}${SLICE}/memory.max`]: 'max\n' } }).collect('abc');
   assert.equal(r.memory.limitMb, null);
   assert.ok(Number.isFinite(r.memory.usedMb));
 });
 
 test('collect: not running -> {running:false} (pid 0, or no pids in the cgroup)', async () => {
-  assert.deepEqual(await host({ pid: '0\n' }).collect('x'), { running: false });
+  assert.deepEqual(await host({ pid: '0\n' }).collect('abc'), { running: false });
   const empty = host({ files: { [`${CG}${SCOPE}/rf/cgroup.procs`]: '\n' } });
-  assert.deepEqual(await empty.collect('x'), { running: false });
+  assert.deepEqual(await empty.collect('abc'), { running: false });
+});
+
+test('collect: R-02b -- the resolved scope must end in docker-<id>.scope (pid reuse) -> {running:false}', async () => {
+  // The init pid's cgroup is docker-abc.scope, but we ask for a different id: the scope does not match
+  // (a recycled pid now belongs to another container), so nothing is read.
+  assert.deepEqual(await host().collect('deadbeef'), { running: false });
 });

@@ -31,6 +31,7 @@ function createAppMemoryHost({
     let rel = (String(cg).split('\n').find((l) => l.startsWith('0::')) || '').slice(3).trim();
     if (!rel.startsWith('/')) return { pid: null };
     rel = rel.replace(/\.scope\/.*/, '.scope');
+    if (!rel.endsWith(`docker-${containerId}.scope`)) return { pid: null }; // R-02b: tie the scope to the id (pid-reuse)
     return { pid, scope: rel };
   }
 

@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const helper = require('../../helper/redroid-forge-helper');
 const videoMemory = require('../src/lib/videoMemory');
+const dockerProxyPolicy = require('../src/lib/dockerProxyPolicy');
 
 test('handle rejects an unknown op without throwing', async () => {
   const resp = await helper.handle(JSON.stringify({ op: 'rm-rf' }));
@@ -190,26 +191,86 @@ test('meminfo-write refuses non-string or oversized content', async () => {
   await assert.rejects(helper.meminfoWrite({ volumeName: 'redroid-forge-x', content: 'a'.repeat(5000) }, { fs: mockFs }), /invalid meminfo content/);
 });
 
-test('meminfo-write writes the final file IN PLACE (no rename -- a rename would freeze the container bind)', async () => {
+test('meminfo-write writes the final file IN PLACE (open w/o O_TRUNC, write, ftruncate -- no rename, no empty window)', async () => {
   const ops = [];
+  let stored = null;
   const mockFs = {
+    constants: { O_WRONLY: 1, O_CREAT: 64 },
     mkdirSync: (p) => ops.push(['mkdir', p]),
-    writeFileSync: (p, v) => ops.push(['write', p, v]),
+    openSync: (p, flags) => { ops.push(['open', p, flags]); return 7; },
+    writeSync: (fd, buf, off, len, pos) => { ops.push(['write', fd, len, pos]); stored = buf.toString('utf8'); return len; },
+    ftruncateSync: (fd, len) => ops.push(['ftruncate', fd, len]),
+    closeSync: (fd) => ops.push(['close', fd]),
     renameSync: (a, b) => ops.push(['rename', a, b]),
+    writeFileSync: (p) => ops.push(['writeFileSync', p]), // the O_TRUNC path -- must NOT be used
   };
   const res = await helper.meminfoWrite({ volumeName: 'redroid-forge-cap', content: 'MemTotal: 1 kB\n' }, { fs: mockFs });
   assert.match(res.path, /\/redroid-forge-cap\/meminfo$/);
-  assert.equal(ops[0][0], 'mkdir');
-  assert.match(ops[0][1], /\/redroid-forge-cap$/);
-  assert.equal(ops[1][0], 'write');
-  assert.match(ops[1][1], /\/redroid-forge-cap\/meminfo$/); // writes the final file directly, same inode
+  const kinds = ops.map((o) => o[0]);
+  assert.deepEqual(kinds, ['mkdir', 'open', 'write', 'ftruncate', 'close']);
+  const open = ops.find((o) => o[0] === 'open');
+  assert.match(open[1], /\/redroid-forge-cap\/meminfo$/); // opens the FINAL file directly (same inode)
+  assert.equal(open[2] & mockFs.constants.O_WRONLY ? true : false, true); // no O_TRUNC
+  assert.equal(stored, 'MemTotal: 1 kB\n');
+  const ftrunc = ops.find((o) => o[0] === 'ftruncate');
+  assert.equal(ftrunc[2], Buffer.byteLength('MemTotal: 1 kB\n')); // trim any stale tail to the new length
   assert.ok(!ops.some((o) => o[0] === 'rename'), 'no rename -- the inode must stay put for the bind');
+  assert.ok(!ops.some((o) => o[0] === 'writeFileSync'), 'no O_TRUNC write -- it would blank the file for a concurrent reader');
 });
 
-test('video-session-scan returns the host-side scan of scrcpy servers', async () => {
-  const servers = [{ key: '9:7', pid: 9, containerId: 'a'.repeat(64), startedMs: 1, scid: null }];
-  const res = await helper.videoSessionScan({}, { scan: () => servers });
-  assert.deepEqual(res, { servers });
+test('video-session-scan returns the host-side scan SCOPED to owned containers (R-02)', async () => {
+  const mine = 'a'.repeat(64);
+  const theirs = 'b'.repeat(64);
+  const servers = [
+    { key: '9:7', pid: 9, containerId: mine, startedMs: 1, scid: null },
+    { key: '8:6', pid: 8, containerId: theirs, startedMs: 2, scid: null }, // another forge/host container
+  ];
+  const res = await helper.videoSessionScan({}, { scan: () => servers, ownedIds: new Set([mine]) });
+  assert.deepEqual(res, { servers: [servers[0]] }); // the non-owned session is filtered out host-side
+});
+
+test('instance-mem-stats / instance-app-memory: owned container -> read on the canonical id (R-02)', async () => {
+  const id = 'c'.repeat(64);
+  const inspected = JSON.stringify([{ Id: id, Name: '/redroid-x', Config: { Labels: dockerProxyPolicy.ownerLabels('instance', { owner: 'dev' }) } }]);
+  const run = async (f, a) => { assert.equal(f, 'docker'); assert.equal(a[0], 'inspect'); return inspected; };
+  let memId = null; let appId = null;
+  const m = await helper.instanceMemStats({ container: id }, { ownerId: 'dev', run, runtime: { memStats: async (cid) => { memId = cid; return { currentBytes: 1 }; } } });
+  assert.equal(memId, id); // canonical id from inspect, so the scope check can tie to it
+  assert.deepEqual(m, { stats: { currentBytes: 1 } });
+  const a = await helper.instanceAppMemory({ container: id }, { ownerId: 'dev', run, runtime: { collect: async (cid) => { appId = cid; return { running: true }; } } });
+  assert.equal(appId, id);
+  assert.deepEqual(a, { running: true });
+});
+
+test('instance-mem-stats / instance-app-memory: a container this forge does NOT own is refused (R-02)', async () => {
+  const id = 'd'.repeat(64);
+  const inspected = JSON.stringify([{ Id: id, Name: '/other', Config: { Labels: dockerProxyPolicy.ownerLabels('instance', { owner: 'other-forge' }) } }]);
+  const deps = {
+    ownerId: 'dev',
+    run: async () => inspected,
+    runtime: { memStats: async () => { throw new Error('must not read a non-owned container'); }, collect: async () => { throw new Error('must not read a non-owned container'); } },
+  };
+  await assert.rejects(helper.instanceMemStats({ container: id }, deps), /not owned by this forge/);
+  await assert.rejects(helper.instanceAppMemory({ container: id }, deps), /not owned by this forge/);
+  // and surfaced as a clean 4xx (OWNERSHIP_DENIED) by handle(), not a generic "op failed"
+  const resp = await helper.handle(JSON.stringify({ op: 'instance-app-memory', container: id }));
+  assert.equal(resp.ok, false);
+});
+
+test('instance-health-snapshot: owned-only on the canonical id (pre-existing R-02 gap, closed in the same pass)', async () => {
+  const id = 'e'.repeat(64);
+  const owned = JSON.stringify([{ Id: id, Name: '/redroid-y', Config: { Labels: dockerProxyPolicy.ownerLabels('instance', { owner: 'dev' }) } }]);
+  let snapId = null;
+  const ok = await helper.instanceHealthSnapshot({ container: id, adbPort: 5700 }, {
+    ownerId: 'dev', run: async () => owned, runtime: { snapshot: async ({ containerId }) => { snapId = containerId; return { mem: { oomKills: 0 } }; } },
+  });
+  assert.equal(snapId, id);
+  assert.deepEqual(ok, { snapshot: { mem: { oomKills: 0 } } });
+  const other = JSON.stringify([{ Id: id, Name: '/x', Config: { Labels: dockerProxyPolicy.ownerLabels('instance', { owner: 'other-forge' }) } }]);
+  await assert.rejects(
+    helper.instanceHealthSnapshot({ container: id }, { ownerId: 'dev', run: async () => other, runtime: { snapshot: async () => { throw new Error('must not read a non-owned container'); } } }),
+    /not owned by this forge/,
+  );
 });
 
 test('meminfo-cleanup refuses an unsafe name, else removes the vol dir', async () => {
