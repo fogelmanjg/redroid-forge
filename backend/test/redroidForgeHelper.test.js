@@ -494,6 +494,25 @@ test('M-01: hwsim-claim refuses when the pid is not the container init (State.Pi
   );
 });
 
+test('M-01 regression (#129/40a52be): hwsim-claim accepts the pid as a numeric string', async () => {
+  // dockerRuntime.getPid() returns String(State.Pid) and it crosses the socket as JSON, so the helper
+  // receives the pid as a string. The guard must coerce it (Number) -- a bare Number.isInteger("..")
+  // is false and broke wifi-interno in walled mode (the privileged path already coerces via assertPid).
+  const ownedId = HEX64('a');
+  const claims = [];
+  const runtime = { claimPhy: async (a) => { claims.push(a); return { moved: a.phy, pid: a.pid }; } };
+  const run = async (file, args) => (file === 'docker' && args[0] === 'inspect' ? inspectJson(args[1], { owned: true, pid: 3251870 }) : '');
+  const fsOwned = { readFileSync: () => `0::/system.slice/docker-${ownedId}.scope\n` };
+  await helper.hwsimClaim({ phy: 'phy20', pid: '3251870' }, { fs: fsOwned, run, runtime, ownerId: '', namePrefixes: [] });
+  assert.equal(claims.length, 1, 'a numeric-string pid that matches State.Pid must be accepted');
+  // a non-numeric string is still rejected (Number(..) -> NaN)
+  await assert.rejects(
+    helper.hwsimClaim({ phy: 'phy20', pid: 'not-a-pid' }, { fs: fsOwned, run, runtime, ownerId: '', namePrefixes: [] }),
+    /invalid pid/,
+  );
+  assert.equal(claims.length, 1, 'claimPhy must not run for a bad pid');
+});
+
 test('M-02: kmod-reload refuses while an owned instance still holds a wifi phy; allows otherwise', async () => {
   const ownedId = HEX64('c');
   const run = async (file, args) => {

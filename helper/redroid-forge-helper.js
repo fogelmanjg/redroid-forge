@@ -415,6 +415,9 @@ const CONTAINER_ID_IN_CGROUP_RE = /\bdocker[-/]([0-9a-f]{64})(?:\.scope)?\b/;
 async function assertPidOwnsForgeInstance(pid, deps = {}) {
   const io = deps.fs || fs;
   const run = deps.run || execFileAsync;
+  pid = Number(pid); // getPid()/JSON hand the pid over as a numeric string; coerce in the TCB so the
+  // Number.isInteger guard below and the `c.State.Pid !== pid` identity check both see a number
+  // (NaN/non-integer/<=1 still rejected). Matches hwsimKernel.assertPid on the privileged path.
   if (!Number.isInteger(pid) || pid <= 1) {
     throw Object.assign(new Error(`invalid pid ${JSON.stringify(pid)}`), { code: 'KMOD_BAD_REQUEST' });
   }
