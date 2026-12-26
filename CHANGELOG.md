@@ -26,6 +26,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.25] - 2026-12-25
+
+Fixes `wifi-interno` (hwsim) in walled mode, broken by the 1.6.23 introspection refactor. This is the
+candidate to promote to **1.7.0 (Latest)** once the whole hardened stack (#129 + the walled
+introspection + wifi) is validated end to end across the fleet.
+
+### Fixed
+- **`wifi-interno` (hwsim) works again in walled mode.** The 1.6.23 refactor routed the hwsim phy claim through the helper's `assertPidOwnsForgeInstance` guard, which rejected the instance init pid because it arrives as a numeric string: `dockerRuntime.getPid()` returns `String(State.Pid)` and it crosses the socket as JSON, so `Number.isInteger("3251870")` is `false` → every claim failed with `invalid pid` and the walled instance came up with no WiFi (the `State.Pid !== pid` identity check would also have failed, number vs string). The guard now coerces the pid (`Number`) in the TCB, matching the privileged path (`hwsimKernel.assertPid`); a non-numeric pid is still rejected. `hwsimRelease` does not use the guard and was unaffected. Validated end to end on both an Intel/Debian-13/6.12 host and an AMD/Ubuntu/6.8 host (phys move into the netns, wlan0 gets a DHCP address, internet reachable, persists across restart). The helper fail-closed, so this was a functional regression, not a security issue.
+
 ## [1.6.24] - 2026-12-25
 
 Hardens the walled-mode host-introspection ops added in 1.6.23, after an adversarial review of that
