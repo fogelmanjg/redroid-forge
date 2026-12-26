@@ -26,6 +26,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.24] - 2026-12-25
+
+Hardens the walled-mode host-introspection ops added in 1.6.23, after an adversarial review of that
+pre-release. Still a pre-release for the prod shakedown; no behaviour change for a forge reading its
+own instances — the changes only reject cross-forge reads and a pid-reuse edge case.
+
+### Security
+- **The walled read ops are now owned-only.** The helper ops 1.6.23 added for walled-mode introspection (`instance-app-memory`, `instance-mem-stats`, the scrcpy video-session scan) accepted any container id, so a compromised walled forge could read another forge's (e.g. the privileged prod forge's) per-process memory, `/proc/<pid>/cmdline`, package list and uid — a superset of what the dropped `/sys/fs/cgroup` bind had exposed. Each op now re-validates ownership host-side (`assertContainerOwned`, the same `ownershipOk` the docker proxy uses) and acts on the canonical container id; the video-session scan is filtered to owned containers. The pre-existing `instance-health-snapshot` op is gated the same way.
+- **Scope resolution is tied to the container id (pid reuse).** The host-side cgroup resolvers (`memStats`, the app-memory and OOM-kill scope lookups) resolve an instance's cgroup from its init pid; they now require the resolved scope to end in `docker-<id>.scope`, so a recycled pid that now belongs to another container is rejected instead of read.
+- **The per-instance meminfo is written without a truncate window.** The helper's meminfo write opened the file with `O_TRUNC` before writing, leaving a momentary empty file a concurrent in-container reader could catch; it now opens without truncating, writes, and `ftruncate`s to the new length (same inode, always old-or-new).
+
 ## [1.6.23] - 2026-12-25
 
 Fixes the android-15 black screen on Debian 13 / kernel 6.12 hosts (#129) and restores the walled-mode
