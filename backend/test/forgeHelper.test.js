@@ -60,6 +60,16 @@ test('instanceMemStats builds the instance-mem-stats request and returns the sta
   assert.deepEqual(resp.stats, { currentBytes: 123, fileBytes: 9, inactiveFileBytes: 4, swapCurrentBytes: 0 });
 });
 
+test('instanceMemPressure builds the instance-mem-pressure request and returns the pressure', async () => {
+  const conn = fakeConn();
+  const p = forgeHelper.instanceMemPressure('redroid-x', { connect: () => conn });
+  conn.emit('connect');
+  assert.deepEqual(JSON.parse(conn.written[0]), { op: 'instance-mem-pressure', container: 'redroid-x' });
+  conn.emit('data', Buffer.from('{"ok":true,"pressure":{"currentBytes":2,"limitBytes":4,"pressureSome10":3,"pressureFull10":1}}\n'));
+  const resp = await p;
+  assert.deepEqual(resp.pressure, { currentBytes: 2, limitBytes: 4, pressureSome10: 3, pressureFull10: 1 });
+});
+
 test('instanceAppMemory builds the instance-app-memory request and returns the raw gather', async () => {
   const conn = fakeConn();
   const p = forgeHelper.instanceAppMemory('redroid-x', { connect: () => conn });

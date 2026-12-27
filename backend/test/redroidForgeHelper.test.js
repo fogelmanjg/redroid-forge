@@ -257,6 +257,28 @@ test('instance-mem-stats / instance-app-memory: a container this forge does NOT 
   assert.equal(resp.ok, false);
 });
 
+test('instance-mem-pressure: owned container -> memPressure on the canonical id (R-02)', async () => {
+  const id = 'c'.repeat(64);
+  const inspected = JSON.stringify([{ Id: id, Name: '/redroid-x', Config: { Labels: dockerProxyPolicy.ownerLabels('instance', { owner: 'dev' }) } }]);
+  const run = async (f, a) => { assert.equal(f, 'docker'); assert.equal(a[0], 'inspect'); return inspected; };
+  let seen = null;
+  const r = await helper.instanceMemPressure({ container: id }, {
+    ownerId: 'dev', run,
+    runtime: { memPressure: async (cid) => { seen = cid; return { currentBytes: 2, limitBytes: 4, pressureSome10: 3, pressureFull10: 1 }; } },
+  });
+  assert.equal(seen, id); // canonical id from inspect
+  assert.deepEqual(r, { pressure: { currentBytes: 2, limitBytes: 4, pressureSome10: 3, pressureFull10: 1 } });
+});
+
+test('instance-mem-pressure: a container this forge does NOT own is refused (R-02)', async () => {
+  const id = 'd'.repeat(64);
+  const inspected = JSON.stringify([{ Id: id, Name: '/other', Config: { Labels: dockerProxyPolicy.ownerLabels('instance', { owner: 'other-forge' }) } }]);
+  await assert.rejects(helper.instanceMemPressure({ container: id }, {
+    ownerId: 'dev', run: async () => inspected,
+    runtime: { memPressure: async () => { throw new Error('must not read a non-owned container'); } },
+  }), /not owned by this forge/);
+});
+
 test('instance-health-snapshot: owned-only on the canonical id (pre-existing R-02 gap, closed in the same pass)', async () => {
   const id = 'e'.repeat(64);
   const owned = JSON.stringify([{ Id: id, Name: '/redroid-y', Config: { Labels: dockerProxyPolicy.ownerLabels('instance', { owner: 'dev' }) } }]);

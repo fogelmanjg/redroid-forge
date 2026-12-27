@@ -112,6 +112,14 @@ const DEFAULTS = {
   // conservative default the operator chose; 'semi'/'full' opt into acting and are normally set per
   // instance, not globally. See lib/instanceHealthWatch.js (LEVELS).
   watchdogLevel: 'alert',
+  // #129 follow-up: the host-side memory guard (walled only; lib/memoryGuard.js). Restores the
+  // per-instance graceful degradation the in-container lmkd lost when walled instances stopped
+  // binding their own cgroup pressure (that broke lmkd under nsdelegate -> black screen). Read fresh
+  // each tick. enabled:false turns it off -- containment then falls back to the kernel cgroup-OOM on
+  // the memory.max cap alone (still per-instance, just not graceful). usageHi = cap ratio that
+  // triggers; psiHi = cgroup memory.pressure some-avg10 that triggers; minAdj = oom-score floor for a
+  // victim (900 = cached apps only, never foreground/system).
+  memoryGuard: { enabled: true, usageHi: 0.92, psiHi: 15, minAdj: 900, cooldownMs: 4000, intervalMs: 2000 },
 };
 
 function get(file = settingsFile()) {

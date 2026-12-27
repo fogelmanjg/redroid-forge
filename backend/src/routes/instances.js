@@ -4,7 +4,9 @@ const binder = require('../lib/binder');
 const hwsimWifi = require('../lib/hwsimWifi');
 const meminfoFix = require('../lib/meminfoFix');
 const cpuFix = require('../lib/cpuFix');
+const logdFix = require('../lib/logdFix');
 const psiFix = require('../lib/psiFix');
+const memoryGuard = require('../lib/memoryGuard');
 const androidRestartWatch = require('../lib/androidRestartWatch');
 const instanceHealthWatch = require('../lib/instanceHealthWatch');
 const crashLogs = require('../lib/crashLogs');
@@ -919,6 +921,10 @@ async function bootUnprivileged({
         // setup profile; the strict profile forbids Android's init from binding over /sys/devices).
         // psiFix needs no file: setup.sh binds the instance's own cgroup memory.pressure directly.
         await cpuFix.ensure({ containerId: cid, name, cpusetCpus: resources.cpusetCpus }, { skipRc: true });
+        // Walled logd fix: the sandbox cap allow-list has no CAP_SYSLOG, which logd.rc requests, so
+        // init cannot start logd -> no logcat. Drop SYSLOG from logd.rc (no new cap granted, kmsg
+        // info-leak protection intact). Unprivileged-only -- the privileged path keeps all caps.
+        await logdFix.patch(cid);
       } catch (e) {
         await runtime.remove(cid, { force: true }).catch(() => {});
         if (removeVolumeOnFail) await runtime.removeVolume(volumeName).catch(() => {});
@@ -2357,8 +2363,60 @@ function startVideoSessionTracker() {
   return tracker;
 }
 
+// #129 follow-up: the host-side memory guard (lib/memoryGuard.js). Walled instances no longer bind
+// their own cgroup pressure (it crash-looped lmkd under nsdelegate -> black screen), so their
+// in-container lmkd watches the host-global pressure, not their own. This restores the per-instance
+// graceful layer: when an instance nears its OWN cap, `am kill` its most-expendable background app
+// before the kernel cgroup-OOM hits something important. Walled only -- a privileged instance keeps
+// its own lmkd on its own pressure. Started once from server.js. Everything host-privileged (pressure
+// read, kill) goes through the forge's docker exec or the privileged helper, never a host pid.
+function startMemoryGuard() {
+  if (!require('../lib/forgeMode').isWalled()) return null;
+  const guard = memoryGuard.createMemoryGuard({
+    async listRunning() {
+      const out = [];
+      for (const instance of store.readAll()) {
+        if (!instance.containerId || instance.locked) continue;
+        try { if (await runtime.isRunning(instance.containerId)) out.push(instance); } catch { /* gone */ }
+      }
+      return out;
+    },
+    // Per-instance pressure + usage + cap, from the privileged helper (the walled forge cannot read
+    // the instance's cgroup itself). null -> the guard skips the tick.
+    pressure: async (instance) => {
+      const r = await forgeHelper.instanceMemPressure(instance.containerId).catch(() => null);
+      return r ? r.pressure : null;
+    },
+    // Live oom scores AMS computes -- the forge can dumpsys directly (works walled, through the proxy).
+    priorities: (instance) => runtime.exec(instance.containerId, ['dumpsys', 'activity', 'oom'], 15000),
+    // `am kill` (background/cached only; Android refuses foreground/persistent). appMemory re-validates
+    // the package name.
+    kill: (instance, pkg) => appMemory.amKill(instance.containerId, pkg),
+    // Read fresh each tick so a settings change takes effect without a restart.
+    getConfig: () => {
+      const s = (settings.get() || {}).memoryGuard || {};
+      return {
+        enabled: s.enabled !== false,
+        usageHi: Number.isFinite(s.usageHi) ? s.usageHi : 0.92,
+        psiHi: Number.isFinite(s.psiHi) ? s.psiHi : 15,
+        minAdj: Number.isFinite(s.minAdj) ? s.minAdj : 900,
+        cooldownMs: Number.isFinite(s.cooldownMs) ? s.cooldownMs : 4000,
+        intervalMs: Number.isFinite(s.intervalMs) ? s.intervalMs : 2000,
+      };
+    },
+    // Record the last action on the instance so the UI can show it (same pattern as `health`).
+    onAction: (instance, info) => {
+      const current = store.get(instance.id);
+      if (current) store.upsert({ ...current, memoryGuard: info });
+    },
+  });
+  guard.start();
+  return guard;
+}
+
 module.exports = router;
 module.exports.startVideoSessionTracker = startVideoSessionTracker;
+module.exports.startMemoryGuard = startMemoryGuard;
 module.exports.applyVideoHeadroom = applyVideoHeadroom;
 module.exports.requiredModuleIdsFor = requiredModuleIdsFor;
 module.exports.reattachRunningInstances = reattachRunningInstances;

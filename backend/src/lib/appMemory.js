@@ -191,6 +191,14 @@ async function forceStop(containerId, pkg, opts = {}) {
   await execAndroidWithRetry(containerId, ['am', 'force-stop', pkg], { attempts: 2, delayMs: 500, ...opts });
 }
 
+// Like forceStop but `am kill` -- Android kills only KILLABLE (background/cached) processes and
+// refuses a foreground or persistent one. The host-side memory guard (#129, lib/memoryGuard.js) uses
+// this so a mis-ranked victim can never take down a foreground app.
+async function amKill(containerId, pkg, opts = {}) {
+  assertPackage(pkg);
+  await execAndroidWithRetry(containerId, ['am', 'kill', pkg], { attempts: 2, delayMs: 500, ...opts });
+}
+
 async function setBackground(containerId, pkg, allowed, opts = {}) {
   assertPackage(pkg);
   await execAndroidWithRetry(containerId,
@@ -238,6 +246,6 @@ async function reapply(instance, opts = {}) {
 }
 
 module.exports = {
-  list, gather, thirdPartyPackages, forceStop, setBackground, setCachedLimit, assertCachedLimit, reapply, reapplyScript, assertPackage, CACHED_LIMITS,
+  list, gather, thirdPartyPackages, forceStop, amKill, setBackground, setCachedLimit, assertCachedLimit, reapply, reapplyScript, assertPackage, CACHED_LIMITS,
   containerPids, stateFromAdj, parsePackagesList, groupApps, readProcess,
 };

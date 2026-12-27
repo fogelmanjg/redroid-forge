@@ -158,6 +158,7 @@ require('./lib/externalStartWatcher').start(require('./routes/instances').handle
 require('./routes/instances').startAndroidRestartWatch();
 require('./routes/instances').startInstanceHealthWatch();
 require('./routes/instances').startVideoSessionTracker();
+require('./routes/instances').startMemoryGuard(); // #129 follow-up: host-side per-instance memory guard (walled only)
 require('./routes/instances').applyVideoHeadroom().catch((e) => console.warn(`[videoMemory] ${e.message}`));
 
 // Last safety net: a bug in a single request cannot bring down the whole process

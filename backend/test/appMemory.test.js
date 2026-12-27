@@ -156,3 +156,17 @@ test('list (walled): helper reports not running -> null', async () => {
     forgeMode._setForTests(null);
   }
 });
+
+test('amKill: runs `am kill <pkg>` via docker exec (background/cached only, never foreground)', async () => {
+  const seen = [];
+  await am.amKill('c1', 'com.example.cached', { exec: async (file, args) => { seen.push([file, ...args]); return { stdout: '' }; } });
+  assert.deepEqual(seen, [['docker', 'exec', 'c1', 'am', 'kill', 'com.example.cached']]);
+});
+
+test('amKill: a bad package name is rejected before any exec', async () => {
+  let called = false;
+  await assert.rejects(
+    am.amKill('c1', 'not a package;rm -rf', { exec: async () => { called = true; return { stdout: '' }; } }),
+    /Not a package name/);
+  assert.equal(called, false);
+});

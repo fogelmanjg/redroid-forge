@@ -298,3 +298,43 @@ test('memStats: R-02b -- the resolved scope must end in docker-<id>.scope (pid r
   });
   assert.strictEqual(await host.memStats('deadbeef'), null); // scope is docker-abc, not docker-deadbeef
 });
+
+test('memPressure: current from the scope, cap + pressure from the parent slice', async () => {
+  const slice = '/redroid.slice/redroid-forge.slice/redroid-forge-x.slice';
+  const scope = `${slice}/docker-abc.scope`;
+  const files = {
+    '/proc/777/cgroup': `0::${scope}/rf\n`, // init nested below the scope: still resolves to the scope + slice
+    [`/sys/fs/cgroup${scope}/memory.current`]: '2000000000\n',
+    [`/sys/fs/cgroup${slice}/memory.max`]: '4294967296\n',
+    [`/sys/fs/cgroup${slice}/memory.pressure`]:
+      'some avg10=12.34 avg60=5.00 avg300=1.00 total=123456\nfull avg10=3.21 avg60=1.00 avg300=0.50 total=6789\n',
+  };
+  const host = createInstanceHealthHost({
+    run: async () => '777\n',
+    readFile: async (p) => { if (p in files) return files[p]; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+  });
+  const p = await host.memPressure('abc');
+  assert.deepStrictEqual(p, { currentBytes: 2000000000, limitBytes: 4294967296, pressureSome10: 12.34, pressureFull10: 3.21 });
+});
+
+test('memPressure: uncapped slice (memory.max=max) -> limitBytes null; current still read', async () => {
+  const slice = '/redroid.slice/redroid-forge.slice/redroid-forge-x.slice';
+  const scope = `${slice}/docker-abc.scope`;
+  const files = {
+    '/proc/777/cgroup': `0::${scope}\n`,
+    [`/sys/fs/cgroup${scope}/memory.current`]: '500\n',
+    [`/sys/fs/cgroup${slice}/memory.max`]: 'max\n',
+    // no memory.pressure -> some/full stay null
+  };
+  const host = createInstanceHealthHost({
+    run: async () => '777\n',
+    readFile: async (p) => { if (p in files) return files[p]; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+  });
+  const p = await host.memPressure('abc');
+  assert.deepStrictEqual(p, { currentBytes: 500, limitBytes: null, pressureSome10: null, pressureFull10: null });
+});
+
+test('memPressure: container not up (pid 0) -> null', async () => {
+  const down = createInstanceHealthHost({ run: async () => '0\n', readFile: async () => { throw new Error('nope'); } });
+  assert.strictEqual(await down.memPressure('x'), null);
+});

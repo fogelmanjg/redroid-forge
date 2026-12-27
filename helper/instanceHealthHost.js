@@ -179,6 +179,36 @@ function createInstanceHealthHost({
     } catch { return null; }
   }
 
+  // #129 follow-up: the memory guard's per-instance pressure + usage + cap, read host-side (the
+  // walled forge cannot find/read the instance's cgroup -- custom slice, no host /proc). `current` is
+  // the SCOPE (aggregates the whole instance); the cap `limit` and the aggregate `pressure` live on
+  // the parent SLICE (the same place readOomKills reads the cap-driven OOM count). Returns null on
+  // any failure so the guard skips the tick (containment is still the kernel cgroup-OOM on the cap).
+  async function memPressure(containerId) {
+    try {
+      const pid = String(await run('docker', ['inspect', '-f', '{{.State.Pid}}', containerId])).trim();
+      if (!/^\d+$/.test(pid) || pid === '0') return null;
+      const cg = await readFile(`/proc/${pid}/cgroup`);
+      let rel = (String(cg).split('\n').find((l) => l.startsWith('0::')) || '').slice(3).trim();
+      if (!rel.startsWith('/')) return null;
+      rel = rel.replace(/\.scope\/.*/, '.scope'); // the scope, not a child nested below it
+      if (!rel.endsWith(`docker-${containerId}.scope`)) return null; // R-02b: tie the scope to the id (pid-reuse)
+      const currentBytes = Number((/^(\d+)/.exec(String(await readFile(`/sys/fs/cgroup${rel}/memory.current`))) || [])[1]);
+      if (!Number.isFinite(currentBytes)) return null;
+      const slice = rel.replace(/\/[^/]+\.scope$/, ''); // the scope's parent slice -- the cap lives here
+      let limitBytes = null; let pressureSome10 = null; let pressureFull10 = null;
+      if (slice && slice !== rel) {
+        const base = `/sys/fs/cgroup${slice}`;
+        const maxRaw = String(await readFile(`${base}/memory.max`).catch(() => '')).trim();
+        limitBytes = (maxRaw && maxRaw !== 'max' && Number.isFinite(Number(maxRaw))) ? Number(maxRaw) : null;
+        const psi = String(await readFile(`${base}/memory.pressure`).catch(() => ''));
+        const some = /^some\b.*?avg10=([\d.]+)/m.exec(psi); if (some) pressureSome10 = Number(some[1]);
+        const full = /^full\b.*?avg10=([\d.]+)/m.exec(psi); if (full) pressureFull10 = Number(full[1]);
+      }
+      return { currentBytes, limitBytes, pressureSome10, pressureFull10 };
+    } catch { return null; }
+  }
+
   async function snapshot({ containerId, adbPort } = {}) {
     if (!containerId || !CONTAINER_RE.test(containerId)) throw bad(`invalid containerId ${JSON.stringify(containerId)}`);
     if (adbPort != null && !PORT_RE.test(String(adbPort))) throw bad('invalid adbPort');
@@ -260,7 +290,7 @@ function createInstanceHealthHost({
     catch (e) { throw bad(`could not signal system_server (pid ${ss.pid}): ${e.message}`); }
   }
 
-  return { snapshot, killHelpers, restartSystemServer, memStats };
+  return { snapshot, killHelpers, restartSystemServer, memStats, memPressure };
 }
 
 module.exports = { createInstanceHealthHost, parseDockerTop, findSystemServer, findPreInitialized, findTopApp, findHungHelpers, CONTAINER_RE };

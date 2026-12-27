@@ -584,6 +584,12 @@ async function instanceMemStats(req, deps = {}) {
   const id = await assertContainerOwned(req.container, deps); // R-02: owned-only; canonical id ties the scope
   return { stats: await rt.memStats(id) };
 }
+// #129 follow-up: per-instance memory pressure + usage + cap for the host-side memory guard. Read-only.
+async function instanceMemPressure(req, deps = {}) {
+  const rt = deps.runtime || instanceHealth();
+  const id = await assertContainerOwned(req.container, deps); // R-02: owned-only; canonical id ties the scope
+  return { pressure: await rt.memPressure(id) };
+}
 // #50: raw per-process memory + packages.list + cgroup usage for one instance, read host-side (the
 // walled forge has no pid:host and cannot find/read the instance's /proc or cgroup). Read-only; the
 // forge groups the processes into apps itself.
@@ -844,6 +850,7 @@ const OPS = {
   'binder-ensure-legacy-access': binderEnsureLegacyWorldAccess,
   'instance-health-snapshot': instanceHealthSnapshot,
   'instance-mem-stats': instanceMemStats,
+  'instance-mem-pressure': instanceMemPressure,
   'instance-app-memory': instanceAppMemory,
   'video-session-scan': videoSessionScan,
   'instance-kill-helpers': instanceKillHelpers,
@@ -961,7 +968,7 @@ function startDockerProxy() {
 
 module.exports = {
   applyLimits, loadApparmor, handle, startServer, startDockerProxy, envList, VERSION, SANDBOX_ID_RE, CPUSET_RE, APPARMOR_PROFILES,
-  meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare, instanceHealthSnapshot, instanceMemStats, instanceAppMemory, videoSessionScan,
+  meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare, instanceHealthSnapshot, instanceMemStats, instanceMemPressure, instanceAppMemory, videoSessionScan,
   fwknopdEnsure, fwRequireKnock, fwUnrequireKnock, fwOpenAdb, fwState, fwStatus, fwDetectForeign, fwDetectBypassing,
   helperAdbRange, hostIpv4s,
   hwsimClaim, kmodReload, // GHSA-89hw M-01/M-02 (exported for tests)

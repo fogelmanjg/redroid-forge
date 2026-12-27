@@ -122,6 +122,11 @@ async function instanceHealthSnapshot(container, adbPort, opts = {}) {
 async function instanceMemStats(container, opts = {}) {
   return request({ op: 'instance-mem-stats', container }, opts);
 }
+// #129 follow-up: per-instance memory pressure + usage + cap ({currentBytes, limitBytes,
+// pressureSome10, pressureFull10}), read host-side by the helper for the memory guard. Read-only.
+async function instanceMemPressure(container, opts = {}) {
+  return request({ op: 'instance-mem-pressure', container }, opts);
+}
 // #50: raw per-process memory + packages.list + cgroup usage for one instance, gathered host-side by
 // the helper. appMemory.list uses this in the walled layout (no host /proc); the forge groups it.
 async function instanceAppMemory(container, opts = {}) {
@@ -179,6 +184,6 @@ module.exports = {
   selfUpdateContext, selfUpdateStatus, selfUpdateStart, selfUpdateRunning, forgeRepublish,
   kmodEnsure, kmodReload, hwsimList, hwsimClaim, hwsimRelease, hwsimResetStaleIface, hwsimNeighProbe,
   hostSysctlEnforce, launcherFwOpen, launcherFwClose, launcherFwSweep, binderCheckNodes, binderEnsureNodes, binderEnsureLegacyWorldAccess,
-  instanceHealthSnapshot, instanceMemStats, instanceAppMemory, videoSessionScan, instanceKillHelpers, instanceRestartSystemServer,
+  instanceHealthSnapshot, instanceMemStats, instanceMemPressure, instanceAppMemory, videoSessionScan, instanceKillHelpers, instanceRestartSystemServer,
   ensureInstanceIsolation, meminfoWrite, meminfoCleanup, sandboxAssetEnsure, sandboxPrepare,
 };
