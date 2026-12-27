@@ -387,6 +387,15 @@ function prepareCreate() {
 // Stage 5: host infrastructure (the VA-API daemon), independent of any particular instance.
 async function ensureHostInfraReady() {
   await hwAccel.ensureDaemonRunning();
+  // hwenc/hwdec was explicitly requested for THIS instance, so a missing VA-API daemon is a hard,
+  // actionable error here -- not the silent "no render node -> run no daemon" that is the correct
+  // behaviour for a forge nobody asked to encode on. Without this, the daemon is quietly absent and
+  // the instance's Codec2 component boot-loops mediaserver with no hint why. Seen 27/12 on a walled
+  // AMD host: hwenc on, but REDROID_FORGE_DRM_NODE unset -> the containerised forge sees no /dev/dri
+  // -> the sidecar is (correctly) skipped -> the instance crash-looped with no explanation.
+  if (!(await hwAccel.socketAnswers())) {
+    throw new Error(hwAccel.hwaccelUnavailableReason());
+  }
 }
 
 // Stage 6: unlike integrate(), this runs AFTER the boot, on an already-live instance. Needed

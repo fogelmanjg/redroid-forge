@@ -213,6 +213,23 @@ if [ -f "$SRC_DIR/docker-compose.yml" ] && [ "${SKIP_ENV_MERGE:-}" != "1" ]; the
   touch "$FORGE_ENV"
   tmp_env="$(mktemp)"
   awk -v b="$BEGIN" -v e="$END" '$0==b{skip=1} skip&&$0==e{skip=0;next} !skip{print}' "$FORGE_ENV" > "$tmp_env"
+  # hwenc VA-API render node: a walled forge is containerised with NO /dev/dri bind, so the VA-API
+  # sidecar must be TOLD the host render node via REDROID_FORGE_DRM_NODE or hwenc silently will not
+  # boot (seen 27/12). This installer runs as root ON THE HOST, so it can see /dev/dri -- auto-detect
+  # it when the user has not set it themselves (anywhere in .env, so an explicit value outside the
+  # managed block is respected) and there is EXACTLY ONE render node (unambiguous; multi-GPU is left
+  # for the user, matching the single-GPU assumption in unprivilegedLifecycle.js).
+  drm_node_line=""
+  if ! grep -q '^[[:space:]]*REDROID_FORGE_DRM_NODE=' "$tmp_env"; then
+    _drm_nodes="$(ls -1 /dev/dri/renderD* 2>/dev/null)"
+    _drm_count="$(printf '%s\n' "$_drm_nodes" | grep -c .)"
+    if [ "$_drm_count" = "1" ]; then
+      drm_node_line="REDROID_FORGE_DRM_NODE=$_drm_nodes"
+      echo "install-helper: auto-set $drm_node_line (hwenc VA-API host render node)"
+    elif [ "$_drm_count" -gt 1 ]; then
+      echo "install-helper: $_drm_count render nodes found ($(printf '%s' "$_drm_nodes" | tr '\n' ' ')) -- set REDROID_FORGE_DRM_NODE in .env to pick one for hwenc" >&2
+    fi
+  fi
   {
     cat "$tmp_env"
     echo "$BEGIN"
@@ -223,6 +240,7 @@ if [ -f "$SRC_DIR/docker-compose.yml" ] && [ "${SKIP_ENV_MERGE:-}" != "1" ]; the
     echo "REDROID_FORGE_SANDBOX_ASSET_DIR_HOST=$APPARMOR_DIR"
     echo "REDROID_FORGE_SANDBOX_ASSET_MOUNT=/dev/null"
     echo "REDROID_FORGE_BUSYBOX=$APPARMOR_DIR/busybox"
+    [ -n "$drm_node_line" ] && echo "$drm_node_line"
     echo "$END"
   } > "$FORGE_ENV"
   rm -f "$tmp_env"

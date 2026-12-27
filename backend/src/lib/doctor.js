@@ -274,6 +274,41 @@ async function checkHwsim() {
   }
 }
 
+// Per-module artifacts (#102+): several optional modules inject guest-side files that are NOT in the
+// repo (AOSP/bionic binaries, published as release assets or bring-your-own). They either
+// auto-download on first use or are provided via a REDROID_*_DIR override. When they are absent the
+// module silently fails to boot (seen 27/12: wifi-interno missing its hwsim overlay -> instance did
+// not boot, with no hint). This surfaces that state so it is not a mystery. gapps/arm-translation
+// are always bring-your-own (licence) and are not in the managed registry, so they are not listed.
+function checkModuleArtifacts({ env = process.env, existsSync = fs.existsSync } = {}) {
+  let moduleArtifacts;
+  try { moduleArtifacts = require('./moduleArtifacts'); } catch (e) {
+    return { status: 'warn', detail: `module-artifacts check could not load: ${e.message}` };
+  }
+  const pending = []; // not present locally -- will auto-download on first use (needs internet)
+  const byoMissing = []; // REDROID_*_DIR set, but that dir has no artifacts
+  for (const id of Object.keys(moduleArtifacts.REGISTRY)) {
+    let p;
+    try { p = moduleArtifacts.plan(id, { env, exists: existsSync }); } catch { continue; }
+    if (p.action === 'download') pending.push(id);
+    else if (p.action === 'env-provided' && !existsSync(p.dir)) byoMissing.push(`${id} (${p.dir})`);
+  }
+  if (!pending.length && !byoMissing.length) {
+    return { status: 'ok', detail: 'All managed module artifacts are present or point at a valid bring-your-own dir.' };
+  }
+  const lines = [];
+  if (byoMissing.length) lines.push(`Bring-your-own dir set but has no artifacts: ${byoMissing.join(', ')}.`);
+  if (pending.length) lines.push(`Not present locally (auto-download from GitHub releases on first use, needs internet): ${pending.join(', ')}.`);
+  return {
+    status: 'warn',
+    detail: lines.join(' '),
+    fix: 'If a host is offline or a download fails, the module simply will not boot. Copy the artifacts '
+      + 'into backend/data/<module>-artifacts (or the hwsim overlay into backend/data/hwsim-wifi-overlay), '
+      + 'or set the module\'s REDROID_*_DIR to your own build. gapps/arm-translation are always '
+      + 'bring-your-own and are not listed here. See docs/MODULE-ARTIFACTS.md.',
+  };
+}
+
 function checkGpu({ env = process.env, existsSync = fs.existsSync, readdirSync = fs.readdirSync } = {}) {
   const dri = '/dev/dri';
   const forced = env.REDROID_FORGE_DRM_NODE;
@@ -1285,6 +1320,7 @@ async function runAll() {
     { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },
     { id: 'host-memory', label: 'Instance memory against the host', ...hostMemoryCheck },
     { id: 'module-contracts', label: 'Module contracts waiting for acceptance', ...checkModuleContracts() },
+    { id: 'module-artifacts', label: 'Module artifacts (downloadable / bring-your-own)', ...checkModuleArtifacts() },
     { id: 'data-version', label: 'Data used by a newer redroid-forge', ...checkDataVersion() },
     { id: 'cached-apps-limit', label: 'Cached apps per instance', ...checkCachedAppsLimit() },
     { id: 'hwenc-android-side', label: 'Android side of hwenc/hwdec', ...checkHwencAndroidSide() },
@@ -1325,6 +1361,6 @@ async function runForUser(instances, { all = runAll } = {}) {
 }
 
 module.exports = {
-  checkGpu,
+  checkGpu, checkModuleArtifacts,
   checkInstanceOwners, imagesPresentChecks,
   checkLoopbackTrust, checkAuthentication, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances, checkAdbExposedWithoutKnock, checkLoopDevices };

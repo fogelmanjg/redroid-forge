@@ -510,10 +510,35 @@ function queryHwdecCaps({ socketPath = SOCKET_PATH, timeoutMs = 3000 } = {}) {
   });
 }
 
+// Why the VA-API daemon is not available, as an actionable sentence -- for callers that KNOW
+// hw-accel was requested (codec2Service.ensureHostInfraReady) and must fail loudly instead of
+// letting the instance boot-loop. Distinguishes the walled/containerised case (set the render node)
+// from a bare-metal host with no GPU, and from a daemon that exists but is unreachable.
+function hwaccelUnavailableReason() {
+  const containerised = process.env.REDROID_FORGE_PUBLISH === 'docker' || fs.existsSync('/.dockerenv');
+  const hasNode = sidecarLib.gpuDevices().length > 0;
+  if (!hasNode && containerised) {
+    return 'hwenc/hwdec needs a host VA-API render node, but this forge runs in its own container '
+      + 'with no /dev/dri visible and REDROID_FORGE_DRM_NODE is not set. Set REDROID_FORGE_DRM_NODE '
+      + 'to the host render node (e.g. /dev/dri/renderD128, from `ls /dev/dri`) in .env and RECREATE '
+      + 'the forge container (docker compose up -d -- a plain restart does NOT pick up .env). The '
+      + 'VA-API sidecar is created on the host and reaches that node directly. If the host has no '
+      + 'GPU, hwenc/hwdec cannot be used here -- remove the module from the instance.';
+  }
+  if (!hasNode) {
+    return 'hwenc/hwdec needs a VA-API render node, but none was found on this host (no '
+      + '/dev/dri/renderD* and no REDROID_FORGE_DRM_NODE). Install GPU drivers / confirm /dev/dri on '
+      + 'the host, or remove the module from the instance.';
+  }
+  return `hwenc/hwdec requested but the VA-API daemon is not reachable on ${SOCKET_PATH}. Check the `
+    + `VA-API daemon container (${SIDECAR_NAME}) / its logs.`;
+}
+
 module.exports = {
   detectGpuPci,
   detectGpuVendor, encodeSupported, ensureDaemonRunning, stopDaemon, restartDaemonWithCurrentSettings,
   nextRestartDelay, daemonBind, queryHwdecCaps, parseHwdecCaps,
   HWDEC_COMPONENTS, VAAPI_ROOT, SOCKET_PATH, INSTANCE_VAAPI_DIR, socketAnswers, daemonStatus,
   isAmdPolarisFamily, encodeBackendRisk, effectiveEncodeBackend, isRoutineDaemonLine,
+  hwaccelUnavailableReason,
 };
