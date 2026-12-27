@@ -18,6 +18,35 @@ strict-SemVer policy used from `1.0.0` to `1.6.26`). In short:
 - Every tag stays available forever (nothing gets deleted). See `docs/VERSIONING.md` for the full
   rationale and the pre-1.0 / `1.0.0`–`1.6.26` history (strict SemVer: MAJOR=break, MINOR=new, PATCH=fix).
 
+## [2.0.0-beta.2] - 2026-12-27
+
+Second beta of the **2.0.0 walled milestone**. A QA pass on walled-mode module prerequisites: two
+optional modules (hwenc, wifi-interno) could fail to boot an instance **silently** on a fresh hardened
+host, with no hint why. This surfaces those situations and auto-configures the common case. No change
+for a host that is already set up correctly.
+
+### Fixed
+- **hwenc/hwdec failed silently in walled mode without a render node.** A containerised forge (hardened
+  default: bridge networking, no `/dev/dri` bind) cannot see the host GPU, so its VA-API sidecar is
+  correctly skipped unless `REDROID_FORGE_DRM_NODE` is set -- but an instance that *requested* hwenc then
+  boot-looped `mediaserver` with no explanation. `ensureHostInfraReady()` now fails fast with an
+  actionable message (set `REDROID_FORGE_DRM_NODE` and recreate the container; or no GPU on this host)
+  instead of letting the instance crash-loop.
+
+### Added
+- **`install-helper.sh` auto-detects the host render node.** When `REDROID_FORGE_DRM_NODE` is unset and
+  the host has exactly one `/dev/dri/renderD*` node, the walled installer sets it in `.env` (it runs as
+  root on the host, so it can see `/dev/dri`). hwenc now works out of the box on single-GPU hosts; the
+  user only has to choose on multi-GPU hosts.
+- **Doctor: a `module-artifacts` check.** Reports optional-module artifacts/overlays that are absent --
+  either auto-download-pending (needs internet on first use) or a bring-your-own dir that is empty -- so a
+  module silently failing to boot for a missing artifact set (e.g. wifi-interno's hwsim overlay) is
+  visible instead of a mystery boot loop.
+
+### ⚠️ Action required on upgrade
+- None. Hosts that already set `REDROID_FORGE_DRM_NODE` are unaffected; the auto-detect only fills it in
+  when it is unset.
+
 ## [2.0.0-beta.1] - 2026-12-27
 
 First beta of the **2.0.0 walled milestone** (the unprivileged default + the privileged-helper
