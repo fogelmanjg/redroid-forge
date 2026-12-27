@@ -26,6 +26,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
   unfinished checkpoint).
 
+## [1.6.26] - 2026-12-27
+
+Reworks the #129 memory-pressure fix so it holds on every host, and restores walled `logcat`. This
+**supersedes** the `psiFix v2 "child-as-root"` approach shipped in 1.6.23 (removed here). Continues the
+hardened-stack line toward **1.7.0 (Latest)**, pending end-to-end fleet validation (46/47/48).
+
+### Fixed
+- **#129 black screen on `nsdelegate` hosts, properly this time.** The per-instance psiFix bound the instance's own cgroup `memory.pressure` over `/proc/pressure/memory` so the in-container lmkd would see per-instance pressure. That makes lmkd *write a cgroup control file*, and on a host whose cgroup2 carries `nsdelegate` (Debian 13 / systemd default) a process cannot write the control files of its own cgroup-namespace root -- exactly where redroid's `/init` (it unshares a cgroupns) leaves lmkd. The write got `EPERM` -> lmkd crash-loop -> `system_server` never came up -> SurfaceFlinger composed black. The 1.6.23 "child-as-root" variant did not actually fix this (it only appeared to on n02, whose cgroup2 happened to be mounted *without* `nsdelegate`); it is removed. lmkd now registers its PSI trigger on the *host-global* `/proc/pressure/memory` -- a kernel procfs file, not a cgroup control file -- so there is no `nsdelegate` boundary and it boots stable on every host. Per-instance containment is unchanged: the cgroup `memory.max` cap on the parent slice (the kernel OOM-killer, scoped to the instance). Validated live on an NVIDIA / Debian-13 / 6.12 / `nsdelegate` host.
+- **venus3d / ANGLE on NVIDIA (part of #129).** redroid-15 reports its DRM driver as `nvidia` (not `nvidia-drm`) in `/sys/kernel/debug/dri/<N>/name`; the patched `gpu_config.sh` case only matched `nvidia-drm)`, so the instance fell through to the mesa EGL branch and SurfaceFlinger's SkiaGL SIGABRT'd in a crash-loop (black). It now matches both names.
+- **`logcat` works in walled mode again.** `logd.rc` requests `capabilities SYSLOG AUDIT_CONTROL`, but the walled cap allow-list has no `CAP_SYSLOG`, so init could not start `logd` -> empty `logcat` on every host. The sandbox now patches `logd.rc` to drop `SYSLOG` (keeping `AUDIT_CONTROL`) and turns klogd off before logd starts, so logd comes up without needing `CAP_SYSLOG`. No new capability is granted; the kmsg info-leak hardening is intact. Unprivileged-only.
+
+### Added
+- **Host-side memory guard (walled only).** Because lmkd now watches the host-global PSI rather than its own cgroup, its killing is no longer per-instance. This restores the graceful per-instance layer from the host: when an instance nears its own `memory.max` cap (or its cgroup shows real stall), the forge picks that instance's most-expendable background app from `dumpsys activity oom` (oom-adj at/above a floor, default 900 = cached apps) and `am kill`s it -- Android's own command, which refuses foreground or persistent processes. The only new privileged surface is a read-only, ownership-validated `instance-mem-pressure` helper op; there is no host-pid kill primitive. Tunable via `settings.memoryGuard` (`enabled`, `usageHi`, `psiHi`, `minAdj`, `cooldownMs`, `intervalMs`).
+
 ## [1.6.25] - 2026-12-25
 
 Fixes `wifi-interno` (hwsim) in walled mode, broken by the 1.6.23 introspection refactor. This is the
