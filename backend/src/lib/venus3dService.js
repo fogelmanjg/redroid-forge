@@ -323,7 +323,7 @@ async function patchGpuConfigSh(containerId) {
   // either way: a later legitimate setprop from StartPropertySetThread always wins.
   let patched = original.replace(
     /(\n\s*panfrost\)\n\s*setprop ro\.hardware\.vulkan panfrost\n\s*;;\n)/,
-    '$1        nvidia-drm)\n            setprop ro.hardware.vulkan virtio\n            setprop ro.hardware.gralloc cros\n            setprop ro.hardware.egl angle\n            setprop debug.renderengine.backend skiavkthreaded\n            setprop service.sf.present_timestamp false\n            ;;\n',
+    '$1        nvidia-drm|nvidia)\n            setprop ro.hardware.vulkan virtio\n            setprop ro.hardware.gralloc cros\n            setprop ro.hardware.egl angle\n            setprop debug.renderengine.backend skiavkthreaded\n            setprop service.sf.present_timestamp false\n            ;;\n',
   );
   // A SEVENTH real gap, found after booting all the way through with scrcpy: gpu_setup_host()
   // unconditionally overwrites ro.hardware.egl back to "mesa" right after the nvidia-drm case
