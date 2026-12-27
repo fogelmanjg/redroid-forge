@@ -3,28 +3,35 @@
 **Languages:** English only, same reasoning as `docs/ROADMAP.md` -- this is a working/historical log, not
 a stable specification.
 
-Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning follows
-[SemVer](https://semver.org/). Since `1.0.0` (02/12/2026) the policy is:
+Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning follows the
+**milestone policy** in [`docs/VERSIONING.md`](docs/VERSIONING.md) (adopted 2026-12-27, replacing the
+strict-SemVer policy used from `1.0.0` to `1.6.26`). In short:
 
-- **MAJOR** bump: anything that breaks an existing setup -- an instance, a module, a setting, an API
-  route or a `.env` variable that stops working the way it did, or needs a manual step to keep
-  working. The release notes say what breaks and what to do about it.
-- **MINOR** bump: anything a user can newly do -- a new module, a new API route, a new frontend section,
-  a new security layer.
-- **PATCH** bump: bug fixes, internal refactors, tests, docs, UI rewording/reorganizing that adds no new
-  capability. Fixing something that already existed but did not work is a PATCH, even when the user
-  could not do it before because of the bug: the limitation was a bug, not a missing design.
-- No third tier between MINOR and PATCH (considered and deliberately rejected, 14/11/2026): once a
-  release needs a judgment call on "how big" a fix is, the one unambiguous signal this policy
-  gives (MINOR means something new, full stop) erodes.
-- Before 1.0 (`0.MINOR.PATCH`), breaking changes went into a MINOR bump with a `⚠ Breaking` bullet,
-  and `1.0.0` was reserved for the Phase 10 gate in `docs/ROADMAP.md`. The `1.0.0-beta.N` and
-  `1.0.0-rc.N` pre-releases led up to it.
-- Every tag stays available forever (nothing gets deleted); "stable" means it also has a non-prerelease
-  GitHub Release. Given this project already verifies live against a real backend before every commit
-  (see git log), most tags qualify by default -- a tag only gets marked as a GitHub pre-release when it is
-  explicitly experimental (e.g. something tied to `wifi-interno-virtwifi` as a default, or a deliberately
-  unfinished checkpoint).
+- **MAJOR** = a milestone: a qualitative jump in either *completeness* ("X now works end to end") or
+  *architecture/quality*. Majors are reserved, and are where breaking changes are batched -- an
+  unavoidable security break can force one on its own. Anything needing operator action on upgrade
+  carries a **⚠️ Action required on upgrade** note.
+- **MINOR** = a compatible feature. **PATCH** = a compatible fix. Minors and patches never break.
+- **Channels:** a bare version (`2.0.0`) is validated end to end; anything not yet validated ships with
+  a pre-release suffix -- `2.0.0-beta.N` while things may still not work, `2.0.0-rc.N` once we think it
+  is done. `latest` is the highest bare version, resolved automatically.
+- Every tag stays available forever (nothing gets deleted). See `docs/VERSIONING.md` for the full
+  rationale and the pre-1.0 / `1.0.0`–`1.6.26` history (strict SemVer: MAJOR=break, MINOR=new, PATCH=fix).
+
+## [2.0.0-beta.1] - 2026-12-27
+
+First beta of the **2.0.0 walled milestone** (the unprivileged default + the privileged-helper
+architecture). This opens the suffixed pre-release line toward `2.0.0`; `1.6.26` was the last of the
+old bare-number pre-releases and nothing is renumbered retroactively. Beta, not rc: the stack is not
+yet validated end to end across the whole fleet (46/48 pending) and the NVIDIA Vulkan path still has a
+known texture bug (see Known issues). The versioning scheme itself changed with this release -- see the
+preamble above and [`docs/VERSIONING.md`](docs/VERSIONING.md).
+
+### Fixed
+- **Emulated external storage was broken in walled mode (every host, redroid-15).** The unprivileged sandbox never passed `/dev/fuse` (char 10:229), so android-15's FUSE mount for `/storage/emulated` could not come up: the volume stayed unmountable (`vold: Failed to find mounted volume`), apps could not write their data dirs, and Google Play reported "no space". A privileged instance gets the node for free via `Privileged:true`; walled did not. The sandbox now maps `/dev/fuse` (`rwm`) and the docker proxy allows the node path (`DEVICE_ALLOW_EXACT`); the implicit `c 10:229 rwm` device-cgroup rule was already accepted (major 10 is on the allowed list) and the strict AppArmor profile already permits the mount, so no new capability or profile change is needed -- `CAP_SYS_ADMIN` (needed for the mount) was already granted. Confirmed live on two independent walled hosts; the bug is latent and only surfaces once an app uses external storage, which is why a bare QA instance did not show it. Walled only.
+
+### Known issues
+- **NVIDIA 3D texture corruption on the Vulkan/ANGLE path** (both Ada and Pascal; worse on Ada, with white noise). Under investigation; the likely fix is the OpenGL/virgl path rather than Vulkan (prod AMD renders via OpenGL/Mesa, not Vulkan). NVIDIA remains lower-priority -- the focus is AMD/Intel.
 
 ## [1.6.26] - 2026-12-27
 

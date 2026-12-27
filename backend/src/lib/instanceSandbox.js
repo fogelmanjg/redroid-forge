@@ -134,6 +134,14 @@ function hostConfig({
     // the instance has no path to READ the host kernel log. (Writing into the host ring buffer is the
     // same best-effort noise a privileged container makes; the leak was always about reading.)
     { PathOnHost: '/dev/kmsg', PathInContainer: '/dev/kmsg', CgroupPermissions: 'wm' },
+    // /dev/fuse (char 10:229): Android 15's emulated external storage (/storage/emulated) is a FUSE
+    // mount vold/the sdcard daemon raise at runtime. A privileged instance gets the node for free;
+    // walled did not pass it, so the FUSE mount failed -> /storage/emulated unmountable -> apps cannot
+    // write their data dirs and Google Play reports "no space". SYS_ADMIN (needed for the mount) is
+    // already in CAPS and the strict AppArmor profile already allows the mount (only proc/sys are
+    // denied). Docker adds the matching `c 10:229 rwm` device-cgroup rule from this entry (major 10 is
+    // in the proxy's allowed majors); the proxy also allows the node path (DEVICE_ALLOW_EXACT).
+    { PathOnHost: '/dev/fuse', PathInContainer: '/dev/fuse', CgroupPermissions: 'rwm' },
     ...extraDevices,
   ];
   return {

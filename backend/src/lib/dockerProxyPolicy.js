@@ -348,7 +348,11 @@ const ALLOWED_CAPS = new Set([
 // could only re-open the read via a `Devices:[{PathOnHost:'/dev/kmsg', CgroupPermissions:'rwm'}]`.
 // DEVICE_NO_READ pins such paths to a read-less permission string in the Devices loop below, so the
 // "no read, independent of the host's dmesg_restrict" barrier lives in the proxy, not only the forge.
-const DEVICE_ALLOW_EXACT = new Set(['/dev/loop-control', '/dev/kmsg']);
+// /dev/fuse (char 10:229) is the FUSE control node android-15 needs to mount emulated external
+// storage (/storage/emulated). Major 10 is on DEFAULT_ALLOWED_DEVICE_MAJORS and 229 is an exact
+// minor, so the implicit `c 10:229 rwm` device-cgroup rule the Devices entry carries is already
+// accepted; this allows the node PATH too. No read restriction: unlike /dev/kmsg it is per-instance.
+const DEVICE_ALLOW_EXACT = new Set(['/dev/loop-control', '/dev/kmsg', '/dev/fuse']);
 const DEVICE_ALLOW_PREFIXES = Object.freeze(['/dev/dri/', '/dev/dma_heap/']);
 // Allowed device paths that must never be mapped readable (write/mknod only), enforced on Devices[].
 const DEVICE_NO_READ = new Set(['/dev/kmsg']);

@@ -317,7 +317,7 @@ test('wall: SecurityOpt that turns a profile off is refused; real profiles pass'
 test('wall: Devices restricted to the instance device set', () => {
   // GHSA-89hw L-04: /dev/kmsg is allowed again (android-15 init must WRITE it to boot); the sandbox maps
   // it write-only ('wm') + keeps CAP_SYSLOG dropped, so the host-log READ leak stays closed.
-  for (const ok of ['/dev/loop-control', '/dev/dri/renderD128', '/dev/dma_heap/system', '/dev/kmsg']) {
+  for (const ok of ['/dev/loop-control', '/dev/dri/renderD128', '/dev/dma_heap/system', '/dev/kmsg', '/dev/fuse']) {
     assert.equal(policy.deviceHostPathAllowed(ok), true, ok);
   }
   for (const bad of ['/dev/mem', '/dev/sda', '/dev/kmem', '/dev/port', '/dev']) {

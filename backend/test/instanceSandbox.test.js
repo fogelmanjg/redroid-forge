@@ -49,6 +49,11 @@ test('hostConfig is unprivileged, drops ALL, pins the slice and restart policy',
   const kmsg = hc.Devices.find((d) => d.PathOnHost === '/dev/kmsg');
   assert.ok(kmsg, '/dev/kmsg must be mapped for android-15 init');
   assert.equal(kmsg.CgroupPermissions, 'wm');
+  // /dev/fuse (10:229): android-15 mounts emulated storage over FUSE; walled must pass the node or
+  // /storage/emulated is unmountable and apps report "no space". rwm (per-instance, unlike kmsg).
+  const fuse = hc.Devices.find((d) => d.PathOnHost === '/dev/fuse');
+  assert.ok(fuse, '/dev/fuse must be mapped for android-15 emulated storage');
+  assert.equal(fuse.CgroupPermissions, 'rwm');
 });
 
 // GHSA-qv26/c486 structural fix: the instance enters DIRECTLY under the STRICT profile (no -setup).
