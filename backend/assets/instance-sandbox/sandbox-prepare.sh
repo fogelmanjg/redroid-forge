@@ -69,25 +69,18 @@ if [ -f /vendor/etc/redroid-forge-cpus ]; then
   done
 fi
 
-# psiFix v2 "child-as-root" (#129): lmkd registers a PSI trigger by WRITING /proc/pressure/memory
-# (bound here onto the instance's own cgroup memory.pressure). On a host whose cgroup2 is mounted with
-# `nsdelegate` (Debian 13 / systemd; Ubuntu does not) the cgroup-NAMESPACE ROOT is a delegation
-# boundary: a process inside cannot write its own root's control files, so lmkd's trigger write gets
-# EPERM -> lmkd crash-loops -> system_server never comes up -> SurfaceFlinger composes black (#129 on
-# n02, kernel 6.12; server01/6.8 has no nsdelegate so the old root-ns bind worked there). Fix: make a
-# child cgroup `rf` BELOW that boundary, move the whole pre-init process tree into it, and bind `rf`
-# over /sys/fs/cgroup so Android runs entirely inside `rf`. `rf` is a child of the ns-root, so lmkd
-# CAN write its trigger there, and rf's recursive pressure still aggregates the whole instance. The
-# resource ceiling is untouched (enforced on the parent slice, above the ns-root and unreachable).
-# Uniform: on a non-nsdelegate host `rf` is just a writable child too. Security-reviewed 25/12/2026:
-# equal-or-more restrictive than the old bind (the memory controller is not delegated to `rf`, and
-# the bind hides the ns-root R). This is why the host-side cgroup readers tolerate a trailing `/rf`.
-if [ -f /sys/fs/cgroup/memory.pressure ]; then
-  $X mkdir -p /sys/fs/cgroup/rf
-  for p in $($X cat /sys/fs/cgroup/cgroup.procs); do echo "$p" > /sys/fs/cgroup/rf/cgroup.procs 2>/dev/null || true; done
-  $X mount --bind /sys/fs/cgroup/rf /sys/fs/cgroup
-  $X mount -o bind /sys/fs/cgroup/memory.pressure /proc/pressure/memory
-fi
+# PSI / lmkd (#129): NO per-instance cgroup bind. lmkd registers its PSI trigger on the host-global
+# /proc/pressure/memory -- a kernel procfs file (present via the /proc mount above), NOT a cgroup
+# control file -- so the write never hits cgroup2 `nsdelegate`. The old "bind the instance's own
+# cgroup memory.pressure over /proc/pressure/memory" made lmkd write a cgroup control file; on a host
+# whose cgroup2 carries `nsdelegate` (Debian 13 / systemd default; Ubuntu/6.8 does not) a process
+# cannot write the control files of its own cgroup-namespace root, and redroid's /init unshares a
+# cgroupns that lands lmkd AT that root -> EPERM -> lmkd crash-loops -> system_server never comes up
+# -> SurfaceFlinger composes black. Writing the host-global PSI instead has no such boundary, so lmkd
+# boots stable on every host. Per-instance memory safety does NOT depend on in-container lmkd:
+# containment is the cgroup memory.max cap on the parent slice (host-enforced; the kernel OOM-killer
+# is scoped to this instance's cgroup), and graceful per-instance degradation is the helper's
+# host-side memory watchdog (which the forge drives via `am kill` on the most-expendable bg app).
 
 # /proc/sys outside net.*: copies on tmpfs. Android writes these; the host's are never reached. This
 # is also what HIDES the host's core_pattern/sysrq from the instance (the strict profile also denies
