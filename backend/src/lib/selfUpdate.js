@@ -144,6 +144,13 @@ function olderThanData(tag, { dv = require('./dataVersion') } = {}) {
     + 'To go back anyway, confirm it (allowOlder).';
 }
 
+// Another line (1.7 -> 2.0) handles another kind of instance: that is a migration, not an update.
+function differentLine(tag, installed = require('./versionCheck').getInstalledVersion()) {
+  // eslint-disable-next-line global-require
+  if (require('./versionCheck').sameLine(tag, installed)) return null;
+  return `${tag} is another line of redroid-forge, not an update of ${installed}: install it separately and move the instances (docs/MIGRATING.md).`;
+}
+
 async function start(ctx, { action, tag, allowOlder = false }) {
   if (!ACTIONS.includes(action)) throw httpError(400, `action must be one of ${ACTIONS.join(', ')}`);
   if (action === 'update' && !TAG_RE.test(String(tag || ''))) throw httpError(400, 'update needs a release tag such as v1.2.3');
@@ -153,6 +160,8 @@ async function start(ctx, { action, tag, allowOlder = false }) {
     if (!allowedActions(st).update) {
       throw httpError(409, `The checkout is not on a release tag (${st.branch ? `branch ${st.branch}` : st.head}): update it by hand, or use rebuild`);
     }
+    const otherLine = differentLine(tag);
+    if (otherLine) throw httpError(409, otherLine);
     const older = olderThanData(tag);
     if (older && allowOlder !== true) throw httpError(409, older);
   }
@@ -195,4 +204,4 @@ async function overview() {
 }
 
 module.exports = {
-  olderThanData, context, status, start, overview, allowedActions, helperSpec, demux, lastResult, TAG_RE, ACTIONS };
+  differentLine, olderThanData, context, status, start, overview, allowedActions, helperSpec, demux, lastResult, TAG_RE, ACTIONS };

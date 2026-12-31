@@ -21,14 +21,28 @@ test('isNewer: numeric, left to right, a missing part counts as 0', () => {
   assert.strictEqual(vc.isNewer('1.0.0', '0.9.9'), true);
 });
 
-test('fetchLatestRelease: reads tag_name (strips a leading "v") and html_url', async () => {
+const release = (tag, extra = {}) => ({ tag_name: tag, html_url: `u/${tag}`, published_at: '2026-10-30T00:00:00Z', ...extra });
+
+test('fetchLatestRelease: the newest release of the installed line, whatever else is published', async () => {
+  const list = [
+    release('v2.0.1'), release('v1.8.0'), release('v1.7.3', { draft: true }), release('v1.7.2'),
+    release('v1.7.10'), release('v1.7.11-rc.1', { prerelease: true }), release('v1.6.30'), release('not-a-version'), {},
+  ];
   const fetchImpl = async (url, opts) => {
-    assert.match(url, /^https:\/\/api\.github\.com\/repos\/fogelmanjg\/redroid-forge\/releases\/latest$/);
+    assert.match(url, /^https:\/\/api\.github\.com\/repos\/fogelmanjg\/redroid-forge\/releases\?per_page=100$/);
     assert.strictEqual(opts.headers['User-Agent'], 'redroid-forge');
-    return fakeRes(200, { tag_name: 'v0.5.0', html_url: 'https://github.com/x/releases/tag/v0.5.0', published_at: '2026-10-30T00:00:00Z' });
+    return fakeRes(200, list);
   };
-  const r = await vc.fetchLatestRelease({ fetchImpl });
-  assert.deepStrictEqual(r, { latest: '0.5.0', url: 'https://github.com/x/releases/tag/v0.5.0', publishedAt: '2026-10-30T00:00:00Z' });
+  assert.deepStrictEqual(await vc.fetchLatestRelease({ installed: '1.7.1', fetchImpl }),
+    { latest: '1.7.10', url: 'u/v1.7.10', publishedAt: '2026-10-30T00:00:00Z' });
+  // Someone on a pre-release is offered the next ones too.
+  assert.strictEqual((await vc.fetchLatestRelease({ installed: '1.7.0-rc.1', fetchImpl })).latest, '1.7.11-rc.1');
+});
+
+test('checkForUpdate: a newer line is never offered', async () => {
+  const fetchImpl = async () => fakeRes(200, [release('v2.0.0'), release('v1.5.0')]);
+  const r = await vc.checkForUpdate({ installed: '1.7.0', fetchImpl });
+  assert.deepStrictEqual(r, { installed: '1.7.0', latest: '1.7.0', url: null, publishedAt: null, newer: false });
 });
 
 test('fetchLatestRelease: a repo with no releases (404) gets a clear, specific error', async () => {
@@ -46,21 +60,15 @@ test('fetchLatestRelease: a network failure is reported as "red"', async () => {
   await assert.rejects(vc.fetchLatestRelease({ fetchImpl }), (e) => e.code === 'red' && /ENOTFOUND/.test(e.message));
 });
 
-test('fetchLatestRelease: a release without tag_name is reported as "formato"', async () => {
+test('fetchLatestRelease: an answer that is not a list is reported as "formato"', async () => {
   const fetchImpl = async () => fakeRes(200, { html_url: 'x' });
   await assert.rejects(vc.fetchLatestRelease({ fetchImpl }), (e) => e.code === 'formato');
 });
 
-test('checkForUpdate: newer=true when GitHub has a higher version than installed', async () => {
-  const fetchImpl = async () => fakeRes(200, { tag_name: 'v0.5.0', html_url: 'u' });
-  const r = await vc.checkForUpdate({ installed: '0.4.1', fetchImpl });
-  assert.deepStrictEqual(r, { installed: '0.4.1', latest: '0.5.0', url: 'u', publishedAt: null, newer: true });
-});
-
-test('checkForUpdate: newer=false when already on the latest', async () => {
-  const fetchImpl = async () => fakeRes(200, { tag_name: 'v0.4.1', html_url: 'u' });
-  const r = await vc.checkForUpdate({ installed: '0.4.1', fetchImpl });
-  assert.strictEqual(r.newer, false);
+test('checkForUpdate: newer only when the line has a higher version', async () => {
+  const fetchImpl = async () => fakeRes(200, [release('v0.4.2')]);
+  assert.strictEqual((await vc.checkForUpdate({ installed: '0.4.1', fetchImpl })).newer, true);
+  assert.strictEqual((await vc.checkForUpdate({ installed: '0.4.2', fetchImpl })).newer, false);
 });
 
 // 21/11/2026: pre-release suffixes (first one shipped: 1.0.0-beta.1).

@@ -32,6 +32,7 @@ const fwknop = require('../lib/fwknop');
 const settings = require('../lib/settings');
 const permissions = require('../lib/permissions');
 const auth = require('../lib/auth');
+const instanceLine = require('../lib/instanceLine');
 const quotas = require('../lib/quotas');
 const catalog = require('../../images.json');
 
@@ -286,11 +287,14 @@ async function withRuntimeStatus(instance) {
     // next start (non-blocking, shown as a note on the instance).
     const restartSuggested = Boolean(instance.restartSuggestedAt && info.State.Status === 'running'
       && new Date(info.State.StartedAt) < new Date(instance.restartSuggestedAt));
-    return { ...instance, status: info.State.Status, restartSuggested };
+    return { ...instance, status: info.State.Status, restartSuggested, unsupported: instanceLine.isUnsupported(instance) };
   } catch {
-    return { ...instance, status: 'missing' };
+    return { ...instance, status: 'missing', unsupported: instanceLine.isUnsupported(instance) };
   }
 }
+
+// Unprivileged instances of an older forge: listed, but not operated here.
+router.use('/:id', instanceLine.guard({ get: (id) => store.get(id) }));
 
 router.get('/', async (req, res) => {
   // Ownership-filtered BEFORE withRuntimeStatus/attachSupport -- a non-admin never sees another
@@ -531,6 +535,7 @@ router.post('/', async (req, res) => {
 // The app's own start / stop, shared by their routes and by the "stop, back up, start again" backup
 // (1.0.0-beta.8). Callers check permissions and the lock first.
 async function startInstanceRuntime(instance) {
+  instanceLine.assertSupported(instance);
   // It revalidates the contract on every start, not only at creation: if the
   // manifest of a module this instance uses went up a version since it was
   // created, the next start stays blocked until it is accepted again.
@@ -614,6 +619,7 @@ router.post('/:id/restart', async (req, res) => {
 // The full restart, shared by the route above and by the watcher that restarts an instance whose
 // Android restarted on its own (lib/androidRestartWatch.js). Returns the reconciled instance.
 async function restartInstanceRuntime(instance) {
+  instanceLine.assertSupported(instance);
   assertNotLocked(instance, 'restart');
   assertNoBlockingJob(instance, 'restart');
   await revalidateModulesIfImageKnown(instance);
@@ -1539,6 +1545,10 @@ router.post('/:id/unlock', async (req, res) => {
 async function reattachRunningInstances() {
   const firstRun = preparedStarts.isFirstRun();
   for (const instance of store.readAll()) {
+    if (instanceLine.isUnsupported(instance)) {
+      console.warn(`[instances] "${instance.name}" is unprivileged: not supported by this version, left alone (docs/MIGRATING.md)`);
+      continue;
+    }
     try {
       if (!instance.containerId) continue;
       const info = await runtime.inspect(instance.containerId);
@@ -1596,6 +1606,7 @@ async function handleExternalStart(instance) {
     await runtime.stop(current.containerId, { graceSeconds: 2 });
     return;
   }
+  if (instanceLine.isUnsupported(current)) return;
   // Started by Docker (restart policy) or by hand on binder nodes another running Android already has:
   // it would break both -- stop it right away, same as a locked one.
   if (current.binderSlot != null) {
@@ -1625,7 +1636,7 @@ function startAndroidRestartWatch() {
     async listRunning() {
       const out = [];
       for (const instance of store.readAll()) {
-        if (!instance.containerId || instance.locked) continue;
+        if (!instance.containerId || instance.locked || instanceLine.isUnsupported(instance)) continue;
         try {
           const info = await runtime.inspect(instance.containerId);
           if (info.State.Status === 'running') out.push({ instance, startedAt: info.State.StartedAt });
@@ -1659,7 +1670,7 @@ function startAndroidRestartWatch() {
 async function applyVideoHeadroom({ log = (m) => console.log(`[videoMemory] ${m}`) } = {}) {
   let changed = 0;
   for (const instance of store.readAll()) {
-    if (!instance.memoryMb || !instance.containerId) continue;
+    if (!instance.memoryMb || !instance.containerId || instanceLine.isUnsupported(instance)) continue;
     const want = videoMemory.containerLimitMb(instance.memoryMb) * 1024 * 1024;
     try {
       const info = await runtime.inspect(instance.containerId);

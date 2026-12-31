@@ -152,6 +152,20 @@ router.get('/oidc/providers', (req, res) => {
   res.json(oidc.listProviders().map((p) => ({ id: p.id, label: p.label })));
 });
 
+// What the LOGIN screen reads (not /oidc/providers, which post-login pages use to resolve provider
+// labels and so must stay origin-blind). This one is origin-aware: OIDC always redirects back to
+// REDROID_FORGE_OIDC_REDIRECT_BASE_URL, so when the browser reached the forge on a different origin
+// we offer no buttons and flag `wrongOrigin` for a neutral notice. We never send the correct URL
+// here -- only the boolean -- so a visitor on the wrong origin cannot learn it (oidc.originAllowed).
+router.get('/oidc/login-options', (req, res) => {
+  if (!auth.OIDC_ENABLED) return res.status(404).json({ error: 'REDROID_FORGE_AUTH has OIDC disabled' });
+  const providers = oidc.listProviders();
+  if (!oidc.originAllowed(req.headers.host)) {
+    return res.json({ providers: [], wrongOrigin: providers.length > 0 });
+  }
+  res.json({ providers: providers.map((p) => ({ id: p.id, label: p.label })), wrongOrigin: false });
+});
+
 router.get('/oidc/:providerId/login', async (req, res) => {
   if (!auth.OIDC_ENABLED) return res.status(404).json({ error: 'REDROID_FORGE_AUTH has OIDC disabled' });
   try {

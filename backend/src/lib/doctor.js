@@ -44,7 +44,7 @@ function checkCpuCount() {
 function checkBinderfs() {
   const ctrlPath = '/dev/binderfs/binder-control';
   if (fs.existsSync(ctrlPath)) {
-    return { status: 'ok', detail: `${ctrlPath} present.` };
+    return { status: 'ok', label: 'binderfs mounted', detail: `${ctrlPath} present.` };
   }
   // Legacy mode (kernel without CONFIG_ANDROID_BINDERFS): binder_linux creates
   // /dev/binderN according to `devices=`. See binder.js (useLegacyBinder).
@@ -60,6 +60,7 @@ function checkBinderfs() {
   if (restricted.length > 0) {
     return {
       status: 'fail',
+      label: 'legacy binder nodes',
       detail: `legacy binder: ${restricted.length} node(s) are not world-accessible (${restricted.slice(0, 3).join(', ')}${restricted.length > 3 ? ', ...' : ''}), so their slots are NOT usable${legacySlots.length ? ` (usable slots: [${legacySlots.join(', ')}])` : ''}. Android's servicemanager runs as a non-root user inside the container: with a root-only node the instance dies a few seconds after starting (exit 129).`,
       fix: [
         'Run on the HOST, as root (and make it permanent, e.g. with a oneshot systemd unit after systemd-modules-load.service):',
@@ -70,6 +71,7 @@ function checkBinderfs() {
   if (legacySlots.length > 0) {
     return {
       status: 'ok',
+      label: 'legacy binder nodes',
       detail: `legacy binder (binder_linux with devices=): ${legacySlots.length} slot(s) available [${legacySlots.join(', ')}] (0 = /dev/binder without a suffix). Every instance uses one slot; if you need more simultaneous instances, extend \`devices=\` and REBOOT (the binder module cannot be reloaded) (\`node backend/scripts/binder-devices.js 12\` prints the configuration).${fs.existsSync('/usr/bin/waydroid') ? ' Waydroid is installed on this host and uses slot 0: set REDROID_FORGE_BINDER_RESERVED=0 so redroid-forge never takes it.' : ''}`,
     };
   }
@@ -627,31 +629,51 @@ async function checkActiveVideoSessions({
   return result;
 }
 
-async function checkImagesPresent() {
-  const localTags = await runtime.listLocalImageTags();
-  return images.map((img) => {
-    const present = localTags.has(img.dockerImage);
+async function checkImagesPresent(deps = {}) {
+  const catalog = deps.catalog || images;
+  const localTags = deps.localTags || (await runtime.listLocalImageTags());
+  return imagesPresentChecks(catalog, localTags);
+}
+
+// Report ONLY the catalog images actually in the local Docker. A known image you simply have not
+// downloaded is no longer a red "fail" -- on a fresh install that painted the Doctor red for every
+// image you were not using and scared newcomers at Milestone 1. The list of known/downloadable
+// images with their support level already lives where it belongs (the New instance dialog, backed by
+// /api/images, and docs/KNOWN-COMBINATIONS.md), not as Doctor failures. The one case that IS
+// actionable -- no image present at all, so no instance can be created -- is a single `warn`, not a
+// wall of red.
+function imagesPresentChecks(catalog, localTags) {
+  const present = catalog.filter((img) => localTags.has(img.dockerImage));
+  const checks = present.map((img) => {
     const soporte = img.soporte === 'oficial' ? '✅ official' : '⚠️ community';
     const notaSoporte = img.notaSoporte ? ` ${img.notaSoporte}` : '';
     return {
       id: `image-${img.id}`,
       label: `Image present: ${img.label}`,
-      status: present ? 'ok' : 'fail',
-      detail: present
-        ? `${img.dockerImage} is already in the local Docker. Support: ${soporte}.${notaSoporte}`
-        : `${img.dockerImage} is not in the local Docker. Support: ${soporte}.${notaSoporte}`,
-      fix: present ? undefined : [
-        `Most images in this catalog (including this one) are public on Docker Hub -- try this first:`,
-        `  docker pull ${img.dockerImage}`,
-        'Only if that fails (a private/custom image, or no internet on this host), bring it over by hand:',
-        `  docker save ${img.dockerImage} | gzip > ${img.id}.tar.gz`,
-        '  # copy the file to this PC, then:',
-        `  gunzip -c ${img.id}.tar.gz | docker load`,
-        'Or, if it is pushed to your own registry:',
-        `  docker pull <your-registry>/${img.dockerImage}`,
-      ].join('\n'),
+      status: 'ok',
+      detail: `${img.dockerImage} is in the local Docker. Support: ${soporte}.${notaSoporte}`,
     };
   });
+  if (present.length === 0) {
+    const def = catalog.find((x) => x.soporte === 'oficial') || catalog[0];
+    checks.push({
+      id: 'image-none',
+      label: 'redroid image downloaded',
+      status: 'warn',
+      detail: 'No redroid image from the catalog is in the local Docker yet, so you cannot create an '
+        + 'instance. The New instance dialog lists the known images and their support level and offers '
+        + 'to pull one; or pull it by hand.',
+      fix: def ? [
+        'Most catalog images are public on Docker Hub -- e.g. the default:',
+        `  docker pull ${def.dockerImage}`,
+        'Offline or private host? bring it over by hand:',
+        `  docker save ${def.dockerImage} | gzip > ${def.id}.tar.gz`,
+        '  # copy the file to this PC, then:',
+        `  gunzip -c ${def.id}.tar.gz | docker load`,
+      ].join('\n') : undefined,
+    });
+  }
+  return checks;
 }
 
 // #47: what the Doctor offers to do about a finding, next to it. The frontend draws one button per
@@ -934,6 +956,17 @@ function checkLockedInstances({ list = () => store.readAll() } = {}) {
 // #69: ids that instances still name as owner or creator but that match no identity -- accounts
 // removed before redroid-forge removed them from their instances too. They grant nothing (they
 // cannot log in), but they confuse the owners editor and the quotas.
+// Instances of a 1.3-1.6 forge that run unprivileged: this line only handles privileged ones.
+function checkUnsupportedInstances({ list = () => store.readAll() } = {}) {
+  const names = list().filter(require('./instanceLine').isUnsupported).map((i) => i.name);
+  if (names.length === 0) return { status: 'ok', detail: 'None.' };
+  return {
+    status: 'warn',
+    detail: `${names.join(', ')}: unprivileged, which redroid-forge 1.7 does not handle. They are listed but cannot be started or changed here; their data is untouched and can be backed up.`,
+    fix: 'Move them to a separate redroid-forge 2.0, or to a new instance here: docs/MIGRATING.md.',
+  };
+}
+
 function checkInstanceOwners({ list = () => store.readAll(), isKnown = require('./instanceOwnership').identityExists, authMode = require('./auth').AUTH_MODE } = {}) {
   if (authMode === 'none') return { status: 'ok', detail: 'Login is off (REDROID_FORGE_AUTH=none), so instances have no owners to check.' };
   const found = require('./instanceOwnership').orphans(list(), isKnown);
@@ -1184,7 +1217,7 @@ async function runAll() {
   const checks = [
     { id: 'docker-socket', label: 'Docker socket', ...dockerSocket },
     { id: 'cpu-count', label: 'Host CPU cores', ...checkCpuCount() },
-    { id: 'binderfs', label: 'binderfs mounted', ...checkBinderfs() },
+    { id: 'binderfs', label: 'binder device nodes', ...checkBinderfs() },
     { id: 'loop-devices', label: 'Loop devices', ...checkLoopDevices() },
     { id: 'ext4-module', label: 'ext4 module (APEX mounting through loop)', ...checkExt4Module() },
     { id: 'data-fs', label: '/app/data filesystem', ...checkDataVolumeFilesystem() },
@@ -1201,6 +1234,7 @@ async function runAll() {
     { id: 'locked-instances', label: 'Locked instances', ...checkLockedInstances() },
     { id: 'host-sysctl', label: 'Host kernel settings that Android overwrites', ...require('./hostSysctl').check() },
     { id: 'authentication', label: 'Authentication', ...checkAuthentication() },
+    { id: 'unsupported-instances', label: 'Instances this version does not support', ...checkUnsupportedInstances() },
     { id: 'instance-owners', label: 'Instance owners that no longer exist', ...checkInstanceOwners() },
     { id: 'loopback-trust', label: 'Local requests without login (legacy)', ...checkLoopbackTrust() },
     { id: 'frame-ancestors', label: 'Sites allowed to embed the UI', ...checkFrameAncestors() },
@@ -1246,5 +1280,5 @@ async function runForUser(instances, { all = runAll } = {}) {
 }
 
 module.exports = {
-  checkInstanceOwners,
+  checkInstanceOwners, imagesPresentChecks, checkUnsupportedInstances,
   checkLoopbackTrust, checkAuthentication, checkFrameAncestors, checkDataVersion, checkHwencAndroidSide, checkCachedAppsLimit, checkHostMemory, checkModuleContracts, checkAndroidIdRegistration, runAll, runForUser, checkKnownDb, checkGrallocFix, checkActiveVideoSessions, classifyScrcpyServers, checkAdbPortRange, checkLockedInstances, checkAdbExposedWithoutKnock };

@@ -42,6 +42,24 @@ function redirectBaseUrl() {
   return (process.env.REDROID_FORGE_OIDC_REDIRECT_BASE_URL || '').replace(/\/+$/, '');
 }
 
+// The OIDC login flow always returns to redirectBaseUrl() -- the IdP only redirects to that one
+// registered URI. So offering an OIDC button when the browser reached the forge on a DIFFERENT
+// origin just yanks the person to another URL mid-login (#71 made exposing one forge on several
+// host addresses normal, so this mismatch is now routine). We compare only host[:port], never the
+// scheme: a reverse proxy may terminate TLS and speak http to the forge while preserving the
+// external Host, and that is still the right origin. An unset/unparseable base means OIDC is
+// effectively unconfigured (listProviders() drops everything), so allow and let the empty list
+// speak. Callers must expose ONLY a boolean from this -- never the base URL itself -- so a visitor
+// on the wrong origin cannot learn the correct one.
+function originAllowed(reqHost) {
+  const base = redirectBaseUrl();
+  if (!base) return true;
+  let baseHost;
+  try { baseHost = new URL(base).host; } catch { return true; }
+  if (!baseHost) return true;
+  return typeof reqHost === 'string' && reqHost.toLowerCase() === baseHost.toLowerCase();
+}
+
 // Raw (unvalidated) provider entries, before redirectBaseUrl/shape checks below -- settings.json's
 // `oidcProviders` (Identities panel CRUD, 30/10/2026) wins once it has ever been written
 // (even to [], an explicit "none configured"); REDROID_FORGE_OIDC_PROVIDERS is only the
@@ -285,5 +303,5 @@ function removeProvider(id) {
 
 module.exports = {
   listProviders, getProvider, isEnabled, getAuthorizationUrl, handleCallback,
-  addProvider, updateProvider, removeProvider, rawProviderList,
+  addProvider, updateProvider, removeProvider, rawProviderList, originAllowed,
 };

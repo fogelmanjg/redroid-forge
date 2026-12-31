@@ -25,21 +25,27 @@ const AuthUi = (() => {
   document.querySelector('#login-dialog').addEventListener('cancel', (e) => e.preventDefault());
 
   // Multi-provider (docs/ROADMAP.md Phase 7, redesigned 25/10/2026): one "Log in with X" link
-  // per entry in GET /api/auth/oidc/providers (public, no login needed to see this list) --
-  // there is no single fixed "SSO" link any more, the person picks which configured trust
-  // source to use. Re-fetched every time the dialog opens rather than cached: this list can
-  // only change via a restart anyway, but re-fetching costs nothing and avoids ever showing a
-  // stale list from an earlier page load.
+  // per entry in GET /api/auth/oidc/login-options (public, no login needed) -- the person picks
+  // which configured trust source to use. That endpoint is origin-aware: OIDC always redirects
+  // back to REDROID_FORGE_OIDC_REDIRECT_BASE_URL, so if this page was reached on a different
+  // origin it returns no providers and `wrongOrigin: true`, and we show a neutral notice instead
+  // of buttons that would yank the person to another URL. The notice never names the correct URL
+  // (the server only sends a boolean), so a visitor on the wrong origin learns nothing about it.
+  // Re-fetched every time the dialog opens: cheap, and avoids a stale list from an earlier load.
   async function renderOidcProviders() {
     const container = document.querySelector('#login-oidc-providers');
+    const wrongOriginNote = document.querySelector('#login-oidc-wrong-origin');
     container.innerHTML = '';
+    wrongOriginNote.hidden = true;
     let providers = [];
+    let wrongOrigin = false;
     try {
-      const res = await fetch('/api/auth/oidc/providers');
-      providers = await res.json();
+      const res = await fetch('/api/auth/oidc/login-options');
+      const data = await res.json();
+      providers = data.providers || [];
+      wrongOrigin = !!data.wrongOrigin;
     } catch {
-      // leave the container empty -- the dialog still opens, just with nothing to click; a
-      // network hiccup here is not worth a dedicated error state.
+      // leave it empty -- the dialog still opens; a network hiccup here is not worth an error state.
     }
     for (const p of providers) {
       const a = document.createElement('a');
@@ -48,6 +54,7 @@ const AuthUi = (() => {
       a.textContent = I18n.t('auth.loginWithProvider', { provider: p.label });
       container.appendChild(a);
     }
+    wrongOriginNote.hidden = !wrongOrigin;
   }
 
   function showLoginDialog() {

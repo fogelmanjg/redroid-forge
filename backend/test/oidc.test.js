@@ -98,6 +98,37 @@ test('listProviders: every entry dropped if REDROID_FORGE_OIDC_REDIRECT_BASE_URL
   });
 });
 
+test('originAllowed: true only when the request host matches the redirect base host[:port]', () => {
+  withEnv({ ...BASE_ENV }, () => {
+    // BASE_ENV base is http://localhost:8099 -> baseHost "localhost:8099"
+    assert.equal(oidc.originAllowed('localhost:8099'), true);
+    assert.equal(oidc.originAllowed('LOCALHOST:8099'), true); // host compare is case-insensitive
+    assert.equal(oidc.originAllowed('192.168.1.50:8100'), false); // reached on another address
+    assert.equal(oidc.originAllowed('localhost'), false); // missing port
+    assert.equal(oidc.originAllowed('localhost:9999'), false); // wrong port
+    assert.equal(oidc.originAllowed(undefined), false);
+    assert.equal(oidc.originAllowed(''), false);
+  });
+});
+
+test('originAllowed: scheme is ignored -- a TLS-terminating proxy that preserves Host still matches', () => {
+  withEnv({ ...BASE_ENV, REDROID_FORGE_OIDC_REDIRECT_BASE_URL: 'https://forge.example.com' }, () => {
+    // Proxy terminates https and speaks http to the forge, but Host is preserved -> still the right origin.
+    assert.equal(oidc.originAllowed('forge.example.com'), true);
+    assert.equal(oidc.originAllowed('forge.example.com:8100'), false); // a port makes it a different origin
+  });
+});
+
+test('originAllowed: an unset or unparseable redirect base allows any origin (OIDC is unconfigured anyway)', () => {
+  withEnv({ ...BASE_ENV, REDROID_FORGE_OIDC_REDIRECT_BASE_URL: '' }, () => {
+    assert.equal(oidc.originAllowed('anything:1234'), true);
+    assert.equal(oidc.originAllowed(undefined), true);
+  });
+  withEnv({ ...BASE_ENV, REDROID_FORGE_OIDC_REDIRECT_BASE_URL: 'not a url' }, () => {
+    assert.equal(oidc.originAllowed('anything:1234'), true);
+  });
+});
+
 test('module surface: config/mapRole no longer exist -- identity only, multi-provider', () => {
   assert.equal('config' in oidc, false);
   assert.equal('mapRole' in oidc, false);

@@ -487,6 +487,19 @@ function buildAndroidRestartedChip(inst) {
   return chip;
 }
 
+// An unprivileged instance of an older forge: this line only handles privileged ones (backend
+// lib/instanceLine.js). It opens the migration guide.
+function buildUnsupportedChip() {
+  const chip = document.createElement('a');
+  chip.className = 'resource-chip resource-chip-warn';
+  chip.textContent = t('instances.unsupported');
+  chip.title = t('instances.unsupportedHint');
+  chip.href = `https://github.com/fogelmanjg/redroid-forge/blob/v${installedVersion || '1.7.0'}/docs/${t('docs.migrating')}`;
+  chip.target = '_blank';
+  chip.rel = 'noopener';
+  return chip;
+}
+
 function buildResourcesChips(inst) {
   const frag = document.createDocumentFragment();
   const mk = (text) => {
@@ -2183,7 +2196,9 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
             if (AuthUi.can('delete')) container.appendChild(inst.locked ? disableForLock(buildDeleteBtn()) : buildDeleteBtn());
           } else if (AuthUi.can('start-stop')) {
             const btn = mk(t(`instances.${action}`), action);
-            container.appendChild(inst.locked && (action === 'start' || action === 'restart') ? disableForLock(btn) : btn);
+            const starts = action === 'start' || action === 'restart';
+            if (inst.unsupported && starts) { btn.disabled = true; btn.title = t('instances.unsupportedHint'); }
+            container.appendChild(inst.locked && starts ? disableForLock(btn) : btn);
           }
         }
         if (AuthUi.can('configure')) container.appendChild(buildLockBtn());
@@ -2276,6 +2291,7 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
         nameSpan.textContent = inst.name;
         minWrap.appendChild(nameSpan);
         if (inst.locked) minWrap.appendChild(buildLockChip());
+        if (inst.unsupported) minWrap.appendChild(buildUnsupportedChip());
         minWrap.appendChild(buildAddressSpan('instance-minimal-address'));
 
         const minButtons = document.createElement('div');
@@ -2308,6 +2324,7 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
           smallStatus.innerHTML = `<span class="status-dot ${state.tone}"></span>${t('instances.status.' + state.key)}`;
           small.appendChild(smallStatus);
           if (inst.locked) small.appendChild(buildLockChip());
+          if (inst.unsupported) small.appendChild(buildUnsupportedChip());
           const smallButtons = document.createElement('div');
           smallButtons.className = 'instance-card-buttons';
           appendActionButtons(smallButtons);
@@ -2328,6 +2345,7 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
         nameDiv.title = inst.name; // the card can be narrower than the name (cut with "…")
         card.appendChild(nameDiv);
         if (inst.locked) card.appendChild(buildLockChip());
+        if (inst.unsupported) card.appendChild(buildUnsupportedChip());
         card.appendChild(buildAddressSpan('instance-card-address'));
 
         if (AuthUi.can('view')) {
@@ -2434,6 +2452,7 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
       statusSpan.innerHTML = `<span class="status-dot ${state.tone}"></span>${t('instances.status.' + state.key)}`;
       primary.appendChild(statusSpan);
       if (inst.locked) primary.appendChild(buildLockChip());
+      if (inst.unsupported) primary.appendChild(buildUnsupportedChip());
 
       // Everyday actions at the right of the first line (1.0.0-beta.12); everything that manages
       // the instance (resources, configure, owners, storage, ADB access, delete) is in the ⚙ menu.

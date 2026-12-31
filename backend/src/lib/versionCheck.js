@@ -22,8 +22,11 @@ function getInstalledVersion() {
 
 // GitHub's REST API requires a User-Agent header on every request or it answers 403 regardless
 // of rate limit -- "redroid-forge" is enough, it does not need to be unique per host.
-async function fetchLatestRelease({ repo = REPO, fetchImpl = fetch } = {}) {
-  const url = `https://api.github.com/repos/${repo}/releases/latest`;
+// Only releases of the installed line (1.7.x) count: another line handles another kind of instance, so
+// moving to it is a migration (docs/MIGRATING.md), never an update. That is also why this does not ask
+// for GitHub's "latest". Pre-releases are offered only to someone already on one.
+async function fetchLatestRelease({ repo = REPO, installed = getInstalledVersion(), fetchImpl = fetch } = {}) {
+  const url = `https://api.github.com/repos/${repo}/releases?per_page=100`;
   let res;
   try {
     res = await fetchImpl(url, {
@@ -45,9 +48,17 @@ async function fetchLatestRelease({ repo = REPO, fetchImpl = fetch } = {}) {
   } catch {
     throw new VersionCheckError('GitHub answered something that is not JSON', 'formato');
   }
-  const tag = String(body.tag_name || '');
-  if (!tag) throw new VersionCheckError('GitHub release without tag_name', 'formato');
-  return { latest: tag.replace(/^v/, ''), url: body.html_url || null, publishedAt: body.published_at || null };
+  if (!Array.isArray(body)) throw new VersionCheckError('GitHub answered something that is not a list of releases', 'formato');
+  const wantsPre = splitVersion(installed).pre !== null;
+  let best = null;
+  for (const r of body) {
+    const version = String(r.tag_name || '').replace(/^v/, '');
+    if (!version || r.draft || !sameLine(version, installed)) continue;
+    if (!wantsPre && (r.prerelease || splitVersion(version).pre)) continue;
+    if (!best || isNewer(version, best.latest)) best = { latest: version, url: r.html_url || null, publishedAt: r.published_at || null };
+  }
+  // Nothing published for this line (yet): what is installed is the newest there is.
+  return best || { latest: installed, url: null, publishedAt: null };
 }
 
 // "Is `latest` newer than `installed`", SemVer-style without a semver dependency: the numeric
@@ -63,6 +74,12 @@ function splitVersion(v) {
   const core = (dash === -1 ? str : str.slice(0, dash)).split('+')[0];
   const pre = dash === -1 ? null : str.slice(dash + 1).split('+')[0];
   return { core: core.split('.'), pre: pre ? pre.split('.') : null };
+}
+
+// Same MAJOR.MINOR.
+function sameLine(a, b) {
+  const [x, y] = [splitVersion(a).core, splitVersion(b).core];
+  return x[0] === y[0] && (x[1] || '0') === (y[1] || '0');
 }
 
 function comparePre(a, b) {
@@ -95,8 +112,8 @@ function isNewer(latest, installed) {
 }
 
 async function checkForUpdate({ repo = REPO, installed = getInstalledVersion(), fetchImpl = fetch } = {}) {
-  const { latest, url, publishedAt } = await fetchLatestRelease({ repo, fetchImpl });
+  const { latest, url, publishedAt } = await fetchLatestRelease({ repo, installed, fetchImpl });
   return { installed, latest, url, publishedAt, newer: isNewer(latest, installed) };
 }
 
-module.exports = { getInstalledVersion, fetchLatestRelease, isNewer, checkForUpdate, VersionCheckError, REPO };
+module.exports = { sameLine, getInstalledVersion, fetchLatestRelease, isNewer, checkForUpdate, VersionCheckError, REPO };
