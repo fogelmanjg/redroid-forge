@@ -52,6 +52,16 @@ const FILES_COMMON = [
   ['lib/libGLESv1_CM_mesa.so', 'lib/egl/libGLESv1_CM_mesa.so'],
   ['lib64/libgallium_dri.so', 'lib64/libgallium_dri.so'],
   ['lib/libgallium_dri.so', 'lib/libgallium_dri.so'],
+  // The megadriver must ALSO land where Mesa's DRI loader actually searches: /vendor/lib*/dri/.
+  // The stock image ships every <driver>_dri.so in that dir as a symlink -> libgallium_dri.so
+  // (i.e. dri/libgallium_dri.so), so overwriting dri/libgallium_dri.so with our build makes the
+  // loader resolve *our* gallium (which carries the virgl vtest winsys the stock one omits) for
+  // the virpipe driver. Without this the loader finds the stock gallium (no virgl) and the guest
+  // never reaches the host daemon. The root copy above is kept too, matching the validated
+  // instance on node 48 (root file + dri symlink -> it); shipping the file in both places is the
+  // docker-cp-friendly equivalent of that symlink (stage 4 has no `docker exec` to make links).
+  ['lib64/libgallium_dri.so', 'lib64/dri/libgallium_dri.so'],
+  ['lib/libgallium_dri.so', 'lib/dri/libgallium_dri.so'],
   ['lib64/libdrm.so', 'lib64/libdrm.so'],
   ['lib/libdrm.so', 'lib/libdrm.so'],
 ];

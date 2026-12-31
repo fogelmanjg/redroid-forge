@@ -73,6 +73,16 @@ function requiredModuleIds(img, requested) {
     }
     if (!ids.includes(id)) ids.push(id);
   }
+  // #10: redroid-gralloc-fix patches gralloc.gbm.so (the Mesa/GBM gralloc). A real-3D-on-NVIDIA
+  // module (venus3d or gl-nvidia) switches the guest to ro.hardware.gralloc=cros (minigbm) and
+  // ships its own gralloc, so gralloc.gbm.so is never loaded -- the fix is then inert at best and
+  // was observed to risk texture corruption at worst (QA on node 48, 26/12). Drop it when either
+  // 3D module is active, regardless of needsGrallocFix. (Generalizes a one-off diagnostic patch;
+  // the render path, not the image flag, is what decides whether the GBM gralloc fix applies.)
+  if (ids.includes('venus3d') || ids.includes('gl-nvidia')) {
+    const gi = ids.indexOf('redroid-gralloc-fix');
+    if (gi !== -1) ids.splice(gi, 1);
+  }
   return ids;
 }
 

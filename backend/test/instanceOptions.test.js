@@ -65,6 +65,19 @@ test('venus3d (real 3D) cannot be requested on an image that does not support hw
   assert.deepStrictEqual(moduleGate.requiredModuleIds(imgHw, ['venus3d', 'nvenc']), ['venus3d', 'nvenc']);
 });
 
+test('redroid-gralloc-fix is dropped when a real-3D-on-NVIDIA module (venus3d/gl-nvidia) is active (#10)', () => {
+  // gralloc-fix patches the GBM gralloc; venus3d/gl-nvidia switch the guest to the cros/minigbm
+  // gralloc, so the GBM fix is never loaded and must not be auto-added (it risked corrupting
+  // textures -- QA on node 48). Without a 3D module it is still auto-added for a needsGrallocFix host.
+  const imgGf = { ...imgHw, needsGrallocFix: true };
+  assert.ok(moduleGate.requiredModuleIds(imgGf, []).includes('redroid-gralloc-fix'));
+  for (const m of ['venus3d', 'gl-nvidia']) {
+    const ids = moduleGate.requiredModuleIds(imgGf, [m]);
+    assert.ok(ids.includes(m), `${m} should be present`);
+    assert.ok(!ids.includes('redroid-gralloc-fix'), `redroid-gralloc-fix should be dropped with ${m}`);
+  }
+});
+
 test('only the optional modules can be requested', () => {
   for (const bad of [['magisk'], ['device-profile'], ['nope']]) {
     assert.throws(() => moduleGate.requiredModuleIds(imgHw, bad), (e) => e.httpStatus === 400, bad.join());
