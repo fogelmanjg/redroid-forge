@@ -30,7 +30,7 @@ without depending on any other infrastructure.
 
 ## Which version to install
 
-redroid-forge has two paths. **Today, install 1.7.0-rc.3.** When 2.0.0 is ready, that will be the recommended one.
+redroid-forge has two paths. **Today, install 1.7.0-rc.4.** When 2.0.0 is ready, that will be the recommended one.
 
 | | **1.7: privileged** | **2.0: walled** |
 |---|---|---|
@@ -43,7 +43,7 @@ redroid-forge has two paths. **Today, install 1.7.0-rc.3.** When 2.0.0 is ready,
 ```bash
 git clone https://github.com/fogelmanjg/redroid-forge.git
 cd redroid-forge
-git checkout v1.7.0-rc.3
+git checkout v1.7.0-rc.4
 cp .env.example .env   # check that PORT is free on this machine
 docker compose up -d --build
 ```
@@ -218,7 +218,7 @@ image there (id, Docker tag, label, `gpuMode`, `needsHwsimWifi`).
 ```bash
 git clone https://github.com/fogelmanjg/redroid-forge.git
 cd redroid-forge
-git checkout v1.7.0-rc.3
+git checkout v1.7.0-rc.4
 cp .env.example .env   # check PORT is free on this host, see the file's own comments
 docker compose up -d --build
 ```
