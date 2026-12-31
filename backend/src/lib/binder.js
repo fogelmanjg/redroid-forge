@@ -45,7 +45,7 @@ function reservedSlots(env = process.env) {
 // the case of a host with the module's default `devices=binder,hwbinder,
 // vndbinder` (confirmed on n02).
 function nextFreeSlot({
-  legacy = useLegacyBinder(), exists = hostExistsSync, reserved = reservedSlots(), accessible = hostWorldAccessible, inUse = [],
+  legacy = useLegacyBinder(), exists = hostExistsSync, reserved = reservedSlots(), accessible = openHostNode, inUse = [],
 } = {}) {
   const used = new Set(store.readAll().map((i) => i.binderSlot).filter((s) => s != null));
   for (const r of reserved) used.add(r);
@@ -128,6 +128,20 @@ function hostWorldAccessible(p) {
   try { return (fs.statSync(`${HOST_ROOT}${p}`).mode & 0o006) === 0o006; } catch { return true; }
 }
 
+// The module creates the nodes for root only, again on every reboot. The app runs as root on the host
+// (privileged), so it opens the three nodes of a slot when an instance is going to use it, and no others.
+function openHostNode(p) {
+  if (hostWorldAccessible(p)) return true;
+  try { fs.chmodSync(`${HOST_ROOT}${p}`, 0o666); } catch { /* the check below decides */ }
+  return hostWorldAccessible(p);
+}
+
+// Before a start: after a host reboot the nodes of an existing instance are closed again.
+function openSlot(slot, { legacy = useLegacyBinder(), open = openHostNode } = {}) {
+  if (slot == null || !legacy) return;
+  legacyNodeNames(slot).forEach((n) => open(`/dev/${n}`));
+}
+
 function restrictedNodes(slot, accessible = hostWorldAccessible, exists = hostExistsSync) {
   return legacyNodeNames(slot).map((n) => `/dev/${n}`).filter((p) => exists(p) && !accessible(p));
 }
@@ -200,7 +214,7 @@ function useLegacyBinder(exists = fs.existsSync) {
 // Returns the Docker binds "/dev/binderfs/binderN:/dev/binder" (and hwbinder/vndbinder)
 // for a given slot, creating the devices if needed. In legacy mode the source is
 // "/dev/binderN" and it must already exist.
-function binderBinds(slot, { legacy = useLegacyBinder(), exists = hostExistsSync, accessible = hostWorldAccessible } = {}) {
+function binderBinds(slot, { legacy = useLegacyBinder(), exists = hostExistsSync, accessible = openHostNode } = {}) {
   const targets = ['/dev/binder', '/dev/hwbinder', '/dev/vndbinder'];
   if (legacy) {
     const names = legacyNodeNames(slot);
@@ -226,5 +240,5 @@ function binderBinds(slot, { legacy = useLegacyBinder(), exists = hostExistsSync
 }
 
 module.exports = {
-  nextFreeSlot, slotsFromBinds, slotsInUseOnHost, slotHolders, runningHolder, assertSlotFreeToStart, binderBinds, useLegacyBinder, reservedSlots, legacyDevicesParam, legacyNodeNames, restrictedNodes, worldAccessible, hostExistsSync, hostWorldAccessible, BINDERFS_ROOT,
+  nextFreeSlot, slotsFromBinds, slotsInUseOnHost, slotHolders, runningHolder, assertSlotFreeToStart, binderBinds, openSlot, useLegacyBinder, reservedSlots, legacyDevicesParam, legacyNodeNames, restrictedNodes, worldAccessible, hostExistsSync, hostWorldAccessible, BINDERFS_ROOT,
 };

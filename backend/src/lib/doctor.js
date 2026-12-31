@@ -50,24 +50,9 @@ function checkBinderfs() {
   // Legacy mode (kernel without CONFIG_ANDROID_BINDERFS): binder_linux creates
   // /dev/binderN according to `devices=`. See binder.js (useLegacyBinder).
   const legacySlots = [];
-  const restricted = [];
   for (let n = 0; n <= 32; n++) {
-    const sfx = n === 0 ? '' : String(n);
-    if (['binder', 'hwbinder', 'vndbinder'].every((b) => fs.existsSync(`/dev/${b}${sfx}`))) {
-      const bad = binder.restrictedNodes(n);
-      if (bad.length) restricted.push(...bad); else legacySlots.push(n);
-    }
-  }
-  if (restricted.length > 0) {
-    return {
-      status: 'fail',
-      label: 'legacy binder nodes',
-      detail: `legacy binder: ${restricted.length} node(s) are not world-accessible (${restricted.slice(0, 3).join(', ')}${restricted.length > 3 ? ', ...' : ''}), so their slots are NOT usable${legacySlots.length ? ` (usable slots: [${legacySlots.join(', ')}])` : ''}. Android's servicemanager runs as a non-root user inside the container: with a root-only node the instance dies a few seconds after starting (exit 129).`,
-      fix: [
-        'Run on the HOST, as root (and make it permanent, e.g. with a oneshot systemd unit after systemd-modules-load.service):',
-        '  chmod 0666 /dev/binder /dev/hwbinder /dev/vndbinder /dev/binder[0-9]* /dev/hwbinder[0-9]* /dev/vndbinder[0-9]*',
-      ].join('\n'),
-    };
+    // Nodes only root can open are fine: the app opens a slot's nodes when an instance uses it.
+    if (binder.legacyNodeNames(n).every((b) => fs.existsSync(`/dev/${b}`))) legacySlots.push(n);
   }
   if (legacySlots.length > 0) {
     return {

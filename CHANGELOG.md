@@ -28,6 +28,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Fixed
+
+- **On a fresh host without binderfs (Debian), no instance could be created until someone opened the binder
+  nodes by hand, again after every reboot.** The forge now opens the ones each instance uses.
+
 ## [1.7.0-rc.2] - 2026-12-31
 
 > **1.7 handles privileged instances only; 2.0 will handle walled ones only.** There is no direct update from

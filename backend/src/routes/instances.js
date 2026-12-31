@@ -542,6 +542,7 @@ async function startInstanceRuntime(instance) {
   await moduleRunner.ensureHostInfraReady(requiredModuleIds);
   // Another Android already on this instance's binder nodes (another forge on the same host): refuse,
   // instead of letting both break (see binder.js slotHolders).
+  binder.openSlot(instance.binderSlot);
   if (instance.binderSlot != null) await binder.assertSlotFreeToStart(runtime.docker, instance.binderSlot, instance.containerId);
   await meminfoFix.ensureRcTrigger(instance); // a 644 .rc before Android's init reads it (see meminfoFix.js)
   await cpuFix.ensure(instance); // Android sees the instance's own CPUs, not the host's (see cpuFix.js)
@@ -632,6 +633,7 @@ async function restartInstanceRuntime(instance) {
   await psiFix.ensure(instance);
   await grallocFix.ensure(instance, requiredModuleIds);
   await applyKnockGuards(instance);
+  binder.openSlot(instance.binderSlot);
   await runtime.restart(instance.containerId);
   const reconciled = await reconcileDeviceProfile(instance);
   scheduleWifiFixes(reconciled);
@@ -1529,6 +1531,7 @@ async function reattachRunningInstances() {
     }
     try {
       if (!instance.containerId) continue;
+      binder.openSlot(instance.binderSlot); // Docker may be retrying it since the host booted
       const info = await runtime.inspect(instance.containerId);
       if (failedBootStart.failedForMissingAddress(info.State)) {
         // Not awaited: it waits for the address, the other instances must not.

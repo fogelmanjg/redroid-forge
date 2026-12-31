@@ -283,3 +283,16 @@ test('assertSlotFreeToStart: 409 naming the container that has the slot', async 
   await assert.rejects(binder.assertSlotFreeToStart(docker, 3, 'mine'), (e) => e.httpStatus === 409 && /redroid-pvz2/.test(e.message));
   await binder.assertSlotFreeToStart(docker, 4, 'mine');
 });
+
+test('openSlot: opens the three nodes of that slot only, and only with legacy nodes', () => {
+  const { openSlot } = require('../src/lib/binder');
+  const opened = [];
+  const open = (p) => opened.push(p);
+  openSlot(3, { legacy: true, open });
+  assert.deepStrictEqual(opened, ['/dev/binder3', '/dev/hwbinder3', '/dev/vndbinder3']);
+  openSlot(0, { legacy: true, open });
+  assert.deepStrictEqual(opened.slice(3), ['/dev/binder', '/dev/hwbinder', '/dev/vndbinder']);
+  openSlot(null, { legacy: true, open });
+  openSlot(1, { legacy: false, open });
+  assert.strictEqual(opened.length, 6);
+});
