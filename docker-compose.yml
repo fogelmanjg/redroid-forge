@@ -64,6 +64,9 @@ services:
       # backend/src/modules/gl-nvidia/integrate.js) -- empty by default, same reasoning as
       # REDROID_HWENC_ARTIFACTS_DIR above.
       - REDROID_GL_NVIDIA_ARTIFACTS_DIR=${REDROID_GL_NVIDIA_ARTIFACTS_DIR:-}
+      # The "wifi-interno" module's overlay (scripts/setup-modules.sh wifi). Empty =
+      # backend/data/hwsim-wifi-overlay, where it had to be copied by hand before.
+      - REDROID_FORGE_HWSIM_OVERLAY_DIR=${REDROID_FORGE_HWSIM_OVERLAY_DIR:-}
       # P-frames (see backend/native/vaapi-daemon/daemon.c) -- off (all-intra) unless set
       # to an integer > 1 (frames per IDR). Off by default in the repo's own compose
       # (nobody turned it on here yet); set in .env for this lab host, not committed.
@@ -181,6 +184,8 @@ services:
       - ${REDROID_VENUS3D_ARTIFACTS_DIR:-/dev/null}:${REDROID_VENUS3D_ARTIFACTS_DIR:-/dev/null}:ro
       # Same trick, for the gl-nvidia module's own Mesa virgl/vtest guest artifacts.
       - ${REDROID_GL_NVIDIA_ARTIFACTS_DIR:-/dev/null}:${REDROID_GL_NVIDIA_ARTIFACTS_DIR:-/dev/null}:ro
+      # Same trick, for the wifi-interno module's overlay.
+      - ${REDROID_FORGE_HWSIM_OVERLAY_DIR:-/dev/null}:${REDROID_FORGE_HWSIM_OVERLAY_DIR:-/dev/null}:ro
       # Same trick, single file instead of a directory, for the virt_wifi.ko above.
       - ${REDROID_FORGE_VIRTWIFI_KO_PATH:-/dev/null}:${REDROID_FORGE_VIRTWIFI_KO_PATH:-/dev/null}:ro
       - ${REDROID_FORGE_BACKUPS_DIR:-${PWD}/backend/data/backups}:${REDROID_FORGE_BACKUPS_DIR:-${PWD}/backend/data/backups}

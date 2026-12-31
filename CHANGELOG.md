@@ -28,6 +28,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Added
+
+- **One command sets up the optional modules**: `scripts/setup-modules.sh wifi|hwenc|nvidia` downloads what
+  they need, verifies it and fills in `.env`. On NVIDIA it also installs the three system services.
+
 ### Fixed
 
 - **The expanded viewer and scrcpy did not open on an instance with `hwdec` but no hardware encoder.**

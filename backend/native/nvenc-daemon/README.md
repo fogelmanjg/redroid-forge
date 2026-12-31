@@ -56,6 +56,7 @@ through to the SCM path unconditionally, by design.
 
 ## Install as a systemd service
 
-See `nvenc-daemon.service.example` — copy it to `/etc/systemd/system/nvenc-daemon.service`, adjust
+`scripts/setup-modules.sh nvidia` builds it, installs it and starts it. By hand: put the binary in
+`/opt/redroid-nvidia/nvenc-daemon/`, then copy `nvenc-daemon.service.example` to `/etc/systemd/system/nvenc-daemon.service`, adjust
 `ExecStart`'s socket directory if not using the default, `systemctl daemon-reload && systemctl
 enable --now nvenc-daemon`.

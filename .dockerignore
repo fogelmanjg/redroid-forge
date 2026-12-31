@@ -5,3 +5,5 @@ backend/data/*
 !backend/data/.gitkeep
 .claude/
 backend/native/vaapi-daemon/daemon
+# Downloaded by scripts/setup-modules.sh
+artifacts/

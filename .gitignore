@@ -22,3 +22,5 @@ backend/data/video-sessions/
 backend/data/self-update/
 backend/data/app-events/
 __pycache__/
+# Downloaded by scripts/setup-modules.sh
+/artifacts/

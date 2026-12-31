@@ -198,6 +198,21 @@ The UI is available at `http://<this-pc-ip>:8080` (or the port you set in `PORT`
 `network_mode: host`). Go to **Settings → Doctor** first: it tells you exactly what is missing on
 this host and the command to fix it before creating the first instance.
 
+### Optional modules: fake WiFi, hardware video and 3D
+
+Some modules need files that are not in this repository. One command downloads them (fixed versions,
+verified) and fills in `.env`; run it with what you want, then apply it:
+
+```bash
+scripts/setup-modules.sh wifi      # fake WiFi
+scripts/setup-modules.sh hwenc     # hardware video on AMD and Intel
+scripts/setup-modules.sh nvidia    # 3D and hardware video on NVIDIA (installs system services, asks for sudo)
+docker compose up -d --build
+```
+
+`scripts/setup-modules.sh check` says what is installed. GApps and ARM translation are not free
+software, so this command does not download them.
+
 Running a second instance on a host that already has one (e.g. a disposable/dev deployment
 alongside a stable one)? Clone into a differently-named directory instead of the default
 `redroid-forge` (`git clone https://github.com/fogelmanjg/redroid-forge.git my-second-forge`) —
