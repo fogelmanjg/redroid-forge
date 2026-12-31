@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #define VK_NO_PROTOTYPES
@@ -128,6 +129,8 @@ struct encode_state {
    CUresult (*cuImportExternalMemory)(CUexternalMemory *, const cuda_ext_mem_handle_desc *);
    CUresult (*cuExternalMemoryGetMappedMipmappedArray)(CUmipmappedArray *, CUexternalMemory, const cuda_ext_mem_mipmap_desc *);
    CUresult (*cuMipmappedArrayGetLevel)(CUarray *, CUmipmappedArray, unsigned int);
+   CUresult (*cuMipmappedArrayDestroy)(CUmipmappedArray);
+   CUresult (*cuDestroyExternalMemory)(CUexternalMemory);
    CUresult (*cuGetErrorString)(CUresult, const char **);
    CUcontext cuctx;
 
@@ -137,7 +140,28 @@ struct encode_state {
    NVENCSTATUS (NVENCAPI *NvEncodeAPIGetMaxSupportedVersion)(uint32_t *);
    NV_ENCODE_API_FUNCTION_LIST fn;
    uint32_t drv_api_version;
+
+   bool ready;
+   uint8_t bitstream_out[BITSTREAM_BUF_SIZE];
+};
+
+/* One of these per video stream, i.e. per running encoder inside an instance (31/12/2026). There
+ * used to be a single one for the whole host: with two streams at a time (two viewers of the same
+ * instance, or two instances) every P frame was coded against the previous frame of whichever
+ * stream came last, so both pictures broke. A stream is identified by the process that sends it
+ * (one per instance) plus the id its component picks when it starts; components older than that
+ * field send 0, which still keeps instances apart. */
+struct encode_stream {
+   bool in_use;
+   pid_t pid;
+   uint32_t id;
+   int64_t last_used_ms;
+   bool refused; /* already logged */
+
    void *encoder;
+   CUexternalMemory extmem;
+   CUmipmappedArray mip;
+   VkFormat cur_format;
 
    /* Persistent per-resolution state: the copy target image/memory NVENC is
     * registered against, and the encoder session itself. Torn down and
@@ -157,10 +181,20 @@ struct encode_state {
    NV_ENC_REGISTERED_PTR registered;
    void *mapped;
    void *bitstream_buf;
-   uint8_t bitstream_out[BITSTREAM_BUF_SIZE];
 };
 
+/* A stream without frames for this long gives its session back (the next frame starts a new one,
+ * with an IDR). */
+#define STREAM_IDLE_MS 30000
+/* GeForce drivers allow few sessions at a time (8 to 12). At the limit, a new stream takes over the
+ * one that has been quiet the longest, if that is at least this long. If all of them are busy the
+ * new one is refused: taking a session from a live stream only makes them steal it from each other
+ * on every frame, and everybody drops to a couple of frames per second. */
+#define STREAM_QUIET_MS 2000
+#define MAX_STREAMS 16
+
 static struct encode_state enc;
+static struct encode_stream streams[MAX_STREAMS];
 static pthread_mutex_t enc_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool enc_failed;
 
@@ -361,9 +395,12 @@ encode_cuda_nvenc_init_locked(void)
    GET_CU(cuImportExternalMemory);
    GET_CU(cuExternalMemoryGetMappedMipmappedArray);
    GET_CU(cuMipmappedArrayGetLevel);
+   GET_CU(cuMipmappedArrayDestroy);
+   GET_CU(cuDestroyExternalMemory);
    GET_CU(cuGetErrorString);
 #undef GET_CU
-   if (!enc.cuInit || !enc.cuImportExternalMemory)
+   if (!enc.cuInit || !enc.cuImportExternalMemory || !enc.cuMipmappedArrayDestroy ||
+       !enc.cuDestroyExternalMemory)
       return -ENODEV;
 
    if (enc.cuInit(0) != CUDA_SUCCESS)
@@ -401,22 +438,13 @@ encode_cuda_nvenc_init_locked(void)
    if (enc.NvEncodeAPICreateInstance(&enc.fn) != NV_ENC_SUCCESS)
       return -ENODEV;
 
-   NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS sess;
-   memset(&sess, 0, sizeof(sess));
-   sess.version = MKVER(1);
-   sess.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
-   sess.device = enc.cuctx;
-   sess.apiVersion = enc.drv_api_version;
-   if (enc.fn.nvEncOpenEncodeSessionEx(&sess, &enc.encoder) != NV_ENC_SUCCESS)
-      return -ENODEV;
-
    return 0;
 }
 
 static int
 encode_init_locked(void)
 {
-   if (enc.encoder)
+   if (enc.ready)
       return 0;
    if (enc_failed)
       return -ENODEV;
@@ -430,37 +458,161 @@ encode_init_locked(void)
       return ret;
 
    enc_failed = false;
+   enc.ready = true;
    return 0;
 }
 
-/* (Re)creates the persistent copy target + NVENC registration for a new
- * resolution. Tears down the previous one first, if any. */
-static int
-encode_reconfigure_locked(uint32_t width, uint32_t height, VkFormat format, uint64_t modifier,
-                          const uint64_t *mod_candidates, uint32_t mod_count)
+static int64_t
+now_ms(void)
 {
-   if (enc.registered) {
-      NV_ENC_MAP_INPUT_RESOURCE unmap; /* nvEncUnmapInputResource takes the mapped ptr, tracked below */
-      (void)unmap;
-      if (enc.mapped)
-         enc.fn.nvEncUnmapInputResource(enc.encoder, enc.mapped);
-      enc.fn.nvEncUnregisterResource(enc.encoder, enc.registered);
-      enc.registered = NULL;
-      enc.mapped = NULL;
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Frees everything a stream holds on the GPU. The stream keeps its slot: its next frame opens a new
+ * session, which always starts with an IDR carrying SPS/PPS. */
+static void
+stream_teardown_locked(struct encode_stream *st)
+{
+   if (st->registered) {
+      if (st->mapped)
+         enc.fn.nvEncUnmapInputResource(st->encoder, st->mapped);
+      enc.fn.nvEncUnregisterResource(st->encoder, st->registered);
    }
-   if (enc.bitstream_buf) {
-      enc.fn.nvEncDestroyBitstreamBuffer(enc.encoder, enc.bitstream_buf);
-      enc.bitstream_buf = NULL;
+   if (st->bitstream_buf)
+      enc.fn.nvEncDestroyBitstreamBuffer(st->encoder, st->bitstream_buf);
+   if (st->encoder)
+      enc.fn.nvEncDestroyEncoder(st->encoder);
+   st->registered = NULL;
+   st->mapped = NULL;
+   st->bitstream_buf = NULL;
+   st->encoder = NULL;
+
+   if (st->mip || st->extmem) {
+      CUcontext popped;
+      enc.cuCtxSetCurrent(enc.cuctx);
+      if (st->mip)
+         enc.cuMipmappedArrayDestroy(st->mip);
+      if (st->extmem)
+         enc.cuDestroyExternalMemory(st->extmem);
+      enc.cuCtxPopCurrent_v2(&popped);
+      st->mip = NULL;
+      st->extmem = NULL;
    }
-   if (enc.copy_image) {
-      enc.DestroyImage(enc.dev, enc.copy_image, NULL);
-      enc.copy_image = VK_NULL_HANDLE;
+   if (st->copy_image)
+      enc.DestroyImage(enc.dev, st->copy_image, NULL);
+   if (st->copy_memory)
+      enc.FreeMemory(enc.dev, st->copy_memory, NULL);
+   st->copy_image = VK_NULL_HANDLE;
+   st->copy_memory = VK_NULL_HANDLE;
+   st->copy_image_has_content = false;
+   st->cur_w = 0;
+   st->cur_h = 0;
+}
+
+static void
+stream_release_locked(struct encode_stream *st, const char *why)
+{
+   stream_teardown_locked(st);
+   fprintf(stderr, "stream pid %d id %08x: released (%s)\n", (int)st->pid, st->id, why);
+   memset(st, 0, sizeof(*st));
+}
+
+/* The stream that has been quiet the longest, if any has for STREAM_QUIET_MS. With `with_session`,
+ * only among those that hold an NVENC session. */
+static struct encode_stream *
+stream_quiet_locked(bool with_session)
+{
+   struct encode_stream *oldest = NULL;
+   const int64_t limit = now_ms() - STREAM_QUIET_MS;
+   for (int i = 0; i < MAX_STREAMS; i++) {
+      struct encode_stream *s = &streams[i];
+      if (!s->in_use || s->last_used_ms > limit || (with_session && !s->encoder))
+         continue;
+      if (!oldest || s->last_used_ms < oldest->last_used_ms)
+         oldest = s;
    }
-   enc.copy_image_has_content = false;
-   if (enc.copy_memory) {
-      enc.FreeMemory(enc.dev, enc.copy_memory, NULL);
-      enc.copy_memory = VK_NULL_HANDLE;
+   return oldest;
+}
+
+static struct encode_stream *
+stream_get_locked(pid_t pid, uint32_t id)
+{
+   struct encode_stream *free_slot = NULL;
+   for (int i = 0; i < MAX_STREAMS; i++) {
+      struct encode_stream *s = &streams[i];
+      if (s->in_use && s->pid == pid && s->id == id) {
+         s->last_used_ms = now_ms();
+         return s;
+      }
+      if (!s->in_use && !free_slot)
+         free_slot = s;
    }
+   if (!free_slot) {
+      free_slot = stream_quiet_locked(false);
+      if (!free_slot)
+         return NULL;
+      stream_release_locked(free_slot, "every slot was taken");
+   }
+   free_slot->in_use = true;
+   free_slot->pid = pid;
+   free_slot->id = id;
+   free_slot->last_used_ms = now_ms();
+   fprintf(stderr, "stream pid %d id %08x: new\n", (int)pid, id);
+   return free_slot;
+}
+
+void
+vtest_gpu_encode_release_idle(void)
+{
+   pthread_mutex_lock(&enc_mutex);
+   for (int i = 0; i < MAX_STREAMS; i++)
+      if (streams[i].in_use && now_ms() - streams[i].last_used_ms > STREAM_IDLE_MS)
+         stream_release_locked(&streams[i], "no frames");
+   pthread_mutex_unlock(&enc_mutex);
+}
+
+static int
+stream_open_session_locked(struct encode_stream *st)
+{
+   for (;;) {
+      NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS sess;
+      memset(&sess, 0, sizeof(sess));
+      sess.version = MKVER(1);
+      sess.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
+      sess.device = enc.cuctx;
+      sess.apiVersion = enc.drv_api_version;
+      NVENCSTATUS nvst = enc.fn.nvEncOpenEncodeSessionEx(&sess, &st->encoder);
+      if (nvst == NV_ENC_SUCCESS)
+         return 0;
+      /* The API asks for the destroy call even after a failed open. */
+      if (st->encoder)
+         enc.fn.nvEncDestroyEncoder(st->encoder);
+      st->encoder = NULL;
+      /* INCOMPATIBLE_CLIENT_KEY is what GeForce drivers answer at their session limit. */
+      const bool full = nvst == NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY || nvst == NV_ENC_ERR_OUT_OF_MEMORY;
+      struct encode_stream *oldest = full ? stream_quiet_locked(true) : NULL;
+      if (!oldest) {
+         if (!st->refused)
+            fprintf(stderr, "stream pid %d id %08x: refused, %s (%d)\n", (int)st->pid, st->id,
+                    full ? "the card has no free encoder session" : "could not open a session", (int)nvst);
+         st->refused = true;
+         return -EBUSY;
+      }
+      stream_release_locked(oldest, "out of NVENC sessions");
+   }
+}
+
+/* (Re)creates a stream's session, copy target and NVENC registration for a new resolution or a
+ * fresh start. */
+static int
+encode_reconfigure_locked(struct encode_stream *st, uint32_t width, uint32_t height, VkFormat format,
+                          uint64_t modifier, const uint64_t *mod_candidates, uint32_t mod_count)
+{
+   stream_teardown_locked(st);
+   if (stream_open_session_locked(st))
+      return -EBUSY;
 
    const VkExternalMemoryImageCreateInfo ext_info = {
       .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
@@ -479,12 +631,12 @@ encode_reconfigure_locked(uint32_t width, uint32_t height, VkFormat format, uint
       .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
       .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
    };
-   VkResult rvr = enc.CreateImage(enc.dev, &imginfo, NULL, &enc.copy_image);
+   VkResult rvr = enc.CreateImage(enc.dev, &imginfo, NULL, &st->copy_image);
    if (rvr != VK_SUCCESS)
       return -EINVAL;
 
    VkMemoryRequirements reqs;
-   enc.GetImageMemoryRequirements(enc.dev, enc.copy_image, &reqs);
+   enc.GetImageMemoryRequirements(enc.dev, st->copy_image, &reqs);
    uint32_t mem_type = UINT32_MAX;
    for (uint32_t i = 0; i < enc.mem_props.memoryTypeCount; i++)
       if ((reqs.memoryTypeBits & (1u << i)) &&
@@ -499,21 +651,21 @@ encode_reconfigure_locked(uint32_t width, uint32_t height, VkFormat format, uint
                      VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
    };
    const VkMemoryDedicatedAllocateInfo ded_info = {
-      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .pNext = &exp_info, .image = enc.copy_image,
+      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .pNext = &exp_info, .image = st->copy_image,
    };
    const VkMemoryAllocateInfo alloc_info = {
       .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &ded_info,
       .allocationSize = reqs.size, .memoryTypeIndex = mem_type,
    };
-   rvr = enc.AllocateMemory(enc.dev, &alloc_info, NULL, &enc.copy_memory);
+   rvr = enc.AllocateMemory(enc.dev, &alloc_info, NULL, &st->copy_memory);
    if (rvr != VK_SUCCESS)
       return -EINVAL;
-   rvr = enc.BindImageMemory(enc.dev, enc.copy_image, enc.copy_memory, 0);
+   rvr = enc.BindImageMemory(enc.dev, st->copy_image, st->copy_memory, 0);
    if (rvr != VK_SUCCESS)
       return -EINVAL;
 
    const VkMemoryGetFdInfoKHR fdinfo = {
-      .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = enc.copy_memory,
+      .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = st->copy_memory,
       .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
    };
    int opaque_fd = -1;
@@ -533,8 +685,7 @@ encode_reconfigure_locked(uint32_t width, uint32_t height, VkFormat format, uint
    memdesc.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
    memdesc.handle.fd = opaque_fd; /* CUDA owns it now */
    memdesc.size = reqs.size;
-   CUexternalMemory extmem;
-   CUresult cr = enc.cuImportExternalMemory(&extmem, &memdesc);
+   CUresult cr = enc.cuImportExternalMemory(&st->extmem, &memdesc);
    if (cr != CUDA_SUCCESS)
       return -EIO;
 
@@ -546,12 +697,11 @@ encode_reconfigure_locked(uint32_t width, uint32_t height, VkFormat format, uint
    arrdesc.arrayDesc.NumChannels = 4;
    arrdesc.arrayDesc.Flags = CUDA_ARRAY3D_SURFACE_LDST | CUDA_ARRAY3D_VIDEO_ENCODE_DECODE;
    arrdesc.numLevels = 1;
-   CUmipmappedArray mip;
-   cr = enc.cuExternalMemoryGetMappedMipmappedArray(&mip, extmem, &arrdesc);
+   cr = enc.cuExternalMemoryGetMappedMipmappedArray(&st->mip, st->extmem, &arrdesc);
    if (cr != CUDA_SUCCESS)
       return -EIO;
    CUarray cuarr;
-   cr = enc.cuMipmappedArrayGetLevel(&cuarr, mip, 0);
+   cr = enc.cuMipmappedArrayGetLevel(&cuarr, st->mip, 0);
    if (cr != CUDA_SUCCESS)
       return -EIO;
 
@@ -566,7 +716,7 @@ encode_reconfigure_locked(uint32_t width, uint32_t height, VkFormat format, uint
    memset(&presetcfg, 0, sizeof(presetcfg));
    presetcfg.version = MKVER(5) | (1u << 31);
    presetcfg.presetCfg.version = MKVER(9) | (1u << 31);
-   NVENCSTATUS nvst = enc.fn.nvEncGetEncodePresetConfigEx(enc.encoder, NV_ENC_CODEC_H264_GUID,
+   NVENCSTATUS nvst = enc.fn.nvEncGetEncodePresetConfigEx(st->encoder, NV_ENC_CODEC_H264_GUID,
                                            NV_ENC_PRESET_P3_GUID, NV_ENC_TUNING_INFO_LOW_LATENCY,
                                            &presetcfg);
    if (nvst != NV_ENC_SUCCESS)
@@ -600,7 +750,7 @@ encode_reconfigure_locked(uint32_t width, uint32_t height, VkFormat format, uint
    init.enablePTD = 1;
    init.tuningInfo = NV_ENC_TUNING_INFO_LOW_LATENCY;
    init.encodeConfig = &presetcfg.presetCfg;
-   nvst = enc.fn.nvEncInitializeEncoder(enc.encoder, &init);
+   nvst = enc.fn.nvEncInitializeEncoder(st->encoder, &init);
    if (nvst != NV_ENC_SUCCESS)
       return -EIO;
 
@@ -632,21 +782,22 @@ encode_reconfigure_locked(uint32_t width, uint32_t height, VkFormat format, uint
    reg.bufferFormat = (format == VK_FORMAT_R8G8B8A8_UNORM) ? NV_ENC_BUFFER_FORMAT_ABGR
                                                            : NV_ENC_BUFFER_FORMAT_ARGB;
    reg.bufferUsage = NV_ENC_INPUT_IMAGE;
-   nvst = enc.fn.nvEncRegisterResource(enc.encoder, &reg);
+   nvst = enc.fn.nvEncRegisterResource(st->encoder, &reg);
    if (nvst != NV_ENC_SUCCESS)
       return -EIO;
-   enc.registered = reg.registeredResource;
+   st->registered = reg.registeredResource;
 
    NV_ENC_CREATE_BITSTREAM_BUFFER bsbuf;
    memset(&bsbuf, 0, sizeof(bsbuf));
    bsbuf.version = MKVER(1);
-   nvst = enc.fn.nvEncCreateBitstreamBuffer(enc.encoder, &bsbuf);
+   nvst = enc.fn.nvEncCreateBitstreamBuffer(st->encoder, &bsbuf);
    if (nvst != NV_ENC_SUCCESS)
       return -EIO;
-   enc.bitstream_buf = bsbuf.bitstreamBuffer;
+   st->bitstream_buf = bsbuf.bitstreamBuffer;
 
-   enc.cur_w = width;
-   enc.cur_h = height;
+   st->cur_w = width;
+   st->cur_h = height;
+   st->cur_format = format;
    (void)modifier;
    return 0;
 }
@@ -773,17 +924,9 @@ vtest_gpu_encode_discover_modifier(uint32_t drm_format, uint32_t width, uint32_t
    return chosen;
 }
 
-void
-vtest_gpu_encode_force_idr(void)
-{
-   pthread_mutex_lock(&enc_mutex);
-   enc.cur_w = 0;
-   enc.cur_h = 0;
-   pthread_mutex_unlock(&enc_mutex);
-}
-
 int
-vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
+vtest_gpu_encode_dmabuf(pid_t pid, uint32_t stream_id, bool force_idr,
+                        int fd, uint32_t width, uint32_t height,
                         uint32_t drm_format, uint64_t modifier,
                         uint32_t stride, const uint8_t **out_buf, uint32_t *out_len)
 {
@@ -803,6 +946,12 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
       pthread_mutex_unlock(&enc_mutex);
       close(fd);
       return ret;
+   }
+   struct encode_stream *st = stream_get_locked(pid, stream_id);
+   if (!st) {
+      pthread_mutex_unlock(&enc_mutex);
+      close(fd);
+      return -EBUSY;
    }
 
    /*
@@ -855,12 +1004,6 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
    snprintf(fdlink_path, sizeof(fdlink_path), "/proc/self/fd/%d", fd);
    const ssize_t fdlink_len = readlink(fdlink_path, fdlink_target, sizeof(fdlink_target) - 1);
    const bool is_real_dmabuf = !(fdlink_len > 0 && strncmp(fdlink_target, "/memfd:", 7) == 0);
-   /* TEMP diagnostic (01/11/2026): which branch below actually fires for live traffic, and
-    * what width/stride/modifier it sees -- remove once the black-screen-with-venus3d report is
-    * root-caused. */
-   fprintf(stderr, "encode_dmabuf: fd target=%.*s is_real_dmabuf=%d w=%u h=%u stride=%u modifier=%llu\n",
-           (int)(fdlink_len > 0 ? fdlink_len : 0), fdlink_target, is_real_dmabuf, width, height,
-           stride, (unsigned long long)modifier);
 
    VkBuffer staging_buf = VK_NULL_HANDLE;
    VkDeviceMemory staging_mem = VK_NULL_HANDLE;
@@ -1040,7 +1183,7 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
     * source-import bug. Discover copy_image's own modifier the same way
     * vtest_gpu_alloc.c's allocator would for a fresh renderable surface -
     * entirely independent of the source. */
-   if (width != enc.cur_w || height != enc.cur_h) {
+   if (force_idr || width != st->cur_w || height != st->cur_h || format != st->cur_format) {
       const VkImageUsageFlags copy_usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                            VK_IMAGE_USAGE_SAMPLED_BIT |
@@ -1052,7 +1195,7 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
        * encode_reconfigure_locked()'s own comment on reg.bufferFormat. */
       uint64_t copy_modifier = discover_modifier_locked(format, width, height, copy_usage);
       uint64_t mods[1] = { copy_modifier };
-      ret = encode_reconfigure_locked(width, height, format, copy_modifier, mods, 1);
+      ret = encode_reconfigure_locked(st, width, height, format, copy_modifier, mods, 1);
       if (ret) {
          fprintf(stderr, "encode_dmabuf FAIL: encode_reconfigure_locked failed (ret=%d)\n", ret);
          goto out;
@@ -1067,10 +1210,10 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
 
    VkImageMemoryBarrier copy_to_dst = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-      .oldLayout = enc.copy_image_has_content ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+      .oldLayout = st->copy_image_has_content ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
       .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      .image = enc.copy_image, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+      .image = st->copy_image, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
       /* 0 either way: srcStageMask here is TOP_OF_PIPE, which can't carry SHADER_READ_BIT
        * (same validation rule as copy_to_general's own dstAccessMask below) - the actual
        * previous reader was CUDA/NVENC, outside Vulkan, already fenced by QueueWaitIdle(). */
@@ -1096,7 +1239,7 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
          .extent = { width, height, 1 },
       };
       enc.CmdCopyImage(enc.cmd, import_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       enc.copy_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+                       st->copy_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
    } else {
       enc.CmdPipelineBarrier(enc.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, NULL, 0, NULL, 1, &copy_to_dst);
@@ -1106,7 +1249,7 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
          .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageOffset = { 0, 0, 0 },
          .imageExtent = { width, height, 1 },
       };
-      enc.CmdCopyBufferToImage(enc.cmd, staging_buf, enc.copy_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      enc.CmdCopyBufferToImage(enc.cmd, staging_buf, st->copy_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                 1, &region);
    }
 
@@ -1130,18 +1273,18 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
       goto out;
    }
    enc.QueueWaitIdle(enc.queue);
-   enc.copy_image_has_content = true;
+   st->copy_image_has_content = true;
 
    /* Step 4: encode the (persistent, already-registered) copy target. */
    NV_ENC_MAP_INPUT_RESOURCE map;
    memset(&map, 0, sizeof(map));
    map.version = MKVER(4);
-   map.registeredResource = enc.registered;
-   if (enc.fn.nvEncMapInputResource(enc.encoder, &map) != NV_ENC_SUCCESS) {
+   map.registeredResource = st->registered;
+   if (enc.fn.nvEncMapInputResource(st->encoder, &map) != NV_ENC_SUCCESS) {
       fprintf(stderr, "encode_dmabuf FAIL: nvEncMapInputResource failed\n");
       goto out;
    }
-   enc.mapped = map.mappedResource;
+   st->mapped = map.mappedResource;
 
    NV_ENC_PIC_PARAMS pic;
    memset(&pic, 0, sizeof(pic));
@@ -1150,13 +1293,13 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
    pic.inputHeight = height;
    pic.inputPitch = width * 4;
    pic.inputBuffer = map.mappedResource;
-   pic.outputBitstream = enc.bitstream_buf;
+   pic.outputBitstream = st->bitstream_buf;
    pic.bufferFmt = map.mappedBufferFmt;
    pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
-   NVENCSTATUS enc_status = enc.fn.nvEncEncodePicture(enc.encoder, &pic);
+   NVENCSTATUS enc_status = enc.fn.nvEncEncodePicture(st->encoder, &pic);
    if (enc_status != NV_ENC_SUCCESS && enc_status != NV_ENC_ERR_NEED_MORE_INPUT) {
-      enc.fn.nvEncUnmapInputResource(enc.encoder, enc.mapped);
-      enc.mapped = NULL;
+      enc.fn.nvEncUnmapInputResource(st->encoder, st->mapped);
+      st->mapped = NULL;
       fprintf(stderr, "encode_dmabuf FAIL: nvEncEncodePicture failed\n");
       goto out;
    }
@@ -1164,10 +1307,10 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
    NV_ENC_LOCK_BITSTREAM lock;
    memset(&lock, 0, sizeof(lock));
    lock.version = MKVER(2) | (1u << 31);
-   lock.outputBitstream = enc.bitstream_buf;
-   if (enc.fn.nvEncLockBitstream(enc.encoder, &lock) != NV_ENC_SUCCESS) {
-      enc.fn.nvEncUnmapInputResource(enc.encoder, enc.mapped);
-      enc.mapped = NULL;
+   lock.outputBitstream = st->bitstream_buf;
+   if (enc.fn.nvEncLockBitstream(st->encoder, &lock) != NV_ENC_SUCCESS) {
+      enc.fn.nvEncUnmapInputResource(st->encoder, st->mapped);
+      st->mapped = NULL;
       fprintf(stderr, "encode_dmabuf FAIL: nvEncLockBitstream failed\n");
       goto out;
    }
@@ -1175,9 +1318,9 @@ vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
    if (len > sizeof(enc.bitstream_out))
       len = sizeof(enc.bitstream_out);
    memcpy(enc.bitstream_out, lock.bitstreamBufferPtr, len);
-   enc.fn.nvEncUnlockBitstream(enc.encoder, enc.bitstream_buf);
-   enc.fn.nvEncUnmapInputResource(enc.encoder, enc.mapped);
-   enc.mapped = NULL;
+   enc.fn.nvEncUnlockBitstream(st->encoder, st->bitstream_buf);
+   enc.fn.nvEncUnmapInputResource(st->encoder, st->mapped);
+   st->mapped = NULL;
 
    *out_buf = enc.bitstream_out;
    *out_len = len;
@@ -1192,6 +1335,9 @@ out:
       enc.FreeMemory(enc.dev, import_mem, NULL);
    if (import_image)
       enc.DestroyImage(enc.dev, import_image, NULL);
+   /* The next P frame would refer to a frame the client never got: start over with an IDR. */
+   if (ret)
+      stream_teardown_locked(st);
    pthread_mutex_unlock(&enc_mutex);
    return ret;
 }

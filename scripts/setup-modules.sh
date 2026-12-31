@@ -20,10 +20,10 @@ ARTIFACTS="
 wifi|REDROID_FORGE_HWSIM_OVERLAY_DIR|v0.1.0|$GH/redroid-wifi-patches/releases/download/v0.1.0/redroid-wifi-hwsim-overlay-v0.1.0.tar.gz|789d64bd67f57681f82f2f620f3d02bd0581a057a132224aeacd0d0081997102
 codec2|REDROID_CODEC2_ARTIFACTS_DIR|v0.4.0|$GH/redroid-hwenc/releases/download/v0.4.0/redroid-hwenc-vaapi-artifacts-v0.4.0.tar.gz|02aa0fb032e3593db2142931164cd43f5b96254075f37d0cbc277918121aef74
 gl-nvidia|REDROID_GL_NVIDIA_ARTIFACTS_DIR|v1.2.1|$GH/redroid-nvidia/releases/download/v1.2.1/redroid-gl-nvidia-artifacts-v1.2.1.tar.gz|74ca8b7d3c063be9700246eb83c1fde2ac9a51ea0ee6573f3c0d6eaf26f34306
-nvenc|REDROID_NVENC_ARTIFACTS_DIR|v1.2.0|$GH/redroid-nvidia/releases/download/v1.2.0/redroid-nvenc-artifacts-v1.2.0.tar.gz|a6a3375fa858d8ed1b74e328e3ba9dbe47aa0092a6c2775fefa6a410d449d895
+nvenc|REDROID_NVENC_ARTIFACTS_DIR|v1.2.2|$GH/redroid-nvidia/releases/download/v1.2.2/redroid-nvenc-artifacts-v1.2.2.tar.gz|7e64a05cb4643f1a109e747df35514bafdfce6c2f3a11e6612c347975fcc03e1
 "
-NVIDIA_TAG=v1.2.0
-NVIDIA_COMMIT=74330fb997581b3ff38e26ffee24a4be22a46b72
+NVIDIA_TAG=v1.2.2
+NVIDIA_COMMIT=bff585a3880244c1a42fb583d7d0f6cf752b1d41
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ENV_FILE=${SETUP_ENV_FILE:-$REPO/.env}
@@ -117,6 +117,12 @@ install_nvidia_services() {
   for s in gl-nvidia-daemon nvenc-daemon vaapi-daemon; do
     systemctl is-active -q "$s" || die "$s is not running: see journalctl -u $s"
   done
+  # Running is not ready yet: the decode one takes a second to open its socket, and an instance started
+  # before that fails.
+  local i sock
+  for sock in /dev/nvenc-helper/virgl-gl.sock /dev/nvenc-helper/nvenc-scm.sock /dev/vaapi-helper/socket; do
+    for i in $(seq 20); do ss -xlH 2>/dev/null | grep -q " $sock " && break; sleep 0.5; done
+  done
   say "services: running"
 }
 
@@ -169,8 +175,8 @@ for g in "${groups[@]}"; do
       # Services first: if they cannot be installed, the forge keeps its current configuration.
       [ $services = 0 ] || install_nvidia_services
       install_artifact gl-nvidia; install_artifact nvenc; install_artifact codec2
-      [ -n "$(ls /usr/lib*/dri/nvidia_drv_video.so /usr/lib/*/dri/nvidia_drv_video.so 2>/dev/null)" ] \
-        || say "note: video decode also needs the nvidia-vaapi-driver package"
+      [ -n "$(ls "$SERVICES"/vaapi-daemon/dri/nvidia_drv_video.so /usr/lib*/dri/nvidia_drv_video.so /usr/lib/*/dri/nvidia_drv_video.so 2>/dev/null)" ] \
+        || say "note: the video decode driver could not be built; install the nvidia-vaapi-driver package"
       ;;
   esac
 done

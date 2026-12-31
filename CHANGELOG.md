@@ -28,6 +28,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+## [1.7.0-rc.4] - 2026-12-31
+
+> **On NVIDIA, run `scripts/setup-modules.sh nvidia` again after updating**, and recreate the instances that use `nvenc`.
+
+### Fixed
+
+- **NVIDIA: two video streams at the same time broke both pictures**, whether two viewers of one instance or two
+  instances. Each stream now has its own encoder. GeForce drivers cap how many can run at once (12 on an RTX
+  4060); past that a new one is refused and the others go on.
+- **NVIDIA: VP9 decoded in hardware was slightly different from the original.** Now it is exact, thanks to a fix
+  for `nvidia-vaapi-driver` that the setup script builds.
+- **NVIDIA: the encode service wrote a log line for every frame.**
+
 ## [1.7.0-rc.3] - 2026-12-31
 
 ### Fixed

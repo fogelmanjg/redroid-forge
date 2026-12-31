@@ -29,7 +29,7 @@
     6
   ],
   "entry": "./integrate.js",
-  "version": 3,
+  "version": 4,
   "i18n": {
     "es": {
       "nombre": "Encode de video por hardware (NVENC, NVIDIA)",
