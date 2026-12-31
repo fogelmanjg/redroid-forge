@@ -41,12 +41,17 @@ Provide two files from there (or from your own build):
 
 ## Install
 
-1. Place both files together in a directory on the **host**, e.g. `/opt/redroid-forge/gl-nvidia-daemon`
-   (the conventional path the doctor check and `gl-nvidia-daemon.service.example` assume — any
-   directory works if you adjust the unit).
-2. Copy `gl-nvidia-daemon.service.example` to `/etc/systemd/system/gl-nvidia-daemon.service`
-   (adjust `WorkingDirectory`/`ExecStart`/`LD_LIBRARY_PATH` if you used a different directory).
-3. `sudo systemctl daemon-reload && sudo systemctl enable --now gl-nvidia-daemon`
+From a checkout of `redroid-nvidia` on the **host**, as root:
+
+```
+host/gl-daemon/install.sh
+```
+
+It copies the prebuilt binaries to `/opt/redroid-nvidia/gl-daemon`, checks their libraries, and
+enables `gl-nvidia-daemon.service`. The unit starts before Docker on purpose: if an instance starts
+while the socket is missing, Docker creates a directory with that name and no `gl-nvidia` instance
+can start until it is removed (the unit also removes it). To install by hand, use
+`gl-nvidia-daemon.service.example`, the same unit.
 
 The daemon runs with `--multi-clients` (one `fork()` per guest GL connection — the app and
 SurfaceFlinger are different forks, each with its own GL context), `--use-egl-surfaceless` (no

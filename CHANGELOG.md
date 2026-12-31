@@ -28,6 +28,29 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Fixed
+
+- **The expanded viewer and scrcpy did not open on an instance with `hwdec` but no hardware encoder.**
+  Turning on the AIDL Codec2 HAL after boot left the software codecs (`media.swcodec`) serving an empty
+  list, so Android had no video encoder at all. The forge now restarts that service too, and waits for
+  its codecs before restarting `mediaserver`. Any GPU vendor, Android 14 and up.
+- **`nvenc` and `hwdec` on the same instance never finished booting.** Both services declared the same
+  HAL instance, and Android discards the whole device manifest when that happens. Needs the updated
+  nvenc artifacts from `redroid-nvidia` (they register as `default1`); with the old ones, creating the
+  instance now fails with an explanation instead of hanging at boot. The encoder is now called
+  `c2.nvenc.encoder.h264`: `hwdec` also lists a `c2.hardware.encoder.h264`, which cannot encode on
+  NVIDIA, and Android chose that one.
+- **`gl-nvidia`: apps that crashed on start, missing icons and frames out of order.** Fixed in the
+  `redroid-nvidia` GL daemon and guest driver; update both. Apps with an RGB565 window crashed the
+  renderer, images uploaded to a shared buffer could be lost, and a buffer could be shown before it
+  was finished.
+
+### Changed
+
+- **The GL daemon for `gl-nvidia` is installed with `host/gl-daemon/install.sh` from `redroid-nvidia`.**
+  Its systemd unit starts before Docker. If an instance started while the socket was missing, Docker
+  created a directory in its place and no `gl-nvidia` instance could start again.
+
 ## [1.7.0-rc.1] - 2026-12-30
 
 Real 3D hardware acceleration on NVIDIA hosts, through OpenGL ES rather than Vulkan: a new
