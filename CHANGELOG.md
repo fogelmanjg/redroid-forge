@@ -28,13 +28,43 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+> **1.7 handles privileged instances only; 2.0 will handle walled ones only.** There is no direct update from
+> 1.6 or older: install it separately and move your instances as
+> [docs/MIGRATING.md](docs/MIGRATING.md) explains.
+
 ### Added
 
 - **One command sets up the optional modules**: `scripts/setup-modules.sh wifi|hwenc|nvidia` downloads what
   they need, verifies it and fills in `.env`. On NVIDIA it also installs the three system services.
+- **Every instance has a ceiling of 4096 processes**, so one that crash-loops cannot freeze the whole host.
+  Set when the container is created: recreate older instances to get it.
+- **Pause between Android's memory kills** (`killTimeoutMs`, 2000 ms by default), so it does not close several
+  apps in a row when one was enough. Also set at creation; editable when recreating.
+- **Doctor checks**: no login configured, ADB exposed without a knock, unsupported instances.
+
+### Security
+
+- **Creating an instance with `knockRequiredHosts` now applies it.** It was ignored, and the instance stayed
+  exposed without a knock until it was set again.
+- **ADB access windows last 60 minutes at most, and each one closes on its own time.** Opening a second one on
+  the same interface used to leave the first one open.
+- **With login off, nothing new can be published on a network address.**
+- **Backups only go to the forge's own folder or one listed in `REDROID_FORGE_BACKUP_DIRS`.** If you had typed
+  another folder in Settings, new backups go to the default one until you add yours to `.env`.
+- **Absurd CPU ranges are refused** instead of hanging the forge.
 
 ### Fixed
 
+- The expanded viewer switches to software decoding when the browser's hardware decoder fails.
+- A screenshot that hangs is stopped, instead of leaving one `adb` process behind each time.
+- Restarting a stuck instance no longer shows an error when it worked.
+- The `cifi` module does not reopen the game while it is being updated.
+- The VA-API service does not restart forever on a host with no GPU.
+- `gl-nvidia` and `venus3d` accept hosts whose graphics driver is called `nvidia` instead of `nvidia-drm`.
+- The forge no longer rewrites `kernel.sysrq` every minute on hosts that configure it in hexadecimal (Debian).
+- Doctor does not fail for images you never downloaded.
+- The login page only offers external login on the address it can come back to.
+- A module that only installs an app does not make a tested combination count as untested.
 - **Videos did not play in instances with `gl-nvidia`.** Fixed in its driver, redroid-nvidia v1.2.1, which
   `scripts/setup-modules.sh` now installs. An existing instance has to be recreated to get it.
 - **The expanded viewer and scrcpy did not open on an instance with `hwdec` but no hardware encoder.**
@@ -59,6 +89,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ### Changed
 
+- **Unprivileged instances from 1.3-1.6 are listed but not operated**: they can be stopped, backed up and
+  deleted.
+- **The update check and the self-update stay within the installed line** (1.7.x).
 - **The GL daemon for `gl-nvidia` is installed with `host/gl-daemon/install.sh` from `redroid-nvidia`.**
   Its systemd unit starts before Docker. If an instance started while the socket was missing, Docker
   created a directory in its place and no `gl-nvidia` instance could start again.
@@ -73,12 +106,8 @@ end to end on a fresh forge built from this release: SurfaceFlinger reports `Mes
 GeForce RTX 4060) OpenGL ES 3.2`. See `backend/src/modules/gl-nvidia/README.md` and, for the host
 stack, the `redroid-nvidia` repository (`docs/GL-NVIDIA.md`).
 
-> **Lineage note -- read before upgrading from a 1.6.x install.** This `1.7.x` line is deliberately
-> cut from `1.2.0` + NVIDIA, *not* from the `1.6.26` tip. It does **not** carry the ~160 commits of
-> `1.3`--`1.6.26`, which are mostly the prod unprivileged migration and walled mode. A later pass
-> will sweep that range and bring forward the important **general** fixes that are not specific to
-> unprivileged/walled mode (e.g. the #129 black-screen fix). Until then, do not read `1.7.0` as
-> newer-than-`1.6.26` in capability: it is a separate, privileged-base line that adds NVIDIA 3D.
+> **Before upgrading from 1.6 or older:** this line starts from `1.2.0` plus NVIDIA support, not from
+> `1.6.26`, and handles privileged instances only. See [docs/MIGRATING.md](docs/MIGRATING.md).
 
 ### Added
 - **gl-nvidia** module (NVIDIA OpenGL ES 3D via Mesa virgl + vtest): injects the Mesa virgl guest

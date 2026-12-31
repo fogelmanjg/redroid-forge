@@ -125,6 +125,15 @@ aceptarlo se reintenta. Ver **Módulos** en la UI y la sección 5 de
 [`docs/REQUIREMENTS.es.md`](docs/REQUIREMENTS.es.md) para el detalle completo (incluye
 `compatibleCon`: un módulo no se ofrece si la imagen elegida no lo soporta).
 
+## Qué versión usar
+
+- **1.7.x**: solo instancias privilegiadas. La instalación simple, y la que tiene 3D en NVIDIA.
+- **2.0.x**: solo instancias walled (sin privilegios).
+
+Son líneas separadas: una forge no maneja los dos tipos, y no hay actualización directa entre ellas ni desde
+la 1.6 o anteriores. [docs/MIGRATING.es.md](docs/MIGRATING.es.md) dice qué es compatible y cómo mover tus
+instancias.
+
 ## Requisitos del host
 
 - Docker instalado y el daemon corriendo.

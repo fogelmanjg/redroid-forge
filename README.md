@@ -122,6 +122,15 @@ after it is accepted is the request retried. See **Modules** in the UI and secti
 [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) for the full detail (it includes `compatibleCon`:
 a module is not offered if the chosen image does not support it).
 
+## Which version
+
+- **1.7.x**: privileged instances only. The simple setup, and the one with 3D on NVIDIA.
+- **2.0.x**: walled (unprivileged) instances only.
+
+They are separate lines: one forge does not handle both kinds, and there is no direct update between them or
+from 1.6 and older. [docs/MIGRATING.md](docs/MIGRATING.md) says what is compatible and how to move your
+instances.
+
 ## Host requirements
 
 - Docker installed and its daemon running.
