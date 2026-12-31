@@ -35,6 +35,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ### Fixed
 
+- **Videos did not play in instances with `gl-nvidia`.** Fixed in its driver, redroid-nvidia v1.2.1, which
+  `scripts/setup-modules.sh` now installs. An existing instance has to be recreated to get it.
 - **The expanded viewer and scrcpy did not open on an instance with `hwdec` but no hardware encoder.**
   Turning on the AIDL Codec2 HAL after boot left the software codecs (`media.swcodec`) serving an empty
   list, so Android had no video encoder at all. The forge now restarts that service too, and waits for
