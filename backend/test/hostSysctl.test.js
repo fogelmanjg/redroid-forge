@@ -75,3 +75,14 @@ test('Doctor: reports what was put back, a failure, and the differences when the
   assert.match(off.detail, /panic_on_oops/);
   assert.strictEqual(hs.check({ isEnabled: false, current: () => ({ changed: [] }) }).status, 'ok');
 });
+
+test('a value configured in hex or octal is not a change when the kernel shows it in decimal', () => {
+  const h = fakeHost({
+    osId: 'debian',
+    files: { 'usr/lib/sysctl.d/50-default.conf': 'kernel.sysrq = 0x01b6\nkernel.randomize_va_space = 02\n' },
+    proc: { 'kernel.sysrq': '438', 'kernel.randomize_va_space': '2' },
+  });
+  assert.deepStrictEqual(hs.enforce({ root: h.root, procSys: h.procSys }).changed, []);
+  const h2 = fakeHost({ files: { 'usr/lib/sysctl.d/50-default.conf': 'kernel.sysrq = 0x01b6\n' }, proc: { 'kernel.sysrq': '0' } });
+  assert.deepStrictEqual(hs.enforce({ root: h2.root, procSys: h2.procSys }).changed.map((c) => c.key), ['kernel.sysrq']);
+});

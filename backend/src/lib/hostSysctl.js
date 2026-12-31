@@ -56,6 +56,10 @@ function defaults(osId) {
 }
 
 const norm = (v) => String(v).trim().replace(/\s+/g, ' ');
+// /proc/sys always reads back in decimal, while sysctl.d may use hex or octal (Debian ships
+// kernel.sysrq = 0x01b6): the same value must not look like a change.
+const toNumber = (v) => (/^0[0-7]+$/.test(v) ? parseInt(v, 8) : /^(0x[0-9a-f]+|-?\d+)$/i.test(v) ? Number(v) : NaN);
+const sameValue = (a, b) => a === b || toNumber(a) === toNumber(b);
 const procPath = (procSys, key) => path.join(procSys, ...key.split('.'));
 
 // systemd-sysctl's order: one file per name (the first directory that has it wins), applied by
@@ -113,7 +117,7 @@ function enforce({ root = '/proc/1/root', procSys = '/proc/sys', dryRun = false 
     const p = procPath(procSys, key);
     let from;
     try { from = norm(fs.readFileSync(p, 'utf8')); } catch { continue; }
-    if (from === to) continue;
+    if (sameValue(from, to)) continue;
     if (dryRun) { res.changed.push({ key, from, to }); continue; }
     try { fs.writeFileSync(p, `${to}\n`); res.changed.push({ key, from, to }); } catch (e) { res.failed.push({ key, from, to, error: e.code || e.message }); }
   }
