@@ -85,7 +85,16 @@ const FILES = [
   'lib64/server_configurable_flags.so',
 ];
 
-const C2_ENCODER_NAME = 'c2.hardware.encoder.h264';
+// The component has a name of its own since the artifacts that can share an instance with hwdec
+// (store "default1"): hwdec's service also lists a c2.hardware.encoder.h264, unusable on NVIDIA,
+// and Android would pick that one. Older artifacts still use the shared name and work without
+// hwdec, so the name comes from the artifacts themselves (pure, for tests).
+const C2_ENCODER_NAME = 'c2.nvenc.encoder.h264';
+const VINTF_REL_PATH = 'etc/vintf/manifest/manifest_media_c2_nvenc.xml';
+
+function encoderNameFor(vintfXml) {
+  return /IComponentStore\/default1\s*</.test(vintfXml) ? C2_ENCODER_NAME : codec2Service.C2_ENCODER_NAME;
+}
 
 function log(msg) { console.log(`[nvencService] ${msg}`); }
 
@@ -127,6 +136,7 @@ async function installFiles(containerId) {
     await copyIntoContainer(containerId, path.join(ARTIFACTS_DIR, relPath), relPath);
   }
   await installPatchedServiceRc(containerId);
+  await codec2Service.assertNoC2Conflict(containerId);
 }
 
 async function installPatchedServiceRc(containerId) {
@@ -164,7 +174,11 @@ async function patchMediaCodecsXml(containerId) {
   const tmpPath = path.join(os.tmpdir(), `media_codecs-nvenc-${containerId.slice(0, 12)}.xml`);
   await execFileAsync('docker', ['cp', `${containerId}:/vendor/etc/media_codecs.xml`, tmpPath]);
   const original = fs.readFileSync(tmpPath, 'utf-8');
-  const patched = codec2Service.addCodecsToXml(original, [], null, { addEncoder: true, addDecoders: false });
+  const patched = codec2Service.addCodecsToXml(original, [], null, {
+    addEncoder: true,
+    addDecoders: false,
+    encoderName: encoderNameFor(fs.readFileSync(path.join(ARTIFACTS_DIR, VINTF_REL_PATH), 'utf-8')),
+  });
   if (patched === original) {
     log('media_codecs.xml already has what this capability needs, it is left untouched');
     fs.unlinkSync(tmpPath);
@@ -195,6 +209,6 @@ async function ensureRuntimeReady(containerId) {
 }
 
 module.exports = {
-  ARTIFACTS_DIR, FILES, C2_ENCODER_NAME,
+  ARTIFACTS_DIR, FILES, C2_ENCODER_NAME, encoderNameFor,
   installFiles, patchMediaCodecsXml, prepareCreate, ensureHostInfraReady, ensureRuntimeReady,
 };

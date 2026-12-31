@@ -203,10 +203,10 @@ function log(msg) { console.log(`[codec2Service] ${msg}`); }
 // was one module doing both at once.
 // Pure (no I/O) so it can be tested: it returns the new XML, or the same one if there was
 // nothing to add.
-function addCodecsToXml(original, decoders, limit = null, { addEncoder = true, addDecoders = true } = {}) {
+function addCodecsToXml(original, decoders, limit = null, { addEncoder = true, addDecoders = true, encoderName = C2_ENCODER_NAME } = {}) {
   let xml = original;
-  if (addEncoder && !xml.includes(C2_ENCODER_NAME)) {
-    const patched = xml.replace(/<Encoders>/, `<Encoders>\n        <MediaCodec name="${C2_ENCODER_NAME}" type="video/avc" />`);
+  if (addEncoder && !xml.includes(`"${encoderName}"`)) {
+    const patched = xml.replace(/<Encoders>/, `<Encoders>\n        <MediaCodec name="${encoderName}" type="video/avc" />`);
     if (patched === xml) {
       throw new Error('<Encoders> not found in media_codecs.xml -- unexpected format, it could not be patched');
     }
@@ -318,6 +318,7 @@ async function installFiles(containerId, androidVersion) {
   // eslint-disable-next-line global-require
   const hwencDir = require('./moduleManifests').moduleDir('hwenc');
   await copyIntoContainer(containerId, path.join(hwencDir, 'redroid-nodcc.rc'), 'etc/init/redroid-nodcc.rc');
+  await assertNoC2Conflict(containerId);
 }
 
 // Copies a file to an arbitrary absolute path inside a LIVE (already booted) container --
@@ -440,6 +441,77 @@ async function waitForBootCompleted(containerId) {
   await execAndroidWithRetry(containerId, ['sh', '-c', 'test "$(getprop sys.boot_completed)" = 1']);
 }
 
+// The software codecs (media.swcodec) read media.c2.hal.selection ONCE, when the process starts.
+// It starts at boot, still with "hidl", and then serves an EMPTY AIDL store: after the switch to
+// "aidl" every c2.android.* codec disappears. With hwenc/nvenc that goes unnoticed (there is a
+// hardware encoder); an instance with only hwdec is left with no video encoder at all, so
+// scrcpy-server dies on start ("Could not create default video encoder for h264") and the expanded
+// viewer never opens. So: restart it, and wait for its store to list components BEFORE mediaserver
+// (which caches the list) is restarted.
+const SW_STORE = 'android.hardware.media.c2.IComponentStore/software';
+const SW_STORE_ATTEMPTS = 20;
+
+async function ensureSoftwareCodecs(containerId, { exec = execFileAsync, delayMs = 1000 } = {}) {
+  const listed = async () => {
+    try {
+      const { stdout } = await exec('docker', ['exec', containerId, 'dumpsys', '-t', '3', SW_STORE]);
+      return /^\s*name: c2\./m.test(stdout);
+    } catch (e) {
+      if (isContainerGone(e)) throw e;
+      return false; // the service is between its death and its new registration
+    }
+  };
+  if (await listed()) return true;
+  await exec('docker', ['exec', containerId, 'setprop', 'ctl.restart', 'media.swcodec']);
+  for (let i = 0; i < SW_STORE_ATTEMPTS; i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => setTimeout(r, delayMs));
+    // eslint-disable-next-line no-await-in-loop
+    if (await listed()) return true;
+  }
+  // Not fatal: the hardware codecs work without them.
+  log(`WARNING: the software codecs of ${containerId} are still not listed after restarting media.swcodec`);
+  return false;
+}
+
+// Two manifest fragments that declare the same HAL instance make Android reject the WHOLE device
+// manifest: keymaster aborts, vold waits for it forever and the instance never boots, with no error
+// anywhere the user can see. nvenc artifacts older than redroid-nvidia's "default1" rename collide
+// this way with hwdec. Pure, so it can be tested.
+const C2_MANIFESTS = ['manifest_media_c2_vaapi.xml', 'manifest_media_c2_nvenc.xml'];
+
+function conflictingC2Instance(xmls) {
+  const seen = new Set();
+  for (const xml of xmls) {
+    for (const [, name] of xml.matchAll(/<fqname>\s*([^<\s]+)\s*<\/fqname>/g)) {
+      if (seen.has(name)) return name;
+      seen.add(name);
+    }
+  }
+  return null;
+}
+
+// Called at the end of BOTH services' installFiles (the module order is not fixed).
+async function assertNoC2Conflict(containerId) {
+  const xmls = [];
+  for (const file of C2_MANIFESTS) {
+    const tmpPath = path.join(os.tmpdir(), `vintf-${containerId.slice(0, 12)}-${file}`);
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await execFileAsync('docker', ['cp', `${containerId}:/vendor/etc/vintf/manifest/${file}`, tmpPath]);
+    } catch (e) {
+      continue; // that module is not installed (yet)
+    }
+    xmls.push(fs.readFileSync(tmpPath, 'utf-8'));
+    fs.unlinkSync(tmpPath);
+  }
+  const name = conflictingC2Instance(xmls);
+  if (name) {
+    throw new Error(`hwdec and nvenc both declare the HAL instance ${name}, and Android would never finish booting. `
+      + 'The nvenc artifacts (REDROID_NVENC_ARTIFACTS_DIR) are too old to be used together with hwdec: update them from redroid-nvidia.');
+  }
+}
+
 async function ensureRuntimeReady(containerId, androidVersion) {
   const variant = variantFor(androidVersion);
   if (variant === 'hidl') {
@@ -448,6 +520,7 @@ async function ensureRuntimeReady(containerId, androidVersion) {
     await execAndroidWithRetry(containerId, ['setprop', 'debug.stagefright.ccodec', '4']);
   } else {
     await execAndroidWithRetry(containerId, ['setprop', 'media.c2.hal.selection', 'aidl']);
+    await ensureSoftwareCodecs(containerId);
   }
   try {
     await execAndroidWithRetry(containerId, ['pkill', 'mediaserver'], { noRetryCodes: [1] });
@@ -479,4 +552,5 @@ module.exports = {
   variantFor, artifactsBaseDir, artifactsDigest, androidSideRecord,
   decodeSizeLimit, addCodecsToXml, patchMediaCodecsXml, installFiles,
   prepareCreate, ensureHostInfraReady, ensureRuntimeReady, installIonDmaHeapFix,
+  ensureSoftwareCodecs, conflictingC2Instance, assertNoC2Conflict,
 };

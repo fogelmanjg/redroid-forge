@@ -79,9 +79,9 @@ sharing only the generic Codec2/`media_codecs.xml` plumbing, reused via plain im
   `CHANGELOG.md`'s v0.7.1 entry.
 - **`integrate(containerId)`** (stage 4): copies the AOSP-built service into `/vendor` (same
   `REDROID_NVENC_ARTIFACTS_DIR`-rooted pattern as `REDROID_HWENC_ARTIFACTS_DIR`) and adds
-  `c2.hardware.encoder.h264` to `/vendor/etc/media_codecs.xml` if it isn't there yet — same entry
-  name/type `hwenc` uses; the two are mutually exclusive by `compatibleCon.hostGpuVendor`, never
-  both installed on the same host.
+  `c2.nvenc.encoder.h264` to `/vendor/etc/media_codecs.xml` if it isn't there yet. Name and HAL
+  instance (`default1`) are its own, so it can share an instance with `hwdec`. Older artifacts
+  (`default`, `c2.hardware.encoder.h264`) still work, but only without `hwdec`.
 - **`ensureHostInfraReady()`** (stage 5): checks the daemon's socket answers — **does not spawn
   it**, unlike `hwAccel.ensureDaemonRunning()`. See `nvencAccel.js`'s top comment: the backend
   image is Alpine/musl, the daemon `dlopen()`s three proprietary glibc blobs
