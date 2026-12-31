@@ -207,7 +207,7 @@ async function patchGpuConfigSh(containerId) {
   const original = fs.readFileSync(tmpPath, 'utf-8');
   let patched = original.replace(
     /(\n\s*panfrost\)\n\s*setprop ro\.hardware\.vulkan panfrost\n\s*;;\n)/,
-    '$1        nvidia-drm)\n'
+    '$1        nvidia-drm|nvidia)\n' // redroid-15 can report either name, depending on the host
       + '            setprop ro.hardware.vulkan virtio\n'
       + '            setprop ro.hardware.gralloc cros\n'
       + '            setprop ro.hardware.egl mesa\n'
