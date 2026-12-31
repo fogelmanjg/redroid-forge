@@ -46,3 +46,21 @@ test('the netinfo script only uses eth0 (no-op after the swap) and leaves a worl
   assert.match(hwsimWifi.NETINFO_SCRIPT, /chmod 644/);
   assert.match(hwsimWifi.NETINFO_SCRIPT, /; true$/, 'never fails the attempt when eth0 is gone');
 });
+
+test('the route is put back only once Android has booted, and at once', async (t) => {
+  const seen = [];
+  let polls = 0;
+  t.mock.method(runtime, 'exec', async (id, cmd) => {
+    const c = cmd.join(' ');
+    if (c.includes('boot_completed')) { polls += 1; return polls < 3 ? '' : '1'; }
+    if (c.includes('lookup main')) seen.push(polls);
+    return '';
+  });
+  t.mock.method(runtime, 'getBridgeIp', async () => '172.17.0.9');
+  t.mock.method(require('node:child_process'), 'execFile', (file, args, opts, cb) => {
+    const done = typeof opts === 'function' ? opts : cb;
+    done(null, args.includes('show') ? '172.17.0.9 dev docker0 REACHABLE' : '', '');
+  });
+  await hwsimWifi.fixEth0RoutingAfterBoot('i1', 'c1', { bootWaitMs: 1000, pollMs: 1 });
+  assert.deepEqual(seen, [3]);
+});

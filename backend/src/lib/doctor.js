@@ -226,7 +226,8 @@ async function checkHwAccel() {
 
   if (!hwAccel.encodeSupported(vendor)) {
     return {
-      status: anyNeedsHwEnc ? 'warn' : 'ok',
+      // On NVIDIA this is how it is meant to be, unless an instance has the wrong module.
+      status: (vendor === 'nvidia' ? usersOf('hwenc').length > 0 : anyNeedsHwEnc) ? 'warn' : 'ok',
       detail: `GPU detected: ${vendor}. hwenc's VA-API daemon (encode) only supports AMD/Intel -- on NVIDIA, use the separate "nvenc" module for encode instead (see the "HW acceleration (nvenc, NVIDIA)" check below). This is about ENCODE only: hardware video DECODE (the "hwdec" module, shown as "nvdec" on NVIDIA) does work on NVIDIA through nvidia-vaapi-driver/NVDEC. Instances with gpuMode=soft images or without hwEncCapable are not affected.`,
     };
   }
@@ -345,11 +346,15 @@ async function checkVenus3d() {
       detail: `NVIDIA GPU detected, venus3d daemon running at ${venus3dAccel.HOST_SOCKET_PATH}.`,
     };
   }
+  const users = usersOf('venus3d');
+  if (!users.length) {
+    return { status: 'ok', detail: 'The venus3d daemon is not running, and no instance uses it. For 3D on NVIDIA, use the "gl-nvidia" module.' };
+  }
   const present = VENUS3D_BINARIES.every((f) => fs.existsSync(path.join(VENUS3D_CONVENTIONAL_DIR, f)));
   if (present) {
     return {
       status: 'warn',
-      detail: `NVIDIA GPU detected, the venus3d daemon binaries are present at ${VENUS3D_CONVENTIONAL_DIR}, but nothing answers at ${venus3dAccel.HOST_SOCKET_PATH} yet -- only relevant if an instance has the "venus3d" module enabled.`,
+      detail: `NVIDIA GPU detected, the venus3d daemon binaries are present at ${VENUS3D_CONVENTIONAL_DIR}, but nothing answers at ${venus3dAccel.HOST_SOCKET_PATH} yet. These instances need it: ${users.join(', ')}.`,
       fix: [
         'Runs on the HOST, not inside this container (see backend/native/venus3d-daemon/README.md).',
         '',
@@ -364,7 +369,7 @@ async function checkVenus3d() {
   }
   return {
     status: 'warn',
-    detail: `NVIDIA GPU detected, but no venus3d daemon binaries were found at the conventional path (${VENUS3D_CONVENTIONAL_DIR}) -- only relevant if an instance has the "venus3d" module enabled.`,
+    detail: `NVIDIA GPU detected, but no venus3d daemon binaries were found at the conventional path (${VENUS3D_CONVENTIONAL_DIR}). These instances need it: ${users.join(', ')}.`,
     fix: [
       'Unlike the nvenc module, this daemon is NOT built from source in this repo: it is a patched',
       "fork of upstream virglrenderer (gitlab.freedesktop.org/virgl/virglrenderer, plus Shiro836/",

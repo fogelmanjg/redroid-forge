@@ -32,6 +32,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 - **On a fresh host without binderfs (Debian), no instance could be created until someone opened the binder
   nodes by hand, again after every reboot.** The forge now opens the ones each instance uses.
+- **With the fake WiFi module, an instance could not be reached over the network (ADB, scrcpy) for about 14 seconds
+  after booting.** The route was put back at a fixed time after the start; now it is as soon as Android has booted.
+- **Doctor: two warnings on every NVIDIA host about modules nobody was using** (`hwenc` and `venus3d`). They only
+  appear now if an instance has that module.
 
 ## [1.7.0-rc.2] - 2026-12-31
 

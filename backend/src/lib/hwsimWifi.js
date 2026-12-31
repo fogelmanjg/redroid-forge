@@ -434,9 +434,9 @@ async function wifiStatus(containerId) {
 }
 const isConnected = (status) => /Wifi is connected/.test(status);
 
-async function ensureWifiConnected(instanceId, containerId, timing = WIFI_TIMING) {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const bootDeadline = Date.now() + timing.bootWaitMs;
+// -> false if the container stopped meanwhile, true otherwise (also when the wait runs out).
+async function waitForBoot(instanceId, containerId, { bootWaitMs, pollMs }) {
+  const deadline = Date.now() + bootWaitMs;
   for (;;) {
     let booted = '';
     // Through execMaybeSu like every other Android command here: a bare runtime.exec(['getprop'])
@@ -446,13 +446,18 @@ async function ensureWifiConnected(instanceId, containerId, timing = WIFI_TIMING
     try {
       booted = String(await execMaybeSu(containerId, 'getprop sys.boot_completed')).replace(/[\x00-\x08\x0e-\x1f]/g, '').trim();
     } catch (e) {
-      if (isContainerGone(e)) { log(`${instanceId} stopped before finishing boot; wifi left alone`); return; }
+      if (isContainerGone(e)) { log(`${instanceId} stopped before finishing boot; network left alone`); return false; }
       /* not up yet */
     }
-    if (booted === '1') break;
-    if (Date.now() > bootDeadline) { warn(`${instanceId} did not finish booting in time; trying wifi anyway`); break; }
-    await sleep(timing.pollMs);
+    if (booted === '1') return true;
+    if (Date.now() > deadline) { warn(`${instanceId} did not finish booting in time; going on anyway`); return true; }
+    await new Promise((r) => setTimeout(r, pollMs));
   }
+}
+
+async function ensureWifiConnected(instanceId, containerId, timing = WIFI_TIMING) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (!await waitForBoot(instanceId, containerId, timing)) return;
 
   const MAX_ATTEMPTS = 6;
   for (let i = 0; i < MAX_ATTEMPTS; i++) {
@@ -528,16 +533,22 @@ async function ensureEth0Routing(instanceId, containerId) {
   warn(`neighbor still unresolved for ${instanceId} after ${MAX_ATTEMPTS} attempts`);
 }
 
+// As soon as Android has booted: netd puts the "unreachable" rule in during the boot, and until this
+// runs nothing outside the instance can reach it.
+const ROUTING_TIMING = { bootWaitMs: 5 * 60 * 1000, pollMs: 1000 };
+async function fixEth0RoutingAfterBoot(instanceId, containerId, timing = ROUTING_TIMING) {
+  if (await waitForBoot(instanceId, containerId, timing)) await ensureEth0Routing(instanceId, containerId);
+}
+
 function scheduleEth0RoutingFix(instanceId, containerId) {
-  setTimeout(() => {
-    ensureEth0Routing(instanceId, containerId).catch((e) => warn(`scheduleEth0RoutingFix failed for ${instanceId}: ${e}`));
-  }, 20000);
+  fixEth0RoutingAfterBoot(instanceId, containerId)
+    .catch((e) => warn(`scheduleEth0RoutingFix failed for ${instanceId}: ${e}`));
 }
 
 module.exports = {
   ensureHwsimWifi, scheduleHwsimWifiFix,
   ensureWifiConnected, scheduleWifiConnectedFix, NETINFO_SCRIPT,
-  ensureEth0Routing, scheduleEth0RoutingFix,
+  ensureEth0Routing, fixEth0RoutingAfterBoot, scheduleEth0RoutingFix,
   releaseHwsimPhys,
   integrate, ensureRuntimeReady,
   _resetHwsimClaimTailForTests,
