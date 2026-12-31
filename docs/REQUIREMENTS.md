@@ -29,7 +29,7 @@ instances between different PCs. It is an instance forge, not just a control pan
   marked as **community** (see "Support tiers per image" below).
 - **Everything already tested and working is ported**, it is not redone from scratch:
   - VA-API hardware encode (AMD/Intel) + NVDEC decode — from `redroid-hwenc`.
-  - 3D acceleration (Venus-proxy) + NVENC encode for NVIDIA — from `redroid-nvidia`.
+  - 3D acceleration (first Venus, now OpenGL: `gl-nvidia`) + NVENC encode for NVIDIA — from `redroid-nvidia`.
   - Instance lifecycle (create/start/stop/restart/delete), read-only host Doctor, Android ID/GApps
     registration — from `redroid-manager`.
   - Fake WiFi (hwsim) and device profile spoofing — currently spread between `redroid-manager` and
@@ -42,8 +42,8 @@ instances between different PCs. It is an instance forge, not just a control pan
 - **Additional goal (not a port): hardware decoding on AMD and Intel** (added 05/10/2026; scope
   extended 06/10/2026). Every instance uses in hardware **everything the host's hardware offers**
   (H.264, HEVC, VP9... depending on the GPU): there is no single capability package, and newer
-  hardware will keep adding. Today hardware decode only exists on NVIDIA, and limited to a single loose
-  intra frame. Encode is revisited after the first version. Detail, measurements and approach (libavcodec
+  hardware will keep adding. Done: hardware decode works on AMD, Intel
+  and NVIDIA. Detail, measurements and approach (libavcodec
   built as LGPL) in Phase 2 of `ROADMAP.md` (step 5).
 
 ### Support tiers per image (not a hard restriction)

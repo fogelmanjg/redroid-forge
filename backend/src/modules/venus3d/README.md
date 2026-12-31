@@ -1,5 +1,8 @@
 # Module: venus3d
 
+> **Deprecated.** For 3D on NVIDIA use [`gl-nvidia`](../gl-nvidia/README.md), which works on the cards where this one
+> failed. This module is kept for instances that already have it.
+
 Real GPU-accelerated 3D rendering on NVIDIA hosts, ported from
 [`redroid-nvidia`](https://github.com/fogelmanjg/redroid-nvidia)'s Tier 4/5 — the `gpuMode=host`
 foundation `hwenc` already had for free on AMD/Intel (Mesa's native GBM path), which never boots

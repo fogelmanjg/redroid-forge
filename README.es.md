@@ -13,9 +13,10 @@ App standalone (frontend + backend en un solo contenedor) para manejar instancia
 [redroid](https://github.com/remote-android/redroid-doc) en cualquier PC que solo tenga Docker,
 sin depender de ninguna otra infraestructura.
 
-> **Versión 1.0** (02/12/2026). Reemplaza a varios proyectos separados: `redroid-manager`,
-> `redroid-hwenc`, `redroid-nvidia`, y las partes de redroid de `jg-dashboard` y `plenum-redroid`,
-> que quedaron retiradas. Para el panorama completo:
+> Reemplaza a `redroid-manager` y a las partes de redroid de `jg-dashboard` y `plenum-redroid`, ya retiradas.
+> Sus módulos de hardware vienen de dos proyectos hermanos, los dos activos:
+> [redroid-hwenc](https://github.com/fogelmanjg/redroid-hwenc) (video en AMD e Intel, decode en todas las marcas) y
+> [redroid-nvidia](https://github.com/fogelmanjg/redroid-nvidia) (3D y video en NVIDIA). Para el panorama completo:
 > - [`docs/REQUIREMENTS.es.md`](docs/REQUIREMENTS.es.md): qué hace y por qué.
 > - [`docs/ARCHITECTURE.es.md`](docs/ARCHITECTURE.es.md): cómo encajan las piezas (imagen base,
 >   módulos, y en qué momento del ciclo de vida de una instancia actúa cada uno).
@@ -28,6 +29,32 @@ sin depender de ninguna otra infraestructura.
 >
 > Lo que sigue está en los issues marcados [After 1.0](https://github.com/fogelmanjg/redroid-forge/milestone/1).
 > Cómo proponer un cambio está en [`CONTRIBUTING.md`](CONTRIBUTING.md) (solo en inglés).
+
+## Qué versión instalar
+
+redroid-forge tiene dos caminos. **Hoy, instalá la 1.7.0-rc.3.** Cuando la 2.0.0 esté lista, se va a recomendar esa.
+
+| | **1.7: privilegiada** | **2.0: walled (aislada)** |
+|---|---|---|
+| **Estado** | ✅ Candidata a versión final, en prueba. Se espera que la rc.3 sea la 1.7.0 | 🚧 En desarrollo (beta) |
+| **Instalación** | Fácil: Docker y un comando | Más compleja: hay más para preparar en el host |
+| **Seguridad** | La forge y sus instancias corren privilegiadas: quien tome control de una puede llegar a root en tu máquina | Pensada para que una instancia no pueda llegar a root en tu máquina |
+| **3D y video en NVIDIA** | ✅ 3D, encode y decode | Todavía no: va a llegar desde la 1.7 |
+| **Sirve para** | Tu propia máquina, con apps en las que confiás | Todo lo demás, cuando esté lista |
+
+```bash
+git clone https://github.com/fogelmanjg/redroid-forge.git
+cd redroid-forge
+git checkout v1.7.0-rc.3
+cp .env.example .env   # revisá que PORT esté libre en esta máquina
+docker compose up -d --build
+```
+
+Después abrí `http://localhost:8080`. Para WiFi falso, video por hardware o NVIDIA, corré antes `scripts/setup-modules.sh`:
+ver [Módulos opcionales](#módulos-opcionales-wifi-falso-video-por-hardware-y-3d).
+
+Una forge no maneja los dos tipos de instancia, y no hay actualización directa entre la 1.7 y la 2.0, ni desde la 1.6 o
+anteriores. [La guía de migración](docs/MIGRATING.es.md) dice qué es compatible y cómo mover tus instancias con un backup.
 
 ## Capturas de pantalla
 
@@ -56,7 +83,7 @@ oficial significa validado con evidencia en hardware real, no una garantía.
 | **Arreglos de bugs conocidos de redroid** | ✅ | Aplicados a la copia de la imagen de cada instancia, nunca a la imagen en sí: el crash de gralloc con formatos de 10 bits, el video (YV12) que tiraba Android en AMD, y Android viendo las CPU, la RAM y la presión de memoria del host en vez de las del contenedor. Cada uno se ofrece de vuelta a redroid, ver [`docs/UPSTREAM.md`](docs/UPSTREAM.md) (solo en inglés). |
 | **Encode de video por hardware** | ✅ AMD · Intel | VA-API, validado en hardware real Polaris/Vega/Iris Xe. "Cada instancia usa en hardware todo lo que ofrece la GPU del host" — nada escondido detrás de un tier fijo de capacidad. |
 | **Decode de video por hardware** | ✅ AMD · Intel | H.264/HEVC/VP9/VP8 según lo que realmente soporte la GPU del host (Doctor muestra cuáles). **No recomendado en AMD Polaris al mismo tiempo que hwenc** — inestabilidad de driver conocida cuando corren los dos juntos (ver `docs/ROADMAP.md` Fase 2); encode solo no se ve afectado. |
-| | ✅ NVIDIA | Encode (NVENC) + renderizado 3D (`venus3d`, necesario para que `gpuMode: host` arranque en NVIDIA — ver el README del módulo) validados de punta a punta en hardware real: GTX 1050 Ti limpia, RTX 4060 limpia salvo un artefacto de textura/tiling raro, pasajero y que se resuelve solo en algunos cuadros de pantallas de alto contraste (ver el `DEVLOG.md` de `redroid-nvidia`, entrada del 2026-11-09) — no bloquea el uso real. Decode (VA-API) confirmado bit a bit en la GTX 1050 Ti; todavía no se volvió a correr por separado en la RTX 4060 (ver la tabla de compatibilidad de hardware de `redroid-hwenc`). |
+| | ✅ NVIDIA | 3D (`gl-nvidia`), encode (NVENC) y decode (NVDEC: H.264, HEVC, VP9), todo en la misma instancia. Probado en una GTX 1050 Ti (Pascal) y una RTX 4060 (Ada), Android 15, 31/12/2026. Se espera que anden las placas entre esas dos generaciones y la serie RTX 50, pero nadie las probó todavía. Límites: solo Android 15, el 3D copia cada cuadro por la CPU, y las apps que usan el reproductor básico de Android siguen decodificando por software ([#132](https://github.com/fogelmanjg/redroid-forge/issues/132)). Se instala con un comando: `scripts/setup-modules.sh nvidia`. |
 | **Base de combinaciones conocidas** | ✅ | Base firmada, versionada, anti-rollback de qué combinaciones imagen+módulo están realmente validadas. Se chequea sola, se muestra por instancia, nunca bloquea — una combinación no validada igual corre, solo queda marcada "comunidad". |
 | **Módulos opcionales, con consentimiento** | ✅ | Google Apps/Play Store, traducción ARM (apps arm64 en x86), Aurora Store, WiFi falso, device profile spoofing, modo GPU — cada uno detrás de un diálogo de contrato explícito la primera vez que se usa, nunca habilitado en silencio. |
 | | 📝 planeado | Magisk (el manifest existe, falta la integración real). |
@@ -124,15 +151,6 @@ frontend lo muestra (mismo diálogo genérico para todos, `frontend/contracts.js
 aceptarlo se reintenta. Ver **Módulos** en la UI y la sección 5 de
 [`docs/REQUIREMENTS.es.md`](docs/REQUIREMENTS.es.md) para el detalle completo (incluye
 `compatibleCon`: un módulo no se ofrece si la imagen elegida no lo soporta).
-
-## Qué versión usar
-
-- **1.7.x**: solo instancias privilegiadas. La instalación simple, y la que tiene 3D en NVIDIA.
-- **2.0.x**: solo instancias walled (sin privilegios).
-
-Son líneas separadas: una forge no maneja los dos tipos, y no hay actualización directa entre ellas ni desde
-la 1.6 o anteriores. [docs/MIGRATING.es.md](docs/MIGRATING.es.md) dice qué es compatible y cómo mover tus
-instancias.
 
 ## Requisitos del host
 
@@ -205,13 +223,29 @@ agregar ahí cualquier imagen nueva (id, tag Docker, label, `gpuMode`, `needsHws
 ```bash
 git clone https://github.com/fogelmanjg/redroid-forge.git
 cd redroid-forge
+git checkout v1.7.0-rc.3
 cp .env.example .env   # revisá que PORT esté libre en este host, ver los comentarios del archivo
 docker compose up -d --build
 ```
 
-La UI queda en `http://<ip-de-esta-pc>:8080` (o el puerto que pongas en `PORT`, ya que corre en
-`network_mode: host`). Entrar a **Configuración → Doctor** primero: te dice exactamente qué falta en
+La UI queda en `http://localhost:8080` (o el puerto que pongas en `PORT`). Solo contesta en esta máquina hasta que
+la abras a una red en Configuración. Entrar a **Configuración → Doctor** primero: te dice exactamente qué falta en
 este host y el comando para resolverlo antes de crear la primera instancia.
+
+### Módulos opcionales: WiFi falso, video por hardware y 3D
+
+Algunos módulos necesitan archivos que no están en este repositorio. Un comando los baja (versiones fijas,
+verificadas) y completa el `.env`; corrélo con lo que quieras usar y después aplicalo:
+
+```bash
+scripts/setup-modules.sh wifi      # WiFi falso
+scripts/setup-modules.sh hwenc     # video por hardware en AMD e Intel
+scripts/setup-modules.sh nvidia    # 3D y video por hardware en NVIDIA (instala servicios del sistema, pide sudo)
+docker compose up -d --build
+```
+
+`scripts/setup-modules.sh check` dice qué está instalado. GApps y la traducción ARM no son software libre,
+así que este comando no los baja.
 
 ¿Vas a correr una segunda instancia en un host que ya tiene una (por ejemplo un despliegue
 descartable/de prueba al lado de uno estable)? Cloná en un directorio con otro nombre en vez del
@@ -221,6 +255,16 @@ checkout es totalmente independiente (su propio `docker-compose.yml`, `.env`, `b
 solo falta setear `CONTAINER_NAME` en el `.env` del segundo (por ejemplo
 `CONTAINER_NAME=redroid-forge-prod`), ya que el nombre del contenedor por defecto es el mismo
 `redroid-forge` en cualquier checkout y dos contenedores no pueden compartir un nombre.
+
+Hay dos cosas más que el segundo checkout NO hereda del primero:
+
+- **`ADB_PORT_START`/`ADB_PORT_END`** (`.env.example`) tiene que ser un rango realmente libre en el host: no
+  alcanza con que no se pise con el del primer checkout, porque cualquier otro proceso puede estar usando un
+  puerto del rango por defecto (`5555`-`5595`). El Doctor lo revisa antes de que falle la creación de una instancia.
+- **Los datos de los módulos opcionales** (gapps, arm-translation y hwsim-wifi-overlay, dentro de `backend/data/`,
+  más lo que apunte afuera con `REDROID_FORGE_*_DIR` o `REDROID_*_ARTIFACTS_DIR`) son locales y no están en git.
+  Un checkout nuevo arranca sin ellos: copiá las carpetas del checkout que ya los tiene. Si falta algo, el error al
+  crear la instancia dice cuál.
 
 ## Visualización de pantalla: el visor web embebido
 

@@ -129,48 +129,13 @@ No change was needed in the guest-side Codec2 component or in the wire protocol 
 `modifier`/`stride` already flowed through correctly for both cases before this change; only the
 daemon's own handling of them needed to branch.
 
-## Pending
+## Status
 
-- `REDROID_NVENC_ARTIFACTS_DIR` points at a local AOSP build folder today, same as
-  `REDROID_HWENC_ARTIFACTS_DIR` — same "download a release once one exists" TODO.
-- **Validated end to end on a GTX 1050 Ti (jgustavo47), 31/10/2026**, against an unmodified
-  `android-15-official` instance: `scrcpy --list-encoders` shows `c2.hardware.encoder.h264 (hw)
-  [vendor]`, and a real 10-second `scrcpy --record` produced a 231-frame H.264 clip,
-  `ffprobe`-valid, visually correct and undistorted on every frame sampled (home screen, search
-  bar, wallpaper, nav bar all fully recognizable, zero tiling/corruption artifacts). Not yet tried
-  on an RTX 4060 or any other NVIDIA generation.
-- **`nvenc` + `venus3d` together, validated end to end on the same GTX 1050 Ti (jgustavo47),
-  01/11/2026**: a fresh instance (`coexist-test`) with both modules active, `gpuMode=host`, real
-  boot (`sys.boot_completed=1`). `dumpsys SurfaceFlinger` confirmed genuine `RE Vulkan (Ganesh)` /
-  `Vulkan device initialized: 1` RenderEngine throughout, both before and after recording — venus3d
-  never got displaced. A one-shot debug print in `vtest_gpu_encode_dmabuf()` (added, exercised,
-  then reverted before commit — not part of this diff) confirmed the new branch actually ran:
-  `fdlink_target=/dmabuf: is_real_dmabuf=1 modifier=0 stride=3072` (3072 = 720px width padded to a
-  768px/64-aligned stride at 4 bytes/px — an ordinary GPU allocator alignment, not a bug). Two
-  `scrcpy --record` passes while actively swiping the launcher/app-drawer (real motion, not a
-  static screen) produced 144-frame and 58-frame clips, both `ffprobe`-valid; sampled frames
-  (including mid-animation, app drawer half-open) are crisp and correct, zero tiling/corruption.
-  Not yet tried on an RTX 4060.
-- **Re-validated on both GTX 1050 Ti and RTX 4060, 09/11/2026**, after the `venus3d` guest
-  artifacts (missing everywhere, see that module's own README) were rebuilt and published as
-  [`redroid-nvidia` `v1.0.0`](https://github.com/fogelmanjg/redroid-nvidia/releases/tag/v1.0.0):
-  clean on the 1050 Ti; real NVENC encode confirmed live on the 4060 too (`NvencEncComponent`
-  logging fresh frames, `Vulkan device initialized: 1`), with `venus3d`'s own known texture
-  artifact present but rare/self-resolving in real use, not a video-encode issue. **New, real,
-  unresolved finding from the same session**: `c2.android.opus.encoder` does not register at all
-  in this exact `nvenc`+`venus3d` combination, on either GPU — `ro.boot.use_redroid_c2=1` and
-  `debug.stagefright.ccodec=4` are both set correctly, and manually restarting `mediaswcodec`
-  doesn't fix it (ruling out a startup-ordering race with those props). AAC/FLAC still register
-  and work. `nvenc` alone (no `venus3d`, `gpuMode=guest`) was not re-checked for this regression
-  this session — unknown whether it's `venus3d`-specific or triggered by any second AIDL
-  `IComponentStore` registration. Not root-caused; see `redroid-nvidia/DEVLOG.md`'s 2026-11-09
-  entry for the investigation so far.
-- The daemon (`backend/native/nvenc-daemon/nvenc_scm_daemon`) is currently running on jgustavo47
-  as a plain background process, **not yet installed as the systemd unit** — `install`ing
-  `nvenc-daemon.service.example` into `/etc/systemd/system/` was blocked by the host's own
-  automation guard (unattended persistent-service installs need explicit sign-off), same as the
-  binder-perms unit earlier in this project's history. Needs that install (one command, see
-  `backend/native/nvenc-daemon/README.md`) before this survives a reboot.
-- No image in `backend/images.json` declares this module as a default yet (unlike hwenc on
-  `android-15-official`'s `hwEncCapable`) — it's opt-in only (`OPTIONAL_PER_INSTANCE` in
-  `moduleGate.js`) until it's seen more real-world mileage.
+- **Works on a GTX 1050 Ti and an RTX 4060** (Debian 13, Android 15, 31/12/2026), together with `gl-nvidia` and
+  `hwdec` in the same instance, through `c2.nvenc.encoder.h264`. On the 1050 Ti `screenrecord`, scrcpy and the
+  expanded viewer were each checked.
+- `scripts/setup-modules.sh nvidia` downloads the files, sets `REDROID_NVENC_ARTIFACTS_DIR` and installs the host
+  service.
+- With the deprecated `venus3d` module it is not reliable: Android can crash under load, and the Opus encoder was
+  missing in that combination. Use `gl-nvidia`.
+- No image turns it on by default: it is chosen per instance.

@@ -6,8 +6,8 @@ successor to the `venus3d` (Venus/Vulkan) module. On NVIDIA, `gpuMode=host` cann
 guest's **OpenGL** (Mesa's `virgl` Gallium driver, `mesa.gallium.driver=virpipe`) over a unix
 socket to a host-side `virgl_test_server` that renders on the real NVIDIA driver.
 
-Validated end to end on an **RTX 4060**: clean, uncorrupted 3D (SuperTuxKart), no black screen —
-where `venus3d` stalled on RTX-4060 driver-level bugs. The architecture, the black-screen root
+Validated end to end, together with `nvenc` and `hwdec`, on an **RTX 4060** and a **GTX 1050 Ti** (Debian 13,
+Android 15, 31/12/2026): clean 3D in real games, where `venus3d` stalled on RTX-4060 driver-level bugs. The architecture, the black-screen root
 cause and the "sampler-shadow" fix (fix B) are documented in
 [`redroid-nvidia/docs/GL-NVIDIA.md`](https://github.com/fogelmanjg/redroid-nvidia).
 

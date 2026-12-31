@@ -219,9 +219,8 @@ antemano, documentadas acá para que quede rastro de por qué):**
   está viva, esto es un ajuste sobre algo que ya arrancó, no una
   precondición para que arranque.
 
-**[PENDIENTE]** nada de este runner se validó todavía contra un host real
-con Docker/redroid corriendo — sólo hay cobertura de unit tests con fixtures
-y mocks (`backend/test/moduleRunner.test.js`). Los pilotos de módulos de
+Todos los módulos del catálogo pasan por este runner en hosts reales;
+`backend/test/moduleRunner.test.js` lo cubre con fixtures y mocks. Los pilotos de módulos de
 usuario (CIFI, watchdog de WiFi falso — sección 5 de `REQUIREMENTS.md`,
 "Extensibilidad: módulos definidos por el usuario") son un mecanismo
 *distinto* (scheduling periódico + pause/resume/status) y siguen sin

@@ -1,5 +1,8 @@
 # venus3d-daemon
 
+> **Deprecated**, together with the `venus3d` module. For 3D on NVIDIA see
+> [`gl-nvidia-daemon`](../gl-nvidia-daemon/README.md).
+
 The host-side half of the "venus3d" module (real 3D acceleration on NVIDIA hosts, ported from
 [`redroid-nvidia`](https://github.com/fogelmanjg/redroid-nvidia)'s Tier 4/5) — a patched
 `virgl_test_server` (plus its `virgl_render_server` helper it `fork()`s per Venus context, and

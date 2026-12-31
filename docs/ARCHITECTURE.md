@@ -199,8 +199,8 @@ there is a trace of why):**
   is already alive, this is an adjustment on something that already started, not a precondition for
   it to start.
 
-**[PENDING]** none of this runner has been validated yet against a real host with Docker/redroid
-running — there is only unit-test coverage with fixtures and mocks (`backend/test/moduleRunner.test.js`).
+Every module of the catalog goes through this runner on real hosts; `backend/test/moduleRunner.test.js` covers it
+with fixtures and mocks.
 
 ## Phase 5: stage 7, the periodic watchdog (22/10/2026)
 

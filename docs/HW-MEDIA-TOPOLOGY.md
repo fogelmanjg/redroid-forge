@@ -33,12 +33,13 @@ Encode is different: it genuinely bifurcates.
 3D:
 
 - AMD/Intel need nothing special (stock image host mode).
-- NVIDIA needs the special stack: `venus3d` (Vulkan) or `gl-nvidia` (GL/virgl over vtest).
+- NVIDIA needs the special stack: `gl-nvidia` (GL/virgl over vtest).
+  `venus3d` (Vulkan) is the older path, deprecated.
 
 |            | decode                                   | encode                     | 3D                         |
 |------------|------------------------------------------|----------------------------|----------------------------|
 | AMD/Intel  | Codec2 VA-API (`redroid-hwenc`)          | Codec2 VA-API (`redroid-hwenc`) | stock host mode       |
-| NVIDIA     | **same** Codec2 VA-API + nvidia-vaapi-driver | NVENC (`redroid-nvidia`) | venus3d / gl-nvidia (`redroid-nvidia`) |
+| NVIDIA     | **same** Codec2 VA-API + nvidia-vaapi-driver | NVENC (`redroid-nvidia`) | `gl-nvidia` (`redroid-nvidia`) |
 
 The real seam is **VA-API media vs NVIDIA-native**, not "AMD/Intel vs NVIDIA" and not pure
 capability. (A pure capability split — `hwdec`/`hwenc`/`host-3d` repos — breaks on two
@@ -57,7 +58,7 @@ prod forge pins `redroid-hwenc-artifacts-*` paths; a rename must not break them.
 
 ### 2. `redroid-nvidia` ships only NVIDIA-native pieces, and *imports* decode at release
 
-`redroid-nvidia` = NVENC encode + `venus3d` + `gl-nvidia`. It does **not** re-implement or
+`redroid-nvidia` = NVENC encode + `gl-nvidia` (and the deprecated `venus3d`). It does **not** re-implement or
 fork decode. To stop shipping an incomplete bundle to NVIDIA users, its **release imports
 the decode artifact from `redroid-hwenc`** (the single source) and ships it alongside its
 own pieces, labelled for decode. This is an automated pull at release time from the one

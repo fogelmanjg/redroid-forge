@@ -70,8 +70,8 @@ Consecuencias que conviene saber:
   that Android overwrites") muestra qué se repuso. `REDROID_FORGE_HOST_SYSCTL_GUARD=0` lo apaga;
   entonces el Doctor muestra las diferencias, y `sysctl --system` en el host después de arrancar las
   instancias repone lo que tu configuración fija. Es una mitigación: hasta un minuto después de cada
-  arranque el host queda con los valores de Android. Las instancias sin privilegios, que eliminan la
-  causa, están previstas para la 1.3.0
+  arranque el host queda con los valores de Android. Las instancias walled (aisladas), que eliminan
+  la causa, son el objetivo de la línea 2.0
   ([GHSA-wg4h-ph4v-g63v](https://github.com/fogelmanjg/redroid-forge/security/advisories/GHSA-wg4h-ph4v-g63v)).
 
 ## Qué cambia en el host
@@ -98,9 +98,9 @@ Mientras corre, redroid-forge puede:
 
 **No** instala paquetes en el host, no edita archivos de `/etc`, no agrega unidades de systemd, no
 crea usuarios ni toca sudoers. La página Doctor te muestra el comando exacto cuando falta algo en
-el host; nunca corre `apt` ni cambia la configuración del host por vos. (Dos módulos opcionales,
-solo para NVIDIA o experimentales, `nvenc` y `venus3d`, necesitan un daemon auxiliar en el host: el
-Doctor muestra la unidad de systemd y los comandos, y los instalás vos, o no.)
+el host; nunca corre `apt` ni cambia la configuración del host por vos. La excepción es un
+script que corrés vos: `scripts/setup-modules.sh nvidia` pide `sudo` e instala tres servicios de systemd en el
+host (`gl-nvidia-daemon`, `nvenc-daemon` y `vaapi-daemon`), que las placas NVIDIA necesitan para el 3D y el video.
 
 ## Qué descarga, y de dónde
 

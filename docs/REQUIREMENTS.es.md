@@ -35,7 +35,7 @@ tablero de control.
   marcadas como **comunidad** (ver "Tiers de soporte por imagen" más abajo).
 - Se porta **todo lo ya probado y funcionando**, no se rehace desde cero:
   - Encode por hardware VA-API (AMD/Intel) + decode NVDEC — de `redroid-hwenc`.
-  - Aceleración 3D (Venus-proxy) + encode NVENC para NVIDIA — de `redroid-nvidia`.
+  - Aceleración 3D (primero Venus, ahora OpenGL: `gl-nvidia`) + encode NVENC para NVIDIA — de `redroid-nvidia`.
   - Ciclo de vida de instancias (create/start/stop/restart/delete), Doctor de
     host de solo lectura, registro de Android ID/GApps — de `redroid-manager`.
   - WiFi falso (hwsim) y device profile spoofing — hoy repartidos entre
@@ -49,9 +49,8 @@ tablero de control.
   Intel** (agregado el 05/10/2026; alcance ampliado el 06/10/2026). Cada
   instancia usa por hardware **todo lo que el hardware del host ofrezca** (H.264,
   HEVC, VP9... según la GPU): no hay un paquete único de capacidades, y
-  hardware más nuevo irá sumando. Hoy solo existe decode por hardware en NVIDIA,
-  y limitado a un frame intra suelto. El encode se retoma después de la primera
-  versión. Detalle, mediciones y enfoque (libavcodec compilado como LGPL) en la
+  hardware más nuevo irá sumando. Hecho: el decode por hardware funciona en AMD,
+  Intel y NVIDIA. Detalle, mediciones y enfoque (libavcodec compilado como LGPL) en la
   Fase 2 del `ROADMAP.md` (paso 5).
 
 ### Tiers de soporte por imagen (no una restricción dura)

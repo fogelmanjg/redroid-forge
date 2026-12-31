@@ -56,10 +56,10 @@ downloaded as a separate artifact instead of being built in `redroid-forge`'s no
 they are Android/bionic binaries that need the full AOSP toolchain, not something a `docker build` of a
 Node/Alpine image can do.
 
-## Pending
+## Notes
 
-- `REDROID_CODEC2_ARTIFACTS_DIR` (canonical; `REDROID_HWENC_ARTIFACTS_DIR` is a back-compat alias, see `docs/HW-MEDIA-TOPOLOGY.md`) today points to a local AOSP build folder (`~/aosp-out-redroid15/...`) —
-  when `redroid-hwenc` publishes a release, this module should download it from there.
+- `scripts/setup-modules.sh hwenc` downloads the component and sets `REDROID_CODEC2_ARTIFACTS_DIR`
+  (`REDROID_HWENC_ARTIFACTS_DIR` still works as an alias, see `docs/HW-MEDIA-TOPOLOGY.md`).
 - `integrate.js` uses the `docker` CLI through `child_process`; the backend's image installs `docker-cli` for
   exactly that reason (see the `Dockerfile`). Porting to `dockerode`'s `putArchive()` (with uid/gid=0 in the
   tar headers) would remove that dependency; it is a cleanup, not a blocker.
