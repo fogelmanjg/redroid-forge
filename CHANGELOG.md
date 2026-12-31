@@ -28,6 +28,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+## [1.7.0-rc.2] - 2026-12-31
+
 > **1.7 handles privileged instances only; 2.0 will handle walled ones only.** There is no direct update from
 > 1.6 or older: install it separately and move your instances as
 > [docs/MIGRATING.md](docs/MIGRATING.md) explains.
