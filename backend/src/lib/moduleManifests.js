@@ -55,6 +55,12 @@ function validateManifest(m, sourceLabel) {
       && (!Array.isArray(m.compatibleCon.requiereModulos) || m.compatibleCon.requiereModulos.some((x) => !isNonEmptyString(x)))) {
       errors.push('"compatibleCon.requiereModulos" must be an array of module ids');
     }
+    // #10: the opposite of requiereModulos -- modules that cannot share an instance with this one
+    // (e.g. gl-nvidia vs venus3d, both driving gpuMode=host onto the same guest socket). Optional.
+    if (m.compatibleCon.conflictaCon !== undefined
+      && (!Array.isArray(m.compatibleCon.conflictaCon) || m.compatibleCon.conflictaCon.some((x) => !isNonEmptyString(x)))) {
+      errors.push('"compatibleCon.conflictaCon" must be an array of module ids');
+    }
     // #66: the oldest redroid-forge this manifest works with (optional, "MAJOR.MINOR.PATCH"). A forge
     // older than that still loads it -- an invalid manifest would stop every module from loading --
     // but refuses to use it, saying which version it needs (incompatibilityReason).

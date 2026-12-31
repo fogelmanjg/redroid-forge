@@ -328,9 +328,9 @@ gunzip -c image.tar.gz | docker load</pre>
           </select>
         </label>
         <p class="muted" data-i18n="new.gpuModeNote">guest always boots fine -- some apps just need host mode's real GPU to work correctly, though.</p>
-        <label class="contract-checkbox"><input type="checkbox" name="venus3d" id="chk-venus3d" />
-          <span data-i18n="new.venus3d">Real 3D acceleration (NVIDIA)</span></label>
-        <p id="venus3d-status" class="muted" hidden></p>
+        <label class="contract-checkbox"><input type="checkbox" name="gl-nvidia" id="chk-gl-nvidia" />
+          <span data-i18n="new.gl-nvidia">Real 3D acceleration (NVIDIA)</span></label>
+        <p id="gl-nvidia-status" class="muted" hidden></p>
       </fieldset>
       <label><span data-i18n="new.encodeLabel">Hardware encode</span>
         <select name="encode" id="select-encode">
@@ -340,7 +340,6 @@ gunzip -c image.tar.gz | docker load</pre>
         </select>
       </label>
       <p id="encode-status" class="muted" hidden></p>
-      <p id="nvenc-venus3d-warn" class="resources-warn resources-warn-error" hidden data-i18n="new.nvencVenus3dWarn">! nvenc + venus3d together is not reliable yet: known to crash the Android guest under load.</p>
       <label class="contract-checkbox"><input type="checkbox" name="hwdec" id="chk-hwdec" />
         <span data-i18n="new.hwdec">Hardware decode (VA-API / NVDEC)</span></label>
       <p id="hwdec-status" class="muted" hidden></p>

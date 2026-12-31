@@ -41,14 +41,14 @@ const imgHwEncCapable = {
   id: 'fixture-15-hwenc', androidVersion: 15, gpuMode: 'host', hasGapps: false, hasMagisk: false, needsHwsimWifi: false, hwEncCapable: true,
 };
 
-test('moduleManifests: the catalog has the 6 modules of section 5 of REQUIREMENTS.md + hwenc + hwdec + nvenc + venus3d + arm-translation + cifi + wifi-interno-virtwifi + aurora-store', () => {
-  // hwenc/hwdec/nvenc/venus3d/arm-translation/cifi/wifi-interno-virtwifi/aurora-store (Phase 5+)
-  // each live in their own folder (backend/src/modules/<id>/manifest.json), not in
+test('moduleManifests: the catalog has the 6 modules of section 5 of REQUIREMENTS.md + hwenc + hwdec + nvenc + venus3d + gl-nvidia + arm-translation + cifi + wifi-interno-virtwifi + aurora-store', () => {
+  // hwenc/hwdec/nvenc/venus3d/gl-nvidia/arm-translation/cifi/wifi-interno-virtwifi/aurora-store
+  // (Phase 5+) each live in their own folder (backend/src/modules/<id>/manifest.json), not in
   // backend/src/modules/manifests/ like the other six -- this test also
   // covers that moduleManifests.loadAll() discovers both sources (see the
   // comment there).
   const ids = manifests.list().map((m) => m.id).sort();
-  assert.deepEqual(ids, ['arm-translation', 'aurora-store', 'cifi', 'device-profile', 'gapps', 'gpu-mode', 'hwdec', 'hwenc', 'magisk', 'nvenc', 'redroid-gralloc-fix', 'venus3d', 'wifi-interno', 'wifi-interno-virtwifi']);
+  assert.deepEqual(ids, ['arm-translation', 'aurora-store', 'cifi', 'device-profile', 'gapps', 'gl-nvidia', 'gpu-mode', 'hwdec', 'hwenc', 'magisk', 'nvenc', 'redroid-gralloc-fix', 'venus3d', 'wifi-interno', 'wifi-interno-virtwifi']);
 });
 
 test('moduleManifests: hwenc is discovered from its own folder, with etapa/entry', () => {
@@ -241,6 +241,28 @@ test('moduleGate.check: nvenc and venus3d both pass together on a gpuMode=host N
   acceptance.record({ moduleId: 'venus3d', version: manifests.get('venus3d').version });
 
   const result = await moduleGate.check(imgHwEncCapable, ['nvenc', 'venus3d']);
+  assert.equal(result.ok, true);
+}));
+
+// #10: gl-nvidia and venus3d are mutually exclusive (both drive gpuMode=host onto the same guest
+// socket). gl-nvidia declares conflictaCon: ["venus3d"]; moduleGate.check must reject the pair.
+test('moduleGate.check: gl-nvidia and venus3d cannot be requested on the same instance', (t) => withTempAcceptanceStore(async () => {
+  t.mock.method(hwAccel, 'detectGpuVendor', async () => 'nvidia');
+  acceptance.record({ moduleId: 'gl-nvidia', version: manifests.get('gl-nvidia').version });
+  acceptance.record({ moduleId: 'venus3d', version: manifests.get('venus3d').version });
+
+  const result = await moduleGate.check(imgHwEncCapable, ['gl-nvidia', 'venus3d']);
+  assert.equal(result.ok, false);
+  assert.equal(result.httpStatus, 409);
+  assert.match(result.error, /cannot be used together/);
+}));
+
+// #10: each alone on a gpuMode=host NVIDIA image is fine (the conflict is only the pair).
+test('moduleGate.check: gl-nvidia alone passes on a gpuMode=host NVIDIA image', (t) => withTempAcceptanceStore(async () => {
+  t.mock.method(hwAccel, 'detectGpuVendor', async () => 'nvidia');
+  acceptance.record({ moduleId: 'gl-nvidia', version: manifests.get('gl-nvidia').version });
+
+  const result = await moduleGate.check(imgHwEncCapable, ['gl-nvidia']);
   assert.equal(result.ok, true);
 }));
 

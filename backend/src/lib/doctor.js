@@ -9,6 +9,7 @@ const store = require('./store');
 const hwAccel = require('./hwAccel');
 const nvencAccel = require('./nvencAccel');
 const venus3dAccel = require('./venus3dAccel');
+const glNvidiaAccel = require('./glNvidiaAccel');
 const fwknop = require('./fwknop');
 const portAllocator = require('./portAllocator');
 const images = require('../../images.json');
@@ -413,6 +414,82 @@ async function checkVenus3d() {
       '',
       'Then run:',
       '  sudo systemctl daemon-reload && sudo systemctl enable --now venus3d-daemon',
+    ].join('\n'),
+  };
+}
+
+// Host-side daemon for the gl-nvidia module (real 3D on NVIDIA hosts via the GL/virgl/vtest path,
+// the maintained successor to venus3d). Same "never spawned by this backend / not built from
+// source here" reasoning as checkVenus3d: it is the patched virglrenderer fork (dma-buf import +
+// fix B sampler-shadow) packaged in redroid-nvidia (patches/virglrenderer-gl/). Unlike the Venus
+// daemon it runs with --multi-clients --use-egl-surfaceless (GL, one fork per guest connection),
+// not --venus.
+const GL_NVIDIA_CONVENTIONAL_DIR = '/opt/redroid-forge/gl-nvidia-daemon';
+const GL_NVIDIA_BINARIES = ['virgl_test_server', 'libvirglrenderer.so.1'];
+function glNvidiaServiceUnit(installDir) {
+  return [
+    '[Unit]',
+    'Description=redroid-forge GL 3D renderer daemon (gl-nvidia module, NVIDIA hosts only)',
+    'After=network.target',
+    '',
+    '[Service]',
+    `ExecStartPre=/bin/mkdir -p ${glNvidiaAccel.GL_ROOT}`,
+    `WorkingDirectory=${installDir}`,
+    `Environment=LD_LIBRARY_PATH=${installDir}`,
+    `ExecStart=${installDir}/virgl_test_server --multi-clients --use-egl-surfaceless --rendernode /dev/dri/renderD128 --socket-path ${glNvidiaAccel.HOST_SOCKET_PATH}`,
+    'Restart=on-failure',
+    'RestartSec=2',
+    '',
+    '[Install]',
+    'WantedBy=multi-user.target',
+  ].join('\n');
+}
+
+async function checkGlNvidia() {
+  const vendor = await hwAccel.detectGpuVendor();
+  if (vendor !== 'nvidia') {
+    return { status: 'ok', detail: `GPU detected: ${vendor}. The gl-nvidia module is NVIDIA-only.` };
+  }
+  if (await glNvidiaAccel.socketAnswers()) {
+    return {
+      status: 'ok',
+      detail: `NVIDIA GPU detected, gl-nvidia daemon running at ${glNvidiaAccel.HOST_SOCKET_PATH}.`,
+    };
+  }
+  const present = GL_NVIDIA_BINARIES.every((f) => fs.existsSync(path.join(GL_NVIDIA_CONVENTIONAL_DIR, f)));
+  if (present) {
+    return {
+      status: 'warn',
+      detail: `NVIDIA GPU detected, the gl-nvidia daemon binaries are present at ${GL_NVIDIA_CONVENTIONAL_DIR}, but nothing answers at ${glNvidiaAccel.HOST_SOCKET_PATH} yet -- only relevant if an instance has the "gl-nvidia" module enabled.`,
+      fix: [
+        'Runs on the HOST, not inside this container (see backend/native/gl-nvidia-daemon/README.md).',
+        '',
+        'Create /etc/systemd/system/gl-nvidia-daemon.service on the HOST with exactly this content',
+        `(paths resolved for ${GL_NVIDIA_CONVENTIONAL_DIR}):`,
+        glNvidiaServiceUnit(GL_NVIDIA_CONVENTIONAL_DIR),
+        '',
+        'Then run:',
+        '  sudo systemctl daemon-reload && sudo systemctl enable --now gl-nvidia-daemon',
+      ].join('\n'),
+    };
+  }
+  return {
+    status: 'warn',
+    detail: `NVIDIA GPU detected, but no gl-nvidia daemon binaries were found at the conventional path (${GL_NVIDIA_CONVENTIONAL_DIR}) -- only relevant if an instance has the "gl-nvidia" module enabled.`,
+    fix: [
+      'This daemon is the patched virglrenderer fork (upstream virglrenderer + the vtest dma-buf',
+      'import + fix B "sampler-shadow"), packaged with its build recipe and validated prebuilt',
+      'binaries in redroid-nvidia (patches/virglrenderer-gl/) -- see backend/native/gl-nvidia-daemon/',
+      'README.md for how to obtain/build it.',
+      '',
+      `Provide these ${GL_NVIDIA_BINARIES.length} files from a build (or the redroid-nvidia prebuilt): ${GL_NVIDIA_BINARIES.join(', ')}.`,
+      `Place them together at a path of your choice (e.g. ${GL_NVIDIA_CONVENTIONAL_DIR})`,
+      'and create /etc/systemd/system/gl-nvidia-daemon.service on the HOST with this content',
+      '(adjust the paths below if you used a different directory):',
+      glNvidiaServiceUnit(GL_NVIDIA_CONVENTIONAL_DIR),
+      '',
+      'Then run:',
+      '  sudo systemctl daemon-reload && sudo systemctl enable --now gl-nvidia-daemon',
     ].join('\n'),
   };
 }
@@ -1032,7 +1109,7 @@ function checkDataVersion({ dv = require('./dataVersion') } = {}) {
 
 async function runAll() {
   const [
-    dockerSocket, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, grallocFix, fwknopCheck,
+    dockerSocket, hwsim, imagePresence, hwAccelCheck, nvencCheck, venus3dCheck, glNvidiaCheck, grallocFix, fwknopCheck,
     activeAdb, adbPortRange, knownDb,
   ] = await Promise.all([
     checkDockerSocket(),
@@ -1041,6 +1118,7 @@ async function runAll() {
     checkHwAccel(),
     checkNvenc(),
     checkVenus3d(),
+    checkGlNvidia(),
     checkGrallocFix().catch((e) => [{ id: 'redroid-gralloc-fix', label: 'Known redroid bug: gralloc crash on 10-bit formats', status: 'warn', detail: `could not be checked: ${e.message}` }]),
     checkFwknop(),
     checkActiveVideoSessions(),
@@ -1060,6 +1138,7 @@ async function runAll() {
     { id: 'hw-accel', label: 'HW acceleration (hwenc, VA-API)', ...hwAccelCheck },
     { id: 'hw-accel-nvenc', label: 'HW acceleration (nvenc, NVIDIA)', ...nvencCheck },
     { id: 'hw-accel-venus3d', label: 'HW acceleration (venus3d, NVIDIA 3D)', ...venus3dCheck },
+    { id: 'hw-accel-gl-nvidia', label: 'HW acceleration (gl-nvidia, NVIDIA 3D)', ...glNvidiaCheck },
     { id: 'known-db', label: 'Known-combinations database', ...knownDb },
     { id: 'fwknop', label: 'Port-knocking (fwknop)', ...fwknopCheck },
     { id: 'active-video-sessions', label: 'Active video sessions (scrcpy)', ...activeAdb },

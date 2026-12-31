@@ -1,0 +1,14 @@
+[Unit]
+Description=redroid-forge GL 3D renderer daemon (gl-nvidia module, NVIDIA hosts only)
+After=network.target
+
+[Service]
+ExecStartPre=/bin/mkdir -p /dev/nvenc-helper
+WorkingDirectory=/opt/redroid-forge/gl-nvidia-daemon
+Environment=LD_LIBRARY_PATH=/opt/redroid-forge/gl-nvidia-daemon
+ExecStart=/opt/redroid-forge/gl-nvidia-daemon/virgl_test_server --multi-clients --use-egl-surfaceless --rendernode /dev/dri/renderD128 --socket-path /dev/nvenc-helper/virgl-gl.sock
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

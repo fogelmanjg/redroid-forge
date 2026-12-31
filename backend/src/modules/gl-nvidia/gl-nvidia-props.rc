@@ -1,0 +1,27 @@
+# gl-nvidia module: guest-side properties for the Mesa virgl (GL-over-vtest) path.
+#
+# Installed at /vendor/etc/init/gl-nvidia-props.rc by glNvidiaService.js (stage 4). Set at
+# early-boot, before SurfaceFlinger, gralloc and the first app read them. These are the properties
+# the guest's Mesa virgl Gallium driver and SurfaceFlinger's RenderEngine consult -- the
+# property mechanism reaches every process equally (unlike an init-level `export`, which never
+# landed; see venus3dAccel.js's own comment for that history). See the module README and
+# redroid-nvidia's docs/GL-NVIDIA.md for the full rationale.
+
+on early-boot
+    # virgl Gallium driver selector: virpipe = virgl piped over the vtest protocol to the host
+    # virgl_test_server (not the kernel virtio-gpu device, which does not exist on this host).
+    setprop mesa.gallium.driver virpipe
+
+    # The vtest socket the daemon is bind-mounted onto inside the guest (glNvidiaAccel.js binds
+    # the host virgl-gl.sock here). minigbm's nvidia_venus.c reads this property directly.
+    setprop mesa.vtest.socket.name /vendor/venus.sock
+
+    # Never fall back to kms_swrast (software rasterizer): NVIDIA has no GBM/KMS entry for Mesa, so
+    # the software fallback is the wrong path -- force the virgl path.
+    setprop debug.mesa.android.no.kms.swrast 1
+    setprop mesa.android.no.kms.swrast 1
+
+    # SurfaceFlinger RenderEngine on the Skia GL backend, not Vulkan -- the GL path is what this
+    # module accelerates. (gpu_config.sh's nvidia-drm case also sets this; kept here too because
+    # app/HWUI processes read the property, not gpu_config.sh's per-service env.)
+    setprop debug.renderengine.backend skiaglthreaded

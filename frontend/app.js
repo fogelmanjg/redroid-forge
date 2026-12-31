@@ -1025,45 +1025,47 @@ function buildRestartEditRow(inst) {
   const ids = inst.requiredModuleIds || [];
   const checks = {};
 
-  // venus3d: real 3D acceleration, part of what gpuMode=host means on this GPU rather than a
+  // gl-nvidia: real 3D acceleration (GL/virgl/vtest, the maintained successor to venus3d -- see
+  // redroid-nvidia's docs/GL-NVIDIA.md), part of what gpuMode=host means on this GPU rather than a
   // separate capability -- placed right under the gpuMode select for that reason, above encode.
   // Stays opt-in (never forced/auto-checked, same "explicit informed choice" reasoning as
   // hwdec/hwenc below) -- NOT blocked when unticked on host either, since deliberately
   // reproducing/diagnosing the broken path is a legitimate reason to pick that combination on
-  // purpose. On an NVIDIA host specifically, plain gpuMode=host without it is a known-broken
-  // combination (stock GBM/Mesa gralloc crash-loops SurfaceFlinger, see the module's own
-  // README), so it gets a loud red warning instead of silence. Disabled-but-visible in guest
+  // purpose. On an NVIDIA host specifically, plain gpuMode=host without a 3D module is a
+  // known-broken combination (stock GBM/Mesa gralloc crash-loops SurfaceFlinger, see the module's
+  // own README), so it gets a loud red warning instead of silence. Disabled-but-visible in guest
   // mode (not hidden) -- same convention as every other gpuMode-gated option here, so its own
-  // state doesn't silently vanish out of the panel.
-  const venus3dWrap = document.createElement('label');
-  venus3dWrap.className = 'display-edit-field';
-  venus3dWrap.style.flexDirection = 'row';
-  const venus3dChk = document.createElement('input');
-  venus3dChk.type = 'checkbox';
-  venus3dChk.checked = ids.includes('venus3d');
-  checks.venus3d = venus3dChk;
-  venus3dWrap.appendChild(venus3dChk);
-  venus3dWrap.appendChild(document.createTextNode(t('new.venus3d')));
-  panel.appendChild(venus3dWrap);
-  const venus3dStatus = document.createElement('p');
-  venus3dStatus.hidden = true;
-  panel.appendChild(venus3dStatus);
+  // state doesn't silently vanish out of the panel. The Venus variant (venus3d) is preserved on an
+  // instance that already has it (see the save seed below) but is no longer offered here.
+  const glNvidiaWrap = document.createElement('label');
+  glNvidiaWrap.className = 'display-edit-field';
+  glNvidiaWrap.style.flexDirection = 'row';
+  const glNvidiaChk = document.createElement('input');
+  glNvidiaChk.type = 'checkbox';
+  glNvidiaChk.checked = ids.includes('gl-nvidia');
+  checks['gl-nvidia'] = glNvidiaChk;
+  glNvidiaWrap.appendChild(glNvidiaChk);
+  glNvidiaWrap.appendChild(document.createTextNode(t('new.gl-nvidia')));
+  panel.appendChild(glNvidiaWrap);
+  const glNvidiaStatus = document.createElement('p');
+  glNvidiaStatus.hidden = true;
+  panel.appendChild(glNvidiaStatus);
 
-  function refreshVenus3dStatus() {
+  function refreshGlNvidiaStatus() {
     if (gpuSelect.value !== 'host') {
-      venus3dStatus.hidden = false;
-      venus3dStatus.className = 'resources-warn';
-      venus3dStatus.textContent = t('new.venus3dNeedsHost');
+      glNvidiaStatus.hidden = false;
+      glNvidiaStatus.className = 'resources-warn';
+      glNvidiaStatus.textContent = t('new.gl-nvidiaNeedsHost');
       return;
     }
-    if (checks.venus3d.checked) { venus3dStatus.hidden = true; return; }
-    api(`/modules/venus3d?imageId=${encodeURIComponent(inst.imageId)}`).then((m) => {
-      venus3dStatus.hidden = !(gpuSelect.value === 'host' && !checks.venus3d.checked && m.hostCompatible);
-      venus3dStatus.className = 'resources-warn resources-warn-error';
-      venus3dStatus.textContent = t('new.venus3dRecommendedWarn');
-    }).catch(() => { venus3dStatus.hidden = true; });
+    if (checks['gl-nvidia'].checked) { glNvidiaStatus.hidden = true; return; }
+    api(`/modules/gl-nvidia?imageId=${encodeURIComponent(inst.imageId)}`).then((m) => {
+      glNvidiaStatus.hidden = !(gpuSelect.value === 'host' && !checks['gl-nvidia'].checked && m.hostCompatible);
+      glNvidiaStatus.className = 'resources-warn resources-warn-error';
+      glNvidiaStatus.textContent = t('new.gl-nvidiaRecommendedWarn');
+    }).catch(() => { glNvidiaStatus.hidden = true; });
   }
-  checks.venus3d.addEventListener('change', refreshVenus3dStatus);
+  checks['gl-nvidia'].addEventListener('change', refreshGlNvidiaStatus);
 
   // --- Hardware encode/decode ---
   const codecHeader = document.createElement('div');
@@ -1096,20 +1098,8 @@ function buildRestartEditRow(inst) {
   encodeStatus.hidden = true;
   panel.appendChild(encodeStatus);
 
-  // nvenc + venus3d together is a known-broken combination (01/11/2026 -- crashed the Android
-  // guest's own system_server under load, root cause not yet found) -- see the matching comment
-  // in the new-instance dialog's refreshNvencVenus3dWarn for the full reasoning. Not blocked,
-  // just flagged.
-  const nvencVenus3dWarn = document.createElement('p');
-  nvencVenus3dWarn.className = 'resources-warn resources-warn-error';
-  nvencVenus3dWarn.textContent = t('new.nvencVenus3dWarn');
-  nvencVenus3dWarn.hidden = true;
-  panel.appendChild(nvencVenus3dWarn);
-  function refreshNvencVenus3dWarn() {
-    nvencVenus3dWarn.hidden = !(encodeSelect.value === 'nvenc' && checks.venus3d.checked);
-  }
-  encodeSelect.addEventListener('change', refreshNvencVenus3dWarn);
-  checks.venus3d.addEventListener('change', refreshNvencVenus3dWarn);
+  // (gl-nvidia + nvenc is a validated combination, not the known-broken one venus3d + nvenc was,
+  // so there is no warning to render here.)
 
   // Decode (hwdec): no vendor split -- the same module id works on AMD/Intel (VA-API) and
   // NVIDIA (NVDEC), both only via gpuMode=host.
@@ -1136,13 +1126,13 @@ function buildRestartEditRow(inst) {
     codecWarn.hidden = !needsHost;
     checks.hwdec.disabled = needsHost;
     if (needsHost) checks.hwdec.checked = false;
-    checks.venus3d.disabled = needsHost;
-    if (needsHost) checks.venus3d.checked = false;
-    refreshVenus3dStatus();
+    checks['gl-nvidia'].disabled = needsHost;
+    if (needsHost) checks['gl-nvidia'].checked = false;
+    refreshGlNvidiaStatus();
     updateEncodeSelect({
       select: encodeSelect, optHwenc, optNvenc, status: encodeStatus,
       imageId: inst.imageId, hwEncCapable: inst.hwEncCapable, gpuMode: gpuSelect.value,
-    }).then(refreshNvencVenus3dWarn);
+    });
   }
   gpuSelect.addEventListener('change', refreshCodecAvailability);
   refreshCodecAvailability();
@@ -1335,10 +1325,13 @@ function buildRestartEditRow(inst) {
   applyBtn.textContent = t('instances.resources.apply');
   applyBtn.addEventListener('click', async () => {
     if (inst.status === 'running' && !confirm(t('instances.display.confirmRunning'))) return;
-    const modules = ids.filter((id) => id === 'wifi-interno-virtwifi');
+    // wifi-interno-virtwifi has no checkbox here (image-forced); venus3d likewise has no checkbox
+    // anymore (gl-nvidia replaced it in the UI) -- carry a legacy venus3d instance's own module
+    // forward rather than silently dropping it on an unrelated apply.
+    const modules = ids.filter((id) => id === 'wifi-interno-virtwifi' || id === 'venus3d');
     if (encodeSelect.value) modules.push(encodeSelect.value);
     if (checks.hwdec.checked) modules.push('hwdec');
-    if (checks.venus3d.checked) modules.push('venus3d');
+    if (checks['gl-nvidia'].checked) modules.push('gl-nvidia');
     if (wifiChk.checked) modules.push('wifi-interno');
     if (gappsChk.checked) modules.push('gapps');
     if (armChk.checked) modules.push('arm-translation');
@@ -4496,14 +4489,15 @@ const dialog = $('#new-instance-dialog');
 // that specific capability; otherwise the checkbox is disabled and says why, instead of
 // letting the create fail afterwards.
 //
-// venus3d stays opt-in like the two above -- never auto-checked, same "explicit informed
-// choice" reasoning. The one difference: on an NVIDIA host, plain gpuMode=host without it is a
-// known-broken combination (stock GBM/Mesa gralloc crash-loops SurfaceFlinger, see the module's
-// own README), not just an optional capability you can skip -- so instead of the normal "Ok"
-// status it shows a "not recommended" warning for as long as the box stays unticked (see the
-// venus3d-specific branch in refreshHwAccelOption below, and the change listener right after
-// this dialog's other new-instance-form listeners). Found for real 01/11/2026: an instance
-// switched to host without it hit exactly that crash loop.
+// gl-nvidia (real 3D on NVIDIA via the GL/virgl/vtest path -- the maintained successor to
+// venus3d, see redroid-nvidia's docs/GL-NVIDIA.md) stays opt-in like the two above -- never
+// auto-checked, same "explicit informed choice" reasoning. The one difference: on an NVIDIA host,
+// plain gpuMode=host without a 3D module is a known-broken combination (stock GBM/Mesa gralloc
+// crash-loops SurfaceFlinger, see the module's own README), not just an optional capability you
+// can skip -- so instead of the normal "Ok" status it shows a "recommended" warning for as long
+// as the box stays unticked (see the gl-nvidia-specific branch in refreshHwAccelOption below, and
+// the change listener right after this dialog's other new-instance-form listeners). The Venus
+// variant (venus3d) stays available via the API but is no longer offered in this dialog.
 let imagesById = {};
 function hwAccelElements(id) {
   return { chk: $(`#chk-${id}`), status: $(`#${id}-status`) };
@@ -4526,11 +4520,11 @@ async function refreshHwAccelOption(id) {
   const effectiveGpuMode = $('#new-instance-form').gpuMode.value || img.gpuMode;
   if (effectiveGpuMode !== 'host') {
     setHwAccel(id, { enabled: false, text: t(`new.${id}NeedsHost`), tone: 'muted' });
-    if (id === 'venus3d') venus3dLastCheck = null;
+    if (id === 'gl-nvidia') glNvidiaLastCheck = null;
     return;
   }
   // setHwAccel's "Checking..." step below unconditionally sets checked=false (enabled=false
-  // clears it) -- captured here, before that happens, so venus3d's own warn-vs-ok text can
+  // clears it) -- captured here, before that happens, so gl-nvidia's own warn-vs-ok text can
   // still tell whether the user had it ticked.
   const wasChecked = hwAccelElements(id).chk.checked;
   setHwAccel(id, { enabled: false, text: t(`new.${id}Checking`), tone: 'muted' });
@@ -4539,12 +4533,12 @@ async function refreshHwAccelOption(id) {
     if (imagesById[$('#image-select').value] !== img) return; // another image was chosen meanwhile
     if (m.hostCompatible === false) {
       setHwAccel(id, { enabled: false, text: t(`new.${id}NoHost`, { reason: m.hostIncompatibilityReason }), tone: 'warn-text' });
-      if (id === 'venus3d') venus3dLastCheck = null;
-    } else if (id === 'venus3d') {
+      if (id === 'gl-nvidia') glNvidiaLastCheck = null;
+    } else if (id === 'gl-nvidia') {
       setHwAccel(id, { enabled: true, text: '', tone: 'muted' });
       hwAccelElements(id).chk.checked = wasChecked;
-      venus3dLastCheck = m;
-      updateVenus3dStatus();
+      glNvidiaLastCheck = m;
+      updateGlNvidiaStatus();
     } else {
       setHwAccel(id, { enabled: true, text: t(`new.${id}Ok`, { vendor: m.hostGpuVendor || '?' }), tone: 'ok-text' });
     }
@@ -4552,22 +4546,22 @@ async function refreshHwAccelOption(id) {
     setHwAccel(id, { enabled: false, text: t('common.error', { msg: e.message }), tone: 'fail-text' });
   }
 }
-// Cache of the last successful /modules/venus3d check in this dialog session (null once gpuMode
+// Cache of the last successful /modules/gl-nvidia check in this dialog session (null once gpuMode
 // leaves host, or the host isn't NVIDIA) -- lets the checkbox's own change listener redraw the
 // warn-vs-ok status text instantly, without a round trip through the function above, which would
 // otherwise fight the very click that triggered it (its "Checking..." step force-unchecks the
 // box, same as hwdec/hwenc; see wasChecked above for why that matters here).
-let venus3dLastCheck = null;
-function updateVenus3dStatus() {
-  if (!venus3dLastCheck) return;
-  const { chk, status } = hwAccelElements('venus3d');
+let glNvidiaLastCheck = null;
+function updateGlNvidiaStatus() {
+  if (!glNvidiaLastCheck) return;
+  const { chk, status } = hwAccelElements('gl-nvidia');
   status.hidden = false;
   if (chk.checked) {
     status.className = 'ok-text';
-    status.textContent = t('new.venus3dOk', { vendor: venus3dLastCheck.hostGpuVendor || '?' });
+    status.textContent = t('new.gl-nvidiaOk', { vendor: glNvidiaLastCheck.hostGpuVendor || '?' });
   } else {
     status.className = 'fail-text';
-    status.textContent = t('new.venus3dRecommendedWarn');
+    status.textContent = t('new.gl-nvidiaRecommendedWarn');
   }
 }
 // Encode is a single select (none/hwenc/nvenc), not a checkbox like hwdec: hwenc and nvenc are
@@ -4658,22 +4652,15 @@ async function refreshEncodeOption() {
     isStale: () => imagesById[$('#image-select').value] !== img,
   });
 }
-// nvenc + venus3d together is a known-broken combination (01/11/2026: crashed the Android
-// guest's own system_server under load, root cause not yet found) -- not blocked (an instance
-// dedicated to diagnosing it is a legitimate reason to pick it anyway, same reasoning as the
-// venus3d-without-host warning), just flagged loudly whenever both are selected together.
-function refreshNvencVenus3dWarn() {
-  const warn = $('#nvenc-venus3d-warn');
-  warn.hidden = !($('#select-encode').value === 'nvenc' && $('#chk-venus3d').checked);
-}
+// Unlike venus3d, gl-nvidia + nvenc together is NOT a known-broken combination -- the GL path is
+// validated end to end (SuperTuxKart clean on an RTX 4060), so there is no "do not pick both"
+// warning here (venus3d's own one was 01/11/2026, specific to that module crashing under load).
 async function refreshHwencOption() {
-  await Promise.all([refreshEncodeOption(), refreshHwAccelOption('hwdec'), refreshHwAccelOption('venus3d')]);
-  refreshNvencVenus3dWarn();
+  await Promise.all([refreshEncodeOption(), refreshHwAccelOption('hwdec'), refreshHwAccelOption('gl-nvidia')]);
 }
 $('#image-select').addEventListener('change', refreshHwencOption);
 $('#new-instance-form').gpuMode.addEventListener('change', refreshHwencOption);
-$('#chk-venus3d').addEventListener('change', () => { updateVenus3dStatus(); refreshNvencVenus3dWarn(); });
-$('#select-encode').addEventListener('change', refreshNvencVenus3dWarn);
+$('#chk-gl-nvidia').addEventListener('change', updateGlNvidiaStatus);
 
 // Checked ids survive a re-render of #user-modules-list (see loadUserModules below) -- cleared
 // only when a creation actually succeeds (createInstance's success path), not on every dialog
@@ -4748,8 +4735,7 @@ $('#btn-new-instance').addEventListener('click', async () => {
   $('#chk-aurora-store').checked = false;
   $('#select-encode').value = '';
   $('#chk-hwdec').checked = false;
-  $('#chk-venus3d').checked = false;
-  venus3dNudged = false;
+  $('#chk-gl-nvidia').checked = false;
   $('#chk-wifi-interno').checked = false;
   resetGappsStatus();
   dialog.showModal();
@@ -4798,7 +4784,7 @@ $('#new-instance-form').addEventListener('submit', async (e) => {
   const modules = [];
   if (form.encode.value) modules.push(form.encode.value);
   if (form.hwdec.checked) modules.push('hwdec');
-  if (form.venus3d.checked) modules.push('venus3d');
+  if (form['gl-nvidia'].checked) modules.push('gl-nvidia');
   if (form.gapps.checked) modules.push('gapps');
   if (form.arm.checked) modules.push('arm-translation');
   if (form.auroraStore.checked) modules.push('aurora-store');

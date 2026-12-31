@@ -42,7 +42,7 @@ function defaultModuleIdsForImage(img) {
 // requiredModuleIdsForImage above) for apps that do not work at all without it, but any OTHER
 // image can also have it opted into per instance (e.g. to test a WiFi-dependent app on an image
 // that does not declare it by default) -- same dual pattern as gapps/hasGapps.
-const OPTIONAL_PER_INSTANCE = ['gapps', 'hwenc', 'hwdec', 'nvenc', 'venus3d', 'arm-translation', 'cifi', 'wifi-interno', 'wifi-interno-virtwifi', 'aurora-store'];
+const OPTIONAL_PER_INSTANCE = ['gapps', 'hwenc', 'hwdec', 'nvenc', 'venus3d', 'gl-nvidia', 'arm-translation', 'cifi', 'wifi-interno', 'wifi-interno-virtwifi', 'aurora-store'];
 
 // The modules of an instance: what the image is bound to, plus the optional ones.
 //  - `requested` omitted (undefined/null): the image's defaults (hwenc if it supports it).
@@ -64,11 +64,11 @@ function requiredModuleIds(img, requested) {
         { httpStatus: 400 },
       );
     }
-    // venus3d (real 3D rendering) shares this same single per-image capability flag rather than
-    // getting its own in images.json, which only ever lists one image today -- a second flag
-    // for a catalog of one would be a premature split; revisit if a second image's hardware
-    // acceleration support genuinely diverges from its video encode/decode support.
-    if ((id === 'hwenc' || id === 'hwdec' || id === 'nvenc' || id === 'venus3d') && !img.hwEncCapable) {
+    // venus3d and gl-nvidia (real 3D rendering) share this same single per-image capability flag
+    // rather than getting their own in images.json, which only ever lists one image today -- a
+    // second flag for a catalog of one would be a premature split; revisit if a second image's
+    // hardware acceleration support genuinely diverges from its video encode/decode support.
+    if ((id === 'hwenc' || id === 'hwdec' || id === 'nvenc' || id === 'venus3d' || id === 'gl-nvidia') && !img.hwEncCapable) {
       throw Object.assign(new Error(`image "${img.id}" does not support hardware video acceleration (${id})`), { httpStatus: 400 });
     }
     if (!ids.includes(id)) ids.push(id);
@@ -125,6 +125,20 @@ async function check(img, requested) {
         ok: false,
         httpStatus: 409,
         error: `Module "${manifest.nombre}" needs ${needs.map((d) => `"${d}"`).join(', ')} on the same instance.`,
+      };
+    }
+
+    // #10: the opposite of requiereModulos -- modules that CANNOT share an instance with this one.
+    // gl-nvidia and venus3d are mutually exclusive: both drive gpuMode=host and both bind the host
+    // daemon socket onto the same guest path (/vendor/venus.sock), so enabling both would collide.
+    // Declared one-sided (only on gl-nvidia's manifest) -- the check fires whenever both are in the
+    // required set regardless of which declares it, so venus3d's own contract needs no bump.
+    const conflicts = (manifest.compatibleCon.conflictaCon || []).filter((other) => requiredIds.includes(other));
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        error: `Module "${manifest.nombre}" cannot be used together with ${conflicts.map((d) => `"${d}"`).join(', ')} on the same instance.`,
       };
     }
 

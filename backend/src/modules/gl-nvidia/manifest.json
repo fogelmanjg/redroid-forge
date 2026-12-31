@@ -1,0 +1,57 @@
+{
+  "id": "gl-nvidia",
+  "nombre": "Real 3D acceleration (NVIDIA, GL/virgl)",
+  "esTerceroNoLibre": false,
+  "descripcion": "Real GPU-accelerated 3D rendering on NVIDIA hosts via the GL / virgl / vtest path -- the maintained successor to the venus3d (Venus/Vulkan) module. gpuMode=host never boots on NVIDIA natively (Mesa's GBM has no driver-table entry for NVIDIA's proprietary stack) -- this module routes the guest's OpenGL (Mesa virgl Gallium driver, mesa.gallium.driver=virpipe) over a unix socket to a host-side virgl_test_server (virglrenderer + the dma-buf import + fix B 'sampler-shadow') that speaks to the real NVIDIA driver. Validated end to end on an RTX 4060: clean, uncorrupted 3D (SuperTuxKart), no black screen -- where venus3d stalled on RTX-4060 driver-level bugs. Mutually exclusive with venus3d (both drive gpuMode=host and bind /vendor/venus.sock). See backend/src/modules/gl-nvidia/README.md and redroid-nvidia's docs/GL-NVIDIA.md.",
+  "queToca": [
+    "copies the Mesa virgl GL guest driver into the instance's /vendor BEFORE the first start (like hwenc/hwdec/nvenc/venus3d): libEGL_mesa.so / libGLESv2_mesa.so / libGLESv1_CM_mesa.so (the Android Mesa EGL/GLES implementation) and libgallium_dri.so (the megadriver that carries the virgl Gallium driver), plus libdrm.so -- 2 architectures (lib64 + lib)",
+    "replaces the stock /vendor/lib(64)/hw/gralloc.cros.so with a build of the same minigbm source that statically links the NVIDIA backend behind the legacy HAL_MODULE_INFO_SYM entry point gralloc needs -- keeps the original alongside it (.orig). Same gralloc as venus3d: the GL path and the Venus path share minigbm's nvidia_venus.c for buffer allocation (VCMD_RESOURCE_ALLOC_GPU / VCMD_SYNC_EXPORT_SYNC_FILE over vtest)",
+    "on Android 15 also ships libminigbm_gralloc.so (the split cros_gralloc backend the HAL shim dlopen()s) and libdmabufheap.so (its own dependency) -- same split-build gap venus3dService.js documents",
+    "adds the boot flag androidboot.redroid_gpu_node=/dev/dri/renderD128 and requires gpuMode=host",
+    "patches /vendor/bin/gpu_config.sh with an 'nvidia-drm' case: ro.hardware.egl=mesa, ro.hardware.gralloc=cros, debug.renderengine.backend=skiaglthreaded (SurfaceFlinger's RenderEngine on the Skia GL backend, NOT Vulkan) -- and makes gpu_setup_host's own gralloc line conditional so it does not clobber cros back to gbm",
+    "adds /vendor/etc/init/gl-nvidia-props.rc (on early-boot): mesa.gallium.driver=virpipe (virgl over vtest), mesa.vtest.socket.name=/vendor/venus.sock, mesa.android.no.kms.swrast=1 (never fall back to software), debug.renderengine.backend=skiaglthreaded",
+    "patches surfaceflinger.rc and the legacy graphics.allocator@2.0 service .rc with setenv VTEST_SOCKET_NAME /vendor/venus.sock (the same shared minigbm/vtest consumers venus3dService.js patches) -- no VN_DEBUG (that is Venus-only)",
+    "no stage 6 (no mediaserver restart -- this is a graphics driver, not a Codec2 service)",
+    "requires a process of its own on the HOST, outside any container -- a patched virgl_test_server run with --multi-clients --use-egl-surfaceless --rendernode /dev/dri/renderD128 --socket-path <REDROID_FORGE_NVENC_DIR>/virgl-gl.sock; install it as the systemd unit documented in backend/native/gl-nvidia-daemon/ before enabling this module",
+    "performance note (not correctness): fix B costs ~2 CPU copies per shadowed buffer per frame (upload + a blocking glReadPixels copyback) -- bounded per instance, but the blocking copyback serializes GPU->CPU, so the aggregate cost across many instances on one GPU/daemon is the real scaling ceiling. Improvement ladder in redroid-nvidia's docs/GL-NVIDIA.md (dirty-skip, async PBO, guest-tiled, all-in-GPU)"
+  ],
+  "compatibleCon": {
+    "androidVersion": [
+      15
+    ],
+    "gpuMode": [
+      "host"
+    ],
+    "hostGpuVendor": [
+      "nvidia"
+    ],
+    "conflictaCon": [
+      "venus3d"
+    ]
+  },
+  "etapa": [
+    3,
+    4,
+    5
+  ],
+  "entry": "./integrate.js",
+  "version": 1,
+  "i18n": {
+    "es": {
+      "nombre": "Aceleracion 3D real (NVIDIA, GL/virgl)",
+      "descripcion": "Renderizado 3D real por hardware en hosts NVIDIA por el camino GL / virgl / vtest -- el sucesor mantenido del modulo venus3d (Venus/Vulkan). gpuMode=host nunca bootea nativamente en NVIDIA (el GBM de Mesa no tiene tabla de drivers para el stack propietario de NVIDIA) -- este modulo enruta el OpenGL del guest (driver Gallium virgl de Mesa, mesa.gallium.driver=virpipe) por un socket unix hacia un virgl_test_server propio en el host (virglrenderer + import de dma-buf + fix B 'sampler-shadow') que habla con el driver real de NVIDIA. Validado de punta a punta en una RTX 4060: 3D limpio, sin corrupcion (SuperTuxKart), sin pantalla negra -- donde venus3d se trababa por bugs del driver de la RTX 4060. Mutuamente excluyente con venus3d (ambos usan gpuMode=host y montan /vendor/venus.sock). Ver backend/src/modules/gl-nvidia/README.md y docs/GL-NVIDIA.md de redroid-nvidia.",
+      "queToca": [
+        "copia el driver GL virgl de Mesa dentro del /vendor de la instancia ANTES del primer arranque (como hwenc/hwdec/nvenc/venus3d): libEGL_mesa.so / libGLESv2_mesa.so / libGLESv1_CM_mesa.so (la implementacion EGL/GLES de Mesa para Android) y libgallium_dri.so (el megadriver que lleva el driver Gallium virgl), mas libdrm.so -- 2 arquitecturas (lib64 + lib)",
+        "reemplaza el /vendor/lib(64)/hw/gralloc.cros.so original por un build del mismo minigbm que linkea estatico el backend NVIDIA detras del punto de entrada legacy HAL_MODULE_INFO_SYM -- guarda el original al lado (.orig). Mismo gralloc que venus3d: el camino GL y el Venus comparten el nvidia_venus.c de minigbm para asignar buffers (VCMD_RESOURCE_ALLOC_GPU / VCMD_SYNC_EXPORT_SYNC_FILE sobre vtest)",
+        "en Android 15 tambien copia libminigbm_gralloc.so (el backend cros_gralloc separado que el shim HAL dlopen()ea) y libdmabufheap.so (su dependencia) -- el mismo gap de build separado que documenta venus3dService.js",
+        "agrega el boot flag androidboot.redroid_gpu_node=/dev/dri/renderD128 y requiere gpuMode=host",
+        "parchea /vendor/bin/gpu_config.sh con un caso 'nvidia-drm': ro.hardware.egl=mesa, ro.hardware.gralloc=cros, debug.renderengine.backend=skiaglthreaded (el RenderEngine de SurfaceFlinger en el backend Skia GL, NO Vulkan) -- y hace condicional la linea de gralloc de gpu_setup_host para que no pise cros de vuelta a gbm",
+        "agrega /vendor/etc/init/gl-nvidia-props.rc (on early-boot): mesa.gallium.driver=virpipe (virgl sobre vtest), mesa.vtest.socket.name=/vendor/venus.sock, mesa.android.no.kms.swrast=1 (nunca caer a software), debug.renderengine.backend=skiaglthreaded",
+        "parchea surfaceflinger.rc y el .rc del servicio legacy graphics.allocator@2.0 con setenv VTEST_SOCKET_NAME /vendor/venus.sock (los mismos consumidores minigbm/vtest compartidos que parchea venus3dService.js) -- sin VN_DEBUG (eso es solo de Venus)",
+        "sin etapa 6 (no hace falta reiniciar mediaserver -- esto es un driver grafico, no un servicio Codec2)",
+        "requiere un proceso propio en el HOST, fuera de cualquier contenedor -- un virgl_test_server parcheado corriendo con --multi-clients --use-egl-surfaceless --rendernode /dev/dri/renderD128 --socket-path <REDROID_FORGE_NVENC_DIR>/virgl-gl.sock; instalarlo como el servicio systemd documentado en backend/native/gl-nvidia-daemon/ antes de activar este modulo",
+        "nota de rendimiento (no de correccion): fix B cuesta ~2 copias de CPU por buffer sombreado por frame (upload + un copyback glReadPixels bloqueante) -- acotado por instancia, pero el copyback bloqueante serializa GPU->CPU, asi que el costo agregado entre muchas instancias en una GPU/daemon es el techo real de escalado. Escalera de mejoras en docs/GL-NVIDIA.md de redroid-nvidia (dirty-skip, PBO async, guest-tiled, todo-en-GPU)"
+      ]
+    }
+  }
+}
