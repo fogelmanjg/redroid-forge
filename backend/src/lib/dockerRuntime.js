@@ -113,9 +113,29 @@ function consumeExpectedStart(containerId) {
   return false;
 }
 
+// When a start fails because a port could not be published (its address was not up yet, on a host
+// reboot), Docker also takes the container off its network, and every later start succeeds with no
+// network at all: Android runs, but nothing gets in or out. Found on a real reboot, 31/12/2026.
+// -> true if it had to be put back.
+async function restoreNetwork(container, dockerApi = docker) {
+  try {
+    const info = await container.inspect();
+    const mode = info.HostConfig?.NetworkMode || 'bridge';
+    const lost = Object.keys(info.NetworkSettings?.Networks || {}).length === 0;
+    if (!lost || /^(host|none|container:.*)$/.test(mode)) return false;
+    await dockerApi.getNetwork(mode === 'default' ? 'bridge' : mode).connect({ Container: info.Id });
+    console.log(`[dockerRuntime] ${info.Name} had lost its network: connected to it again`);
+    return true;
+  } catch (e) {
+    console.warn(`[dockerRuntime] could not check the network of a container before starting it: ${e.message}`);
+    return false;
+  }
+}
+
 async function start(containerId) {
   expectStart(containerId);
   try {
+    await restoreNetwork(docker.getContainer(containerId));
     await docker.getContainer(containerId).start();
   } catch (e) {
     // Either way no 'start' event will follow, so the expectation must not linger: a leftover
@@ -166,6 +186,7 @@ async function restartContainer(container, { onForced } = {}) {
 async function restart(containerId) {
   expectStart(containerId);
   try {
+    await restoreNetwork(docker.getContainer(containerId));
     return await restartContainer(docker.getContainer(containerId), {
       onForced: (e) => console.warn(
         `[dockerRuntime] forced restart of ${containerId} (Android unresponsive); the container is back up. ` +
@@ -351,7 +372,7 @@ async function runEphemeral(image, cmd, binds, timeoutMs = 30000) {
 }
 
 module.exports = {
-  docker, listLocalImageTags, create, start, stop, restart, restartContainer, remove, removeVolume, rename,
+  docker, listLocalImageTags, create, start, stop, restart, restartContainer, restoreNetwork, remove, removeVolume, rename,
   inspect, inspectVolume, getImageDigest, getPid, getBridgeIp, exec, runEphemeral,
   readLogs, readFile, writeFile, updateResources, expectStart, consumeExpectedStart,
 };

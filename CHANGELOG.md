@@ -28,6 +28,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Fixed
+
+- **After a host reboot, an instance published on a Tailscale or VPN address could come back with no network at
+  all**: Android running, but no internet and no ADB. When the address is not up yet Docker fails to start the
+  instance and also takes its network away, and the forge started it again like that. Now it is put back before
+  every start or restart.
+
 ## [1.7.0-rc.4] - 2026-12-31
 
 > **On NVIDIA, run `scripts/setup-modules.sh nvidia` again after updating**, and recreate the instances that use `nvenc`.
