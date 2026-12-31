@@ -26,7 +26,13 @@ const execFileAsync = promisify(execFile);
 // that exact username and folder layout, and gave a confusing "artifact is missing" error
 // (pointing at a path that was never meant to exist) on every other host. See installFiles()
 // below for the explicit "not configured at all" error this now produces instead.
-const ARTIFACTS_DIR = process.env.REDROID_HWENC_ARTIFACTS_DIR || null;
+// The artifact this feeds (the Codec2 VA-API component built by redroid-hwenc) serves BOTH encode
+// (hwenc) and decode (hwdec), so the canonical env var is the vendor-neutral
+// REDROID_CODEC2_ARTIFACTS_DIR (see docs/HW-MEDIA-TOPOLOGY.md). REDROID_HWENC_ARTIFACTS_DIR is kept
+// as a back-compat alias so existing deployments (prod) keep working unchanged.
+const ARTIFACTS_DIR = process.env.REDROID_CODEC2_ARTIFACTS_DIR
+  || process.env.REDROID_HWENC_ARTIFACTS_DIR
+  || null;
 
 // Codec2 HAL variant: the AIDL HAL (media/codec2/hal/aidl) does not exist before Android 14 --
 // confirmed directly against AOSP source at android-11/12/13's tags, where only
@@ -267,7 +273,7 @@ async function patchMediaCodecsXml(containerId, ctx = {}, flags = {}) {
 
 async function copyIntoContainer(containerId, srcPath, destRelPath) {
   if (!fs.existsSync(srcPath)) {
-    throw new Error(`Artifact ${srcPath} is missing -- is REDROID_HWENC_ARTIFACTS_DIR (${ARTIFACTS_DIR}) the right one?`);
+    throw new Error(`Artifact ${srcPath} is missing -- is REDROID_CODEC2_ARTIFACTS_DIR (${ARTIFACTS_DIR}) the right one?`);
   }
   // srcPath is never touched -- chown/chmod act on a temporary copy, never on the
   // ARTIFACTS_DIR tree itself (doing that broke an incremental AOSP build once, live).
@@ -291,7 +297,7 @@ async function copyIntoContainer(containerId, srcPath, destRelPath) {
 // same files.
 async function installFiles(containerId, androidVersion) {
   if (!ARTIFACTS_DIR) {
-    throw new Error('REDROID_HWENC_ARTIFACTS_DIR is not set -- hwenc/hwdec need a local folder with the '
+    throw new Error('REDROID_CODEC2_ARTIFACTS_DIR is not set -- hwenc/hwdec need a local folder with the '
       + 'AOSP-built Codec2 VA-API artifacts (see backend/src/modules/hwenc/README.md, "Pending"), and there '
       + 'is no default to fall back to.');
   }
@@ -321,7 +327,7 @@ async function installFiles(containerId, androidVersion) {
 // destination instead of assuming /vendor.
 async function copyFileToAbsPath(containerId, srcPath, destAbsPath) {
   if (!fs.existsSync(srcPath)) {
-    throw new Error(`Artifact ${srcPath} is missing -- is REDROID_HWENC_ARTIFACTS_DIR (${ARTIFACTS_DIR}) the right one?`);
+    throw new Error(`Artifact ${srcPath} is missing -- is REDROID_CODEC2_ARTIFACTS_DIR (${ARTIFACTS_DIR}) the right one?`);
   }
   const tmpPath = path.join(os.tmpdir(), `hwenc-${containerId.slice(0, 12)}-${path.basename(destAbsPath)}`);
   fs.copyFileSync(srcPath, tmpPath);
@@ -354,7 +360,7 @@ const APEX_SWCODEC_LIBION_STAGE = '/data/local/tmp/codec2service-libion-fix.so';
 
 async function installIonDmaHeapFix(containerId, androidVersion) {
   if (!ARTIFACTS_DIR) {
-    throw new Error('REDROID_HWENC_ARTIFACTS_DIR is not set -- hwenc/hwdec need a local folder with the '
+    throw new Error('REDROID_CODEC2_ARTIFACTS_DIR is not set -- hwenc/hwdec need a local folder with the '
       + 'AOSP-built Codec2 VA-API artifacts (see backend/src/modules/hwenc/README.md, "Pending"), and there '
       + 'is no default to fall back to.');
   }

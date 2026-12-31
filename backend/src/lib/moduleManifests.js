@@ -74,6 +74,23 @@ function validateManifest(m, sourceLabel) {
     errors.push('"version" must be an integer >= 1');
   }
 
+  // labelByVendor (optional, see docs/HW-MEDIA-TOPOLOGY.md): per-host-GPU-vendor overrides of the
+  // display name/i18n, so one module can read as "nvdec" on NVIDIA and "hwdec" on AMD/Intel without
+  // being a different module. routes/modules.js applies it; here just shape-check it.
+  if (m.labelByVendor !== undefined) {
+    if (typeof m.labelByVendor !== 'object' || m.labelByVendor === null || Array.isArray(m.labelByVendor)) {
+      errors.push('"labelByVendor" must be an object keyed by GPU vendor');
+    } else {
+      for (const [vendor, label] of Object.entries(m.labelByVendor)) {
+        if (typeof label !== 'object' || label === null) {
+          errors.push(`"labelByVendor.${vendor}" must be an object`);
+        } else if (label.nombre !== undefined && !isNonEmptyString(label.nombre)) {
+          errors.push(`"labelByVendor.${vendor}.nombre" must be a non-empty string`);
+        }
+      }
+    }
+  }
+
   // Stage 7 (see moduleRunner.js) is the periodic-watchdog hook, the only stage
   // that keeps running for the whole life of the instance instead of once at a
   // lifecycle point -- it needs its own interval, there is nothing sensible to

@@ -238,7 +238,7 @@ async function checkHwAccel() {
   if (!hwAccel.encodeSupported(vendor)) {
     return {
       status: anyNeedsHwEnc ? 'warn' : 'ok',
-      detail: `GPU detected: ${vendor}. hwenc's VA-API daemon (encode) only supports AMD/Intel -- on NVIDIA, use the separate "nvenc" module instead (see the "HW acceleration (nvenc, NVIDIA)" check below). Instances with gpuMode=soft images or without hwEncCapable are not affected.`,
+      detail: `GPU detected: ${vendor}. hwenc's VA-API daemon (encode) only supports AMD/Intel -- on NVIDIA, use the separate "nvenc" module for encode instead (see the "HW acceleration (nvenc, NVIDIA)" check below). This is about ENCODE only: hardware video DECODE (the "hwdec" module, shown as "nvdec" on NVIDIA) does work on NVIDIA through nvidia-vaapi-driver/NVDEC. Instances with gpuMode=soft images or without hwEncCapable are not affected.`,
     };
   }
 

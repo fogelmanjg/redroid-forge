@@ -44,6 +44,24 @@ async function withStatus(manifest, imageId, hostGpuVendor) {
       : `this host has a "${hostGpuVendor || 'undetected'}" GPU (compatible with: ${vendors.join(', ')})`;
   }
 
+  // Vendor-adaptive label (see docs/HW-MEDIA-TOPOLOGY.md): one module, named for the host it
+  // runs on. hwdec is a single VA-API Codec2 decode module, but on NVIDIA it goes through NVDEC
+  // (nvidia-vaapi-driver), so it reads as "nvdec" there -- the intuitive counterpart of nvenc --
+  // and as "hwdec (VA-API)" on AMD/Intel. The module id, contract and gate are unchanged; only the
+  // display name/i18n shown for this host are swapped. Driven by the manifest's labelByVendor, so
+  // it stays data, not a hardcoded module-id special case here.
+  const vendorLabel = manifest.labelByVendor && hostGpuVendor ? manifest.labelByVendor[hostGpuVendor] : null;
+  if (vendorLabel) {
+    if (vendorLabel.nombre) out.nombre = vendorLabel.nombre;
+    if (vendorLabel.descripcion) out.descripcion = vendorLabel.descripcion;
+    if (vendorLabel.i18n) {
+      out.i18n = { ...(out.i18n || {}) };
+      for (const [lang, fields] of Object.entries(vendorLabel.i18n)) {
+        out.i18n[lang] = { ...(out.i18n[lang] || {}), ...fields };
+      }
+    }
+  }
+
   // hwenc-specific: which encode backend is actually active on the shared VA-API daemon, and
   // whether it is a combination this project found risky on this host's own GPU (see
   // hwAccel.encodeBackendRisk's own comment -- symmetric: ffmpeg on Polaris, legacy on Intel).

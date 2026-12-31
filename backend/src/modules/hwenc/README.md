@@ -58,7 +58,7 @@ Node/Alpine image can do.
 
 ## Pending
 
-- `REDROID_HWENC_ARTIFACTS_DIR` today points to a local AOSP build folder (`~/aosp-out-redroid15/...`) —
+- `REDROID_CODEC2_ARTIFACTS_DIR` (canonical; `REDROID_HWENC_ARTIFACTS_DIR` is a back-compat alias, see `docs/HW-MEDIA-TOPOLOGY.md`) today points to a local AOSP build folder (`~/aosp-out-redroid15/...`) —
   when `redroid-hwenc` publishes a release, this module should download it from there.
 - `integrate.js` uses the `docker` CLI through `child_process`; the backend's image installs `docker-cli` for
   exactly that reason (see the `Dockerfile`). Porting to `dockerode`'s `putArchive()` (with uid/gid=0 in the

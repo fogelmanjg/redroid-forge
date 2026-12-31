@@ -30,6 +30,16 @@
   ],
   "entry": "./integrate.js",
   "version": 1,
+  "labelByVendor": {
+    "nvidia": {
+      "nombre": "Hardware video decode (NVDEC, NVIDIA)",
+      "i18n": {
+        "es": {
+          "nombre": "Decode de video por hardware (NVDEC, NVIDIA)"
+        }
+      }
+    }
+  },
   "i18n": {
     "es": {
       "nombre": "Decode de video por hardware (VA-API / NVDEC)",

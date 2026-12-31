@@ -46,9 +46,11 @@ services:
       - REDROID_FORGE_BIND_HOST=${REDROID_FORGE_BIND_HOST:-127.0.0.1}
       - ADB_PORT_START=${ADB_PORT_START:-5555}
       - ADB_PORT_END=${ADB_PORT_END:-5595}
-      # Only needed to really validate/use the hwenc module (see
-      # backend/src/modules/hwenc/integrate.js) -- empty by default so as not to
-      # demand this AOSP tree from anyone who brings up redroid-forge.
+      # The Codec2 VA-API component (redroid-hwenc) that BOTH hwenc (encode) and hwdec (decode)
+      # use -- empty by default so as not to demand this AOSP tree from anyone who brings up
+      # redroid-forge. REDROID_CODEC2_ARTIFACTS_DIR is the canonical, vendor-neutral name (see
+      # docs/HW-MEDIA-TOPOLOGY.md); REDROID_HWENC_ARTIFACTS_DIR is kept as a back-compat alias.
+      - REDROID_CODEC2_ARTIFACTS_DIR=${REDROID_CODEC2_ARTIFACTS_DIR:-}
       - REDROID_HWENC_ARTIFACTS_DIR=${REDROID_HWENC_ARTIFACTS_DIR:-}
       # Only needed to really validate/use the "nvenc" module (see
       # backend/src/modules/nvenc/integrate.js) -- empty by default, same reasoning as
@@ -166,10 +168,12 @@ services:
       # sibling containers visible at all, and every refresh tick silently no-ops).
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
       - ./backend/data:/app/backend/data
-      # Optional bind (same source and destination path, integrate.js resolves
-      # paths relative to REDROID_HWENC_ARTIFACTS_DIR above) -- if the
-      # variable is not set, it mounts /dev/null:/dev/null (a harmless no-op) instead
-      # of breaking `docker compose up` for whoever does not have this tree.
+      # Optional bind (same source and destination path, codec2Service.js resolves paths relative
+      # to REDROID_CODEC2_ARTIFACTS_DIR / its REDROID_HWENC_ARTIFACTS_DIR alias above) -- if the
+      # variable is not set, it mounts /dev/null:/dev/null (a harmless no-op) instead of breaking
+      # `docker compose up` for whoever does not have this tree. Both names are bound so either can
+      # point at the Codec2 VA-API tree.
+      - ${REDROID_CODEC2_ARTIFACTS_DIR:-/dev/null}:${REDROID_CODEC2_ARTIFACTS_DIR:-/dev/null}:ro
       - ${REDROID_HWENC_ARTIFACTS_DIR:-/dev/null}:${REDROID_HWENC_ARTIFACTS_DIR:-/dev/null}:ro
       # Same trick, for the nvenc module's own AOSP-built artifacts.
       - ${REDROID_NVENC_ARTIFACTS_DIR:-/dev/null}:${REDROID_NVENC_ARTIFACTS_DIR:-/dev/null}:ro
