@@ -28,6 +28,43 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+## [1.7.0-rc.1] - 2026-12-30
+
+Real 3D hardware acceleration on NVIDIA hosts, through OpenGL ES rather than Vulkan: a new
+**gl-nvidia** module makes the guest render with the Mesa **virgl** Gallium driver piped over the
+vtest protocol to a host `virgl_test_server` on the NVIDIA GPU. It is the OpenGL counterpart of the
+`venus3d` (Venus/Vulkan) path and the one that renders cleanly on the tested RTX 4060 -- validated
+end to end on a fresh forge built from this release: SurfaceFlinger reports `Mesa, virgl (NVIDIA
+GeForce RTX 4060) OpenGL ES 3.2`. See `backend/src/modules/gl-nvidia/README.md` and, for the host
+stack, the `redroid-nvidia` repository (`docs/GL-NVIDIA.md`).
+
+> **Lineage note -- read before upgrading from a 1.6.x install.** This `1.7.x` line is deliberately
+> cut from `1.2.0` + NVIDIA, *not* from the `1.6.26` tip. It does **not** carry the ~160 commits of
+> `1.3`--`1.6.26`, which are mostly the prod unprivileged migration and walled mode. A later pass
+> will sweep that range and bring forward the important **general** fixes that are not specific to
+> unprivileged/walled mode (e.g. the #129 black-screen fix). Until then, do not read `1.7.0` as
+> newer-than-`1.6.26` in capability: it is a separate, privileged-base line that adds NVIDIA 3D.
+
+### Added
+- **gl-nvidia** module (NVIDIA OpenGL ES 3D via Mesa virgl + vtest): injects the Mesa virgl guest
+  driver (`libEGL_mesa`/`libGLESv2_mesa`/`libGLESv1_CM_mesa` + the `libgallium_dri.so` megadriver,
+  including into `lib*/dri/` where Mesa's loader resolves it), switches the guest to the cros/minigbm
+  gralloc, patches `gpu_config.sh` / surfaceflinger / the legacy allocator service, and binds the
+  host `virgl-gl.sock` into the guest. Android 15, `gpuMode=host`, NVIDIA hosts. Needs its guest
+  artifacts under `REDROID_GL_NVIDIA_ARTIFACTS_DIR` (wired in `docker-compose.yml`, off by default
+  like the other hardware modules).
+- Module mutual exclusion: a new `compatibleCon.conflictaCon` manifest field. `gl-nvidia` and
+  `venus3d` cannot be enabled on the same instance (both drive the host GPU through the same guest
+  socket); the gate rejects the pair with a clear 409.
+- A Doctor check, `hw-accel-gl-nvidia`, reporting whether the NVIDIA GPU and the gl-nvidia daemon
+  socket are present.
+
+### Changed
+- The create/configure UI offers `gl-nvidia` as the NVIDIA 3D option; `venus3d` stays available over
+  the API and is preserved on instances that already use it.
+- When a real-3D-on-NVIDIA module (`venus3d` or `gl-nvidia`) is active, the GBM `redroid-gralloc-fix`
+  is no longer auto-added: that fix patches the GBM gralloc, which neither render path loads.
+
 ## [1.2.0] - 2026-12-09
 
 An Events page with the crashes and unexpected app closures of every instance, a view of the apps using
