@@ -56,12 +56,9 @@ const CONTAINER_SPEC_VERSION = 2;
 // Hash of the daemon binary, of the FFmpeg/libva libraries next to it, of its env and of the
 // container shape. NOT the app image id: that changes on every rebuild, and reusing the daemon
 // across rebuilds is the point.
-function fingerprint({ binPath, libPaths = [], env, nvidia = false, readFile = fs.readFileSync, spec = CONTAINER_SPEC_VERSION }) {
+function fingerprint({ binPath, libPaths = [], env, readFile = fs.readFileSync, spec = CONTAINER_SPEC_VERSION }) {
   const h = crypto.createHash('sha256');
   h.update(`spec${spec}\0`);
-  // The NVIDIA runtime changes the container's config (runtime + injected libs/devices), so a
-  // sidecar created without it must not be "reused" once this host wants it, and vice versa.
-  h.update(`nvidia${nvidia ? 1 : 0}\0`);
   h.update(readFile(binPath));
   for (const p of [...libPaths].sort()) {
     h.update(`\0${path.basename(p)}\0`);
@@ -148,21 +145,13 @@ function createSidecar(docker) {
     try { await c.remove({ force: true }); } catch (e) { if (e.statusCode !== 404) throw e; }
   }
 
-  async function create({ name, image, binPath, vaapiRoot, socketPath, env, fp, owner, devices = [], nvidia = false }) {
-    // NVIDIA hardware decode goes through nvidia-vaapi-driver, which needs the /dev/nvidia* nodes AND
-    // the host's NVIDIA userspace (libcuda/libnvcuvid, exact driver version). Those are injected by
-    // the NVIDIA Container Runtime, not by the plain render-node device the AMD/Intel path uses.
-    // Only reached on an NVIDIA host where that runtime exists (the caller checks hasRuntime first).
-    // Still not Privileged / no-new-privileges: the runtime adds exactly the GPU access it needs.
-    const nvidiaEnv = nvidia
-      ? { NVIDIA_VISIBLE_DEVICES: 'all', NVIDIA_DRIVER_CAPABILITIES: 'video,compute,utility' }
-      : {};
+  async function create({ name, image, binPath, vaapiRoot, socketPath, env, fp, owner, devices = [] }) {
     const c = await docker.createContainer({
       name,
       Image: image,
       Entrypoint: [binPath],
       Cmd: [],
-      Env: Object.entries({ ...env, ...nvidiaEnv, REDROID_FORGE_VAAPI_SOCKET: socketPath }).map(([k, v]) => `${k}=${v}`),
+      Env: Object.entries({ ...env, REDROID_FORGE_VAAPI_SOCKET: socketPath }).map(([k, v]) => `${k}=${v}`),
       Labels: {
         [LABEL_ROLE]: ROLE,
         [LABEL_FINGERPRINT]: fp,
@@ -171,10 +160,8 @@ function createSidecar(docker) {
       },
       HostConfig: {
         // Only the GPU render nodes (#61): the daemon opens a render node and nothing else of the
-        // host. No privileges, no capabilities beyond Docker's defaults. On NVIDIA the Container
-        // Runtime adds the /dev/nvidia* nodes and the driver libs on top of this.
+        // host. No privileges, no capabilities beyond Docker's defaults.
         Privileged: false,
-        ...(nvidia ? { Runtime: 'nvidia' } : {}),
         Devices: devices.map((d) => ({ PathOnHost: d, PathInContainer: d, CgroupPermissions: 'rw' })),
         SecurityOpt: ['no-new-privileges:true'],
         Binds: [`${vaapiRoot}:${vaapiRoot}`],
@@ -185,18 +172,6 @@ function createSidecar(docker) {
     });
     await c.start();
     return c.id;
-  }
-
-  // Is a named Docker runtime (e.g. 'nvidia') registered on this host? Used to tell an NVIDIA host
-  // that can do VA-API decode from one that is missing nvidia-container-toolkit, so the failure is a
-  // clear message instead of an opaque createContainer error.
-  async function hasRuntime(name) {
-    try {
-      const info = await docker.info();
-      return Boolean(info && info.Runtimes && info.Runtimes[name]);
-    } catch {
-      return false;
-    }
   }
 
   // Follows the daemon's output into the app's own log (forge.log), as when it was a child.
@@ -215,7 +190,7 @@ function createSidecar(docker) {
     return stream;
   }
 
-  return { inspectByName, selfImage, remove, create, followLogs, hasRuntime };
+  return { inspectByName, selfImage, remove, create, followLogs };
 }
 
 module.exports = {

@@ -296,8 +296,8 @@ function myDaemonEnv() {
   return sidecarLib.daemonEnv(process.env, { REDROID_FORGE_ENCODE_BACKEND: effectiveEncodeBackend() });
 }
 
-function myFingerprint(env = myDaemonEnv(), nvidia = false) {
-  return sidecarLib.fingerprint({ binPath: DAEMON_BIN, libPaths: sidecarLib.daemonLibPaths(), env, nvidia });
+function myFingerprint(env = myDaemonEnv()) {
+  return sidecarLib.fingerprint({ binPath: DAEMON_BIN, libPaths: sidecarLib.daemonLibPaths(), env });
 }
 
 function followSidecarLogs(sinceSec) {
@@ -330,17 +330,9 @@ async function waitForSocket(stillAlive) {
   }
 }
 
-async function createSidecarDaemon(env, fp, nvidia = false) {
+async function createSidecarDaemon(env, fp) {
   if (!fs.existsSync(DAEMON_BIN)) {
     throw new Error(`VA-API daemon binary not found at ${DAEMON_BIN} (it should be built when the image is built, see backend/native/vaapi-daemon/Makefile)`);
-  }
-  // On NVIDIA, hardware decode via nvidia-vaapi-driver needs the NVIDIA Container Runtime (it injects
-  // /dev/nvidia* and the driver's userspace libs). Fail with a clear message if it is not installed,
-  // rather than an opaque createContainer error or a crash-looping daemon.
-  if (nvidia && !(await sidecar().hasRuntime('nvidia'))) {
-    throw new Error('this is an NVIDIA host but Docker has no "nvidia" runtime -- hardware video '
-      + 'decode via VA-API (nvdec) needs nvidia-container-toolkit installed and registered with '
-      + 'Docker (nvidia-ctk runtime configure). Install it, or leave decode off.');
   }
   const image = await sidecar().selfImage(SELF_CONTAINER);
   fs.mkdirSync(VAAPI_ROOT, { recursive: true });
@@ -348,7 +340,7 @@ async function createSidecarDaemon(env, fp, nvidia = false) {
   fs.rmSync(SOCKET_PATH, { force: true });
   await sidecar().create({
     name: SIDECAR_NAME, image, binPath: DAEMON_BIN, vaapiRoot: VAAPI_ROOT, socketPath: SOCKET_PATH,
-    env, fp, owner: SELF_CONTAINER, devices: sidecarLib.gpuDevices(), nvidia,
+    env, fp, owner: SELF_CONTAINER, devices: sidecarLib.gpuDevices(),
   });
   followSidecarLogs(Math.floor(Date.now() / 1000) - 1);
   await waitForSocket(async () => {
@@ -360,10 +352,7 @@ async function createSidecarDaemon(env, fp, nvidia = false) {
 
 async function ensureSidecarDaemon({ force = false } = {}) {
   const env = myDaemonEnv();
-  // NVIDIA hosts need the daemon's container launched through the NVIDIA runtime (see
-  // createSidecarDaemon). This is part of the container's identity, so it feeds the fingerprint too.
-  const nvidia = (await detectGpuVendor().catch(() => 'unknown')) === 'nvidia';
-  const mine = myFingerprint(env, nvidia);
+  const mine = myFingerprint(env);
   const current = await sidecar().inspectByName(SIDECAR_NAME);
   const action = force && current
     ? 'replace'
@@ -388,7 +377,7 @@ async function ensureSidecarDaemon({ force = false } = {}) {
     warn(`replacing the VA-API daemon container ${SIDECAR_NAME} (${current.running ? 'the daemon changed' : 'it was not running'}): open video sessions drop and reconnect`);
     await sidecar().remove(SIDECAR_NAME);
   }
-  await createSidecarDaemon(env, mine, nvidia);
+  await createSidecarDaemon(env, mine);
   sidecarReady = true;
 }
 
