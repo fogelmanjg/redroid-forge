@@ -28,6 +28,14 @@ function memorySwapBytes(memoryMb, swapMb) {
   return limitBytes(memoryMb) + (swapMb || 0) * 1024 * 1024;
 }
 
+// A ceiling on how many tasks (processes + threads) one instance may hold, applied to every instance:
+// a safety net, not a resource policy. An instance whose Android crash-loops makes debuggerd fork
+// crash_dump32 without bound, and the kernel work that causes (OOM-killer scans, expedited RCU on every
+// CPU) is not held back by the instance's cpuset -- one 2-core instance froze a 16-core host until a
+// hard reset (22/12/2026). At the ceiling fork() fails inside the instance and the host stays up.
+// ~2.6x the ~1560 tasks a healthy instance under load was measured to use.
+const PIDS_LIMIT = 4096;
+
 async function create({
   name, image, cmd, binds, adbPort, memoryMb, swapMb, cpusetCpus, bindHosts = ['127.0.0.1'],
 }) {
@@ -44,6 +52,7 @@ async function create({
       // binding the same container port to several host interfaces at once.
       PortBindings: { '5555/tcp': bindHosts.map((HostIp) => ({ HostIp, HostPort: String(adbPort) })) },
       RestartPolicy: { Name: 'unless-stopped' },
+      PidsLimit: PIDS_LIMIT,
       // MemorySwap == Memory (not left to Docker's own default, and not -1/unlimited): a cap
       // with unlimited swap behind it is not really a hard cap -- Android can keep growing
       // past it by swapping instead of ever triggering the cgroup OOM kill, which defeats the

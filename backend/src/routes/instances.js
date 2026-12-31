@@ -346,6 +346,8 @@ router.post('/', async (req, res) => {
     instanceParams.assertSwapHasLimit(resources.memoryMb, resources.swapMb);
     const gpuModeChoice = instanceParams.parseGpuMode(req.body);
     const bindHosts = instanceParams.parseBindHosts(req.body);
+    // #85: lmkd post-kill cooldown, baked into the boot cmdline below. Defaults to 2000ms.
+    const killTimeoutMs = instanceParams.parseKillTimeoutMs(req.body);
     if (!name || !imageId) throw httpError('name and imageId are required', 400);
     // The same pattern the UI enforces: the name ends up in container and volume names.
     if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) {
@@ -414,6 +416,7 @@ router.post('/', async (req, res) => {
       // `--audio-codec=aac` (see CHANGELOG v0.7.1). Made a default here instead of staying
       // module-gated.
       'androidboot.use_redroid_c2=1',
+      `ro.lmk.kill_timeout_ms=${killTimeoutMs}`, // #85, see instanceParams
     ];
 
     // Stage 3 (moduleRunner.js): every required module that declares "etapa"/
@@ -478,6 +481,7 @@ router.post('/', async (req, res) => {
       swapMb: resources.swapMb || 0,
       cpusetCpus: resources.cpusetCpus || null,
       bindHosts,
+      killTimeoutMs,
       // A request with no account behind it (the loopback admin, auth "none") has no id: it used to
       // be stored as [null], and adding an owner later from the UI then failed with '"ownerIds"
       // must be a non-empty array of ids' (1.0.0-rc.3). No owner at all instead -- admins see it.
@@ -903,6 +907,8 @@ router.post('/:id/display', async (req, res) => {
     // instance's OWN current binding (still up at this point) is never flagged as a conflict
     // with itself when the port was not actually changed.
     const adbPort = instanceParams.parseAdbPort(req.body, instance.adbPort);
+    // #85: boot-only (ro.*), so it is changed here and not live. Omitted = keep the current value.
+    const killTimeoutMs = instanceParams.parseKillTimeoutMs(req.body, instance.killTimeoutMs);
     if (adbPort !== instance.adbPort) {
       const portStatus = await portAllocator.portStatus(adbPort, { excludeInstanceId: instance.id });
       if (!portStatus.free) {
@@ -988,6 +994,7 @@ router.post('/:id/display', async (req, res) => {
       `androidboot.redroid_gpu_mode=${img.gpuMode}`,
       // See the sibling cmd array above (the fresh-create path) for why this is here.
       'androidboot.use_redroid_c2=1',
+      `ro.lmk.kill_timeout_ms=${killTimeoutMs}`, // #85, see instanceParams
     ];
     const createReq = await moduleRunner.prepareCreate(requiredModuleIds);
     binds.push(...createReq.binds);
@@ -1029,6 +1036,7 @@ router.post('/:id/display', async (req, res) => {
       display,
       adbPort,
       bindHosts,
+      killTimeoutMs,
       gpuMode: img.gpuMode,
       requiredModuleIds,
       needsHwsimWifi: !!img.needsHwsimWifi || requiredModuleIds.includes('wifi-interno'),
