@@ -32,7 +32,7 @@ sin depender de ninguna otra infraestructura.
 
 ## Qué versión instalar
 
-redroid-forge tiene dos caminos. **Hoy, instalá la 1.7.0-rc.4.** Cuando la 2.0.0 esté lista, se va a recomendar esa.
+redroid-forge tiene dos caminos. **Hoy, instalá la 1.7.0-rc.5.** Cuando la 2.0.0 esté lista, se va a recomendar esa.
 
 | | **1.7: privilegiada** | **2.0: walled (aislada)** |
 |---|---|---|
@@ -45,7 +45,7 @@ redroid-forge tiene dos caminos. **Hoy, instalá la 1.7.0-rc.4.** Cuando la 2.0.
 ```bash
 git clone https://github.com/fogelmanjg/redroid-forge.git
 cd redroid-forge
-git checkout v1.7.0-rc.4
+git checkout v1.7.0-rc.5
 cp .env.example .env   # revisá que PORT esté libre en esta máquina
 docker compose up -d --build
 ```
@@ -223,7 +223,7 @@ agregar ahí cualquier imagen nueva (id, tag Docker, label, `gpuMode`, `needsHws
 ```bash
 git clone https://github.com/fogelmanjg/redroid-forge.git
 cd redroid-forge
-git checkout v1.7.0-rc.4
+git checkout v1.7.0-rc.5
 cp .env.example .env   # revisá que PORT esté libre en este host, ver los comentarios del archivo
 docker compose up -d --build
 ```
