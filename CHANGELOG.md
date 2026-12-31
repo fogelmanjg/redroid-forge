@@ -28,6 +28,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+### Changed
+
+- **"Open access" is now a button on the instance's network line**, next to the addresses it opens, instead of
+  being inside the ⚙ menu.
+
+### Fixed
+
+- The address of an instance that publishes ADB without a knock is shown in red again: the color had no style.
+
+## [1.7.0-rc.5] - 2026-12-31
+
 ### Fixed
 
 - **After a host reboot, an instance published on a Tailscale or VPN address could come back with no network at

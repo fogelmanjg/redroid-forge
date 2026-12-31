@@ -947,6 +947,21 @@ function buildNetworkChip(inst) {
   return chip;
 }
 
+// "Open access" (the port-knock) sits next to the addresses it opens, not in the ⚙ menu: it is used
+// every time someone connects. Only for an instance that requires a knock.
+function buildOpenAccessControl(inst) {
+  if (!(inst.knockRequiredHosts || []).length) return null;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'secondary open-access-btn';
+  btn.textContent = t('instances.knock.toggle');
+  btn.addEventListener('click', () => {
+    openAdbAccessId = openAdbAccessId === inst.id ? null : inst.id;
+    loadInstances({ silent: true });
+  });
+  return btn;
+}
+
 // The one panel for everything that interrupts the instance to apply (recreate: display/gpu
 // mode/hwenc/hwdec/wifi-interno -- restart: device profile). Replaces the four previously
 // separate chip-toggle panels (buildDisplayEditRow/buildCodecEditRow/buildWifiInternoEditRow/
@@ -2558,7 +2573,7 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
         infoLine('instances.info.system', imageChip, buildDeviceProfileChip(inst), buildSupportCell(inst), inst.hasGapps ? androidIdSpan : null),
         infoLine('instances.info.display', buildDisplayChip(inst), buildCodecChips(inst)),
         infoLine('instances.info.resources', buildResourcesChips(inst), buildRestartSuggestedChip(inst), buildAndroidRestartedChip(inst)),
-        infoLine('instances.info.network', buildNetworkChip(inst), buildWifiInternoChip(inst)),
+        infoLine('instances.info.network', buildNetworkChip(inst), buildOpenAccessControl(inst), buildWifiInternoChip(inst)),
         infoLine('instances.info.modules', buildModulesCell(inst)),
       );
 
@@ -2708,18 +2723,6 @@ async function loadInstances({ silent = false, fromCache = false, keepEditRows =
         loadInstances({ silent: true });
       });
       manageItems.push(storageBtn);
-
-      if ((inst.knockRequiredHosts || []).length > 0) {
-        const adbAccessBtn = document.createElement('button');
-        adbAccessBtn.type = 'button';
-        adbAccessBtn.className = 'secondary';
-        adbAccessBtn.textContent = t('instances.knock.toggle');
-        adbAccessBtn.addEventListener('click', () => {
-          openAdbAccessId = openAdbAccessId === inst.id ? null : inst.id;
-          loadInstances({ silent: true });
-        });
-        manageItems.push(adbAccessBtn);
-      }
 
       // Delete goes last in the ⚙ menu, apart from the everyday buttons.
       const deleteHolder = document.createElement('div');

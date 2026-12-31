@@ -255,7 +255,11 @@ header nav { flex: 1; }
   margin: 0.1rem 0;
 }
 .resource-chip:hover { border-color: var(--accent); }
+/* The knock button on the network line: as tall as the chips next to it. */
+.open-access-btn { font-size: 0.8rem; padding: 0.1rem 0.5rem; }
 .resource-chip-warn { border-color: var(--warn); color: var(--warn); }
+.resource-chip-danger { border-color: var(--fail); color: var(--fail); font-weight: 700; }
+.resource-chip-danger::before { content: "\26A0\FE0F"; margin-right: 0.25rem; }
 .modules-cell-chips { display: flex; flex-wrap: wrap; gap: 0.2rem; max-width: 16rem; }
 /* Watchdog modules' on/off chip + its panel (1.0.0-beta.3). */
 .watchdog-chip { cursor: pointer; }
