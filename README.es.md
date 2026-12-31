@@ -19,9 +19,10 @@ sin depender de ninguna otra infraestructura.
 > [`docs/getting-started-milestones.es.md`](docs/getting-started-milestones.es.md) — así siempre
 > sabés a qué capa echarle la culpa cuando algo falla.
 
-> **Versión 1.0** (02/12/2026). Reemplaza a varios proyectos separados: `redroid-manager`,
-> `redroid-hwenc`, `redroid-nvidia`, y las partes de redroid de `jg-dashboard` y `plenum-redroid`,
-> que quedaron retiradas. Para el panorama completo:
+> Reemplaza a `redroid-manager` y a las partes de redroid de `jg-dashboard` y `plenum-redroid`, ya retiradas.
+> Sus módulos de hardware vienen de dos proyectos hermanos, los dos activos:
+> [redroid-hwenc](https://github.com/fogelmanjg/redroid-hwenc) (video en AMD e Intel, decode en todas las marcas) y
+> [redroid-nvidia](https://github.com/fogelmanjg/redroid-nvidia) (3D y video en NVIDIA). Para el panorama completo:
 > - [`docs/REQUIREMENTS.es.md`](docs/REQUIREMENTS.es.md): qué hace y por qué.
 > - [`docs/ARCHITECTURE.es.md`](docs/ARCHITECTURE.es.md): cómo encajan las piezas (imagen base,
 >   módulos, y en qué momento del ciclo de vida de una instancia actúa cada uno).
@@ -36,6 +37,32 @@ sin depender de ninguna otra infraestructura.
 >
 > Lo que sigue está en los issues marcados [After 1.0](https://github.com/fogelmanjg/redroid-forge/milestone/1).
 > Cómo proponer un cambio está en [`CONTRIBUTING.md`](CONTRIBUTING.md) (solo en inglés).
+
+## Qué versión instalar
+
+redroid-forge tiene dos caminos. **Hoy, instalá la 1.7.0-rc.3.** Cuando la 2.0.0 esté lista, se va a recomendar esa.
+
+| | **1.7: privilegiada** | **2.0: walled (aislada)** |
+|---|---|---|
+| **Estado** | ✅ Candidata a versión final, en prueba. Se espera que la rc.3 sea la 1.7.0 | 🚧 En desarrollo (beta) |
+| **Instalación** | Fácil: Docker y un comando | Más compleja: hay más para preparar en el host |
+| **Seguridad** | La forge y sus instancias corren privilegiadas: quien tome control de una puede llegar a root en tu máquina | Pensada para que una instancia no pueda llegar a root en tu máquina |
+| **3D y video en NVIDIA** | ✅ 3D, encode y decode | Todavía no: va a llegar desde la 1.7 |
+| **Sirve para** | Tu propia máquina, con apps en las que confiás | Todo lo demás, cuando esté lista |
+
+```bash
+git clone https://github.com/fogelmanjg/redroid-forge.git
+cd redroid-forge
+git checkout v1.7.0-rc.3
+cp .env.example .env   # revisá que PORT esté libre en esta máquina
+docker compose up -d --build
+```
+
+Después abrí `http://localhost:8080`. Para WiFi falso, video por hardware o NVIDIA, corré antes `scripts/setup-modules.sh`:
+lo explica [el README de la 1.7](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.3/README.md#optional-modules-fake-wifi-hardware-video-and-3d) (en inglés).
+
+Una forge no maneja los dos tipos de instancia, y no hay actualización directa entre la 1.7 y la 2.0, ni desde la 1.6 o
+anteriores. [La guía de migración](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.3/docs/MIGRATING.es.md) dice qué es compatible y cómo mover tus instancias con un backup.
 
 ## Capturas de pantalla
 
@@ -64,7 +91,7 @@ oficial significa validado con evidencia en hardware real, no una garantía.
 | **Arreglos de bugs conocidos de redroid** | ✅ | Aplicados a la copia de la imagen de cada instancia, nunca a la imagen en sí: el crash de gralloc con formatos de 10 bits, el video (YV12) que tiraba Android en AMD, y Android viendo las CPU, la RAM y la presión de memoria del host en vez de las del contenedor. Cada uno se ofrece de vuelta a redroid, ver [`docs/UPSTREAM.md`](docs/UPSTREAM.md) (solo en inglés). |
 | **Encode de video por hardware** | ✅ AMD · Intel | VA-API, validado en hardware real Polaris/Vega/Iris Xe. "Cada instancia usa en hardware todo lo que ofrece la GPU del host" — nada escondido detrás de un tier fijo de capacidad. |
 | **Decode de video por hardware** | ✅ AMD · Intel | H.264/HEVC/VP9/VP8 según lo que realmente soporte la GPU del host (Doctor muestra cuáles). **No recomendado en AMD Polaris al mismo tiempo que hwenc** — inestabilidad de driver conocida cuando corren los dos juntos (ver `docs/ROADMAP.md` Fase 2); encode solo no se ve afectado. |
-| | ✅ NVIDIA | Encode (NVENC) + renderizado 3D (`venus3d`, necesario para que `gpuMode: host` arranque en NVIDIA — ver el README del módulo) validados de punta a punta en hardware real: GTX 1050 Ti limpia, RTX 4060 limpia salvo un artefacto de textura/tiling raro, pasajero y que se resuelve solo en algunos cuadros de pantallas de alto contraste (ver el `DEVLOG.md` de `redroid-nvidia`, entrada del 2026-11-09) — no bloquea el uso real. Decode (VA-API) confirmado bit a bit en la GTX 1050 Ti; todavía no se volvió a correr por separado en la RTX 4060 (ver la tabla de compatibilidad de hardware de `redroid-hwenc`). |
+| | ✅ NVIDIA en la 1.7 · 🚧 en la 2.0 | En la 1.7: 3D (`gl-nvidia`), encode (NVENC) y decode (NVDEC), todo en la misma instancia, probado en una GTX 1050 Ti y una RTX 4060. Esta rama todavía tiene el módulo 3D anterior (`venus3d`), que no es confiable en la RTX 4060. |
 | **Base de combinaciones conocidas** | ✅ | Base firmada, versionada, anti-rollback de qué combinaciones imagen+módulo están realmente validadas. Se chequea sola, se muestra por instancia, nunca bloquea — una combinación no validada igual corre, solo queda marcada "comunidad". |
 | **Módulos opcionales, con consentimiento** | ✅ | Google Apps/Play Store, traducción ARM (apps arm64 en x86), Aurora Store, WiFi falso, device profile spoofing, modo GPU — cada uno detrás de un diálogo de contrato explícito la primera vez que se usa, nunca habilitado en silencio. |
 | | 📝 planeado | Magisk (el manifest existe, falta la integración real). |
@@ -238,6 +265,9 @@ El catálogo de imágenes conocidas vive en [`backend/images.json`](backend/imag
 agregar ahí cualquier imagen nueva (id, tag Docker, label, `gpuMode`, `needsHwsimWifi`).
 
 ## Levantar la app
+
+**Estos pasos son de la 2.0, que está en beta.** Para usar redroid-forge hoy, instalá la 1.7 como muestra
+[Qué versión instalar](#qué-versión-instalar).
 
 ```bash
 git clone https://github.com/fogelmanjg/redroid-forge.git

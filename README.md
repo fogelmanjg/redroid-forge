@@ -18,9 +18,10 @@ without depending on any other infrastructure.
 > [`docs/getting-started-milestones.md`](docs/getting-started-milestones.md) — so you always know
 > which layer to blame when something breaks.
 
-> **Version 1.0** (02/12/2026). It replaces several separate projects with one: `redroid-manager`,
-> `redroid-hwenc`, `redroid-nvidia`, and the redroid parts of `jg-dashboard` and `plenum-redroid`,
-> which are now retired. For the full picture:
+> It replaces `redroid-manager` and the redroid parts of `jg-dashboard` and `plenum-redroid`, now retired.
+> Its hardware modules come from two sibling projects, both active:
+> [redroid-hwenc](https://github.com/fogelmanjg/redroid-hwenc) (video on AMD and Intel, decode on every vendor) and
+> [redroid-nvidia](https://github.com/fogelmanjg/redroid-nvidia) (3D and video on NVIDIA). For the full picture:
 > - [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md): what it does and why.
 > - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): how the pieces fit together (base image,
 >   modules, and when each one acts in an instance's lifecycle).
@@ -34,6 +35,32 @@ without depending on any other infrastructure.
 >
 > What comes next is in the issues marked [After 1.0](https://github.com/fogelmanjg/redroid-forge/milestone/1).
 > How to propose a change is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Which version to install
+
+redroid-forge has two paths. **Today, install 1.7.0-rc.3.** When 2.0.0 is ready, that will be the recommended one.
+
+| | **1.7: privileged** | **2.0: walled** |
+|---|---|---|
+| **Status** | ✅ Release candidate, being tested. rc.3 is expected to become 1.7.0 | 🚧 In development (beta) |
+| **Setup** | Easy: Docker and one command | Harder: more to set up on the host |
+| **Security** | The forge and its instances run privileged: whoever takes over one of them can become root on your machine | Built so that an instance cannot get root on your machine |
+| **3D and video on NVIDIA** | ✅ 3D, encode and decode | Not yet: it will come from 1.7 |
+| **Good for** | Your own machine, with apps you trust | Everything else, once it is ready |
+
+```bash
+git clone https://github.com/fogelmanjg/redroid-forge.git
+cd redroid-forge
+git checkout v1.7.0-rc.3
+cp .env.example .env   # check that PORT is free on this machine
+docker compose up -d --build
+```
+
+Then open `http://localhost:8080`. For fake WiFi, hardware video or NVIDIA, run `scripts/setup-modules.sh` first:
+[the 1.7 README](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.3/README.md#optional-modules-fake-wifi-hardware-video-and-3d) explains it.
+
+One forge does not handle both kinds of instance, and there is no direct update between 1.7 and 2.0, or from 1.6 and
+older. [The migration guide](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.3/docs/MIGRATING.md) says what is compatible and how to move your instances with a backup.
 
 ## Screenshots
 
@@ -62,7 +89,7 @@ means validated with evidence on real hardware, not a guarantee.
 | **Fixes for known redroid bugs** | ✅ | Applied to each instance's own copy of the image, never to the image itself: the gralloc crash on 10-bit formats, video (YV12) crashing Android on AMD, Android seeing the host's CPUs, RAM and memory pressure instead of the container's. Each one is offered back to redroid, see [`docs/UPSTREAM.md`](docs/UPSTREAM.md). |
 | **Hardware video encode** | ✅ AMD · Intel | VA-API, validated on real Polaris/Vega/Iris Xe hardware. "Every instance uses in hardware everything the host's GPU offers" — nothing hidden behind one fixed capability tier. |
 | **Hardware video decode** | ✅ AMD · Intel | H.264/HEVC/VP9/VP8 depending on what the host's GPU actually supports (Doctor shows which). **Not recommended on AMD Polaris at the same time as hwenc** — known driver instability when both run concurrently (see `docs/ROADMAP.md` Phase 2); encode alone is unaffected. |
-| | ✅ NVIDIA | Encode (NVENC) + 3D rendering (`venus3d`, required for `gpuMode: host` to boot at all on NVIDIA — see its own module README) validated end to end on real hardware: GTX 1050 Ti clean, RTX 4060 clean with a rare, transient, self-resolving texture/tiling artifact on a few frames of high-contrast screens (see `redroid-nvidia`'s `DEVLOG.md`, 2026-11-09 entry) — not a blocker in real use. Decode (VA-API) confirmed bit-exact on the GTX 1050 Ti; not yet independently re-run on the RTX 4060 (see `redroid-hwenc`'s own hardware-compatibility table). |
+| | ✅ NVIDIA in 1.7 · 🚧 in 2.0 | In 1.7: 3D (`gl-nvidia`), encode (NVENC) and decode (NVDEC), all in the same instance, tested on a GTX 1050 Ti and an RTX 4060. This branch still has the older 3D module (`venus3d`), which is not reliable on the RTX 4060. |
 | **Compatibility database** | ✅ | Signed, versioned, anti-rollback database of which image+module combinations are actually validated. Checked automatically, shown per instance, never blocks — an unvalidated combo still runs, just marked "community". |
 | **Optional modules, with consent** | ✅ | Google Apps/Play Store, ARM translation (arm64 apps on x86), Aurora Store, fake WiFi, device profile spoofing, GPU mode — each behind an explicit contract dialog the first time it's used, never silently enabled. |
 | | 📝 planned | Magisk (manifest exists, no real integration yet). |
@@ -232,6 +259,9 @@ The catalog of known images lives in [`backend/images.json`](backend/images.json
 image there (id, Docker tag, label, `gpuMode`, `needsHwsimWifi`).
 
 ## Starting the app
+
+**These steps are for 2.0, which is in beta.** To use redroid-forge today, install 1.7 as shown in
+[Which version to install](#which-version-to-install).
 
 ```bash
 git clone https://github.com/fogelmanjg/redroid-forge.git
