@@ -28,6 +28,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+## [1.7.0-rc.3] - 2026-12-31
+
 ### Fixed
 
 - **On a fresh host without binderfs (Debian), no instance could be created until someone opened the binder

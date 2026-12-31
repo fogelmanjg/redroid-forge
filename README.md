@@ -135,7 +135,8 @@ instances.
 
 - Docker installed and its daemon running.
 - A kernel with `binder` support (standard in recent Ubuntu kernels) and `binderfs` mountable at
-  `/dev/binderfs`.
+  `/dev/binderfs`. Debian's kernel has no `binderfs`: there the `binder_linux` module creates a fixed number of
+  slots, one per running instance. Doctor shows the two files to create, and they need a reboot.
 - If you will use images with fake WiFi (`needsHwsimWifi`): a loadable `mac80211_hwsim` module.
 - If you want GPU acceleration (`gpuMode=host`): GPU drivers installed on the host.
 

@@ -108,4 +108,7 @@ control:
 | 2.0.0-beta.2, walled | 1.7, privilegiada | Todo está |
 | 1.5.0 con los dos tipos | 1.7 instalada encima | La privilegiada anda, la unprivileged queda bloqueada |
 
-Sin probar: un backup hecho en una instancia unprivileged de 1.3-1.6, e instancias con GApps.
+También se pasó una instancia con GApps de la 2.0.0-beta.1 a la 1.7: llegaron la app, sus datos y la cuenta de
+Google. Su archivo se hizo a mano desde el volumen, no con el botón de backup.
+
+Sin probar: un backup hecho en una instancia unprivileged de 1.3-1.6.

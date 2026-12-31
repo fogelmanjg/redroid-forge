@@ -138,7 +138,9 @@ instancias.
 
 - Docker instalado y el daemon corriendo.
 - Kernel con soporte de `binder` (estándar en kernels de Ubuntu recientes) y `binderfs`
-  montable en `/dev/binderfs`.
+  montable en `/dev/binderfs`. El kernel de Debian no trae `binderfs`: ahí el módulo `binder_linux` crea una
+  cantidad fija de lugares, uno por instancia encendida. El Doctor muestra los dos archivos a crear, y hace
+  falta reiniciar.
 - Si vas a usar imágenes con WiFi falso (`needsHwsimWifi`): módulo `mac80211_hwsim` cargable.
 - Si querés aceleración de GPU (`gpuMode=host`): drivers de GPU instalados en el host.
 

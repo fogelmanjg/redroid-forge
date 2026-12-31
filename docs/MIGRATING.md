@@ -108,4 +108,7 @@ from the backup on.
 | 2.0.0-beta.2, walled | 1.7, privileged | All there |
 | 1.5.0 with both kinds | 1.7 installed on top | Privileged one works, unprivileged one blocked |
 
-Not tested: a backup made on a 1.3-1.6 unprivileged instance, and instances with GApps.
+An instance with GApps was moved from 2.0.0-beta.1 to 1.7: the app, its data and the Google account came along.
+Its archive was made by hand from the volume, not with the Backup button.
+
+Not tested: a backup made on a 1.3-1.6 unprivileged instance.
