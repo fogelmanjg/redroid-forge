@@ -100,3 +100,49 @@ test('fingerprint: a new container spec version replaces the container once (#61
   assert.notStrictEqual(a, b);
   assert.strictEqual(sc.fingerprint({ binPath: '/d', env: {}, readFile }), b);
 });
+
+test('fingerprint: the NVIDIA runtime flag changes it (a non-nvidia sidecar is not reused on an nvidia host)', () => {
+  const readFile = () => Buffer.from('bin');
+  const base = sc.fingerprint({ binPath: '/d', env: {}, readFile });
+  assert.strictEqual(sc.fingerprint({ binPath: '/d', env: {}, nvidia: false, readFile }), base);
+  assert.notStrictEqual(sc.fingerprint({ binPath: '/d', env: {}, nvidia: true, readFile }), base);
+});
+
+test('create: nvidia -> container gets Runtime nvidia and the driver-capabilities env', async () => {
+  let captured = null;
+  const docker = {
+    createContainer: async (spec) => { captured = spec; return { start: async () => {}, id: 'x' }; },
+  };
+  const sidecar = sc.createSidecar(docker);
+  await sidecar.create({
+    name: 'n', image: 'img', binPath: '/d', vaapiRoot: '/dev/vaapi-helper', socketPath: '/dev/vaapi-helper/socket',
+    env: {}, fp: 'fp', owner: ME, devices: ['/dev/dri/renderD128'], nvidia: true,
+  });
+  assert.strictEqual(captured.HostConfig.Runtime, 'nvidia');
+  assert.strictEqual(captured.HostConfig.Privileged, false);
+  assert.ok(captured.Env.includes('NVIDIA_DRIVER_CAPABILITIES=video,compute,utility'));
+  assert.ok(captured.Env.includes('NVIDIA_VISIBLE_DEVICES=all'));
+});
+
+test('create: non-nvidia -> no Runtime override and no NVIDIA env (unchanged AMD/Intel path)', async () => {
+  let captured = null;
+  const docker = {
+    createContainer: async (spec) => { captured = spec; return { start: async () => {}, id: 'x' }; },
+  };
+  const sidecar = sc.createSidecar(docker);
+  await sidecar.create({
+    name: 'n', image: 'img', binPath: '/d', vaapiRoot: '/dev/vaapi-helper', socketPath: '/dev/vaapi-helper/socket',
+    env: {}, fp: 'fp', owner: ME, devices: ['/dev/dri/renderD128'],
+  });
+  assert.strictEqual(captured.HostConfig.Runtime, undefined);
+  assert.ok(!captured.Env.some((e) => e.startsWith('NVIDIA_')));
+});
+
+test('hasRuntime: reports whether docker has a named runtime, false if docker.info throws', async () => {
+  const withNvidia = sc.createSidecar({ info: async () => ({ Runtimes: { nvidia: {}, runc: {} } }) });
+  assert.strictEqual(await withNvidia.hasRuntime('nvidia'), true);
+  const withoutNvidia = sc.createSidecar({ info: async () => ({ Runtimes: { runc: {} } }) });
+  assert.strictEqual(await withoutNvidia.hasRuntime('nvidia'), false);
+  const broken = sc.createSidecar({ info: async () => { throw new Error('docker down'); } });
+  assert.strictEqual(await broken.hasRuntime('nvidia'), false);
+});
