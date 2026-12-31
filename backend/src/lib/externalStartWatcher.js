@@ -28,6 +28,11 @@ async function handleEvent(evt, onExternalStart) {
   if (runtime.consumeExpectedStart(id)) return; // this app asked for it
   const instance = store.readAll().find((i) => i.containerId && (id.startsWith(i.containerId) || i.containerId.startsWith(id)));
   if (!instance) return; // not one of this app's instances
+  await reconcile(instance, onExternalStart);
+}
+
+// Also called at boot for the starts that happened before this app was listening (reattachRunningInstances).
+async function reconcile(instance, onExternalStart) {
   if (inFlight.has(instance.id)) return;
   inFlight.add(instance.id);
   try {
@@ -75,4 +80,4 @@ function start(onExternalStart) {
   connect();
 }
 
-module.exports = { start, handleEvent };
+module.exports = { start, handleEvent, reconcile };

@@ -2,6 +2,9 @@ const express = require('express');
 const runtime = require('../lib/dockerRuntime');
 const binder = require('../lib/binder');
 const hwsimWifi = require('../lib/hwsimWifi');
+const preparedStarts = require('../lib/preparedStarts');
+const failedBootStart = require('../lib/failedBootStart');
+const externalStartWatcher = require('../lib/externalStartWatcher');
 const meminfoFix = require('../lib/meminfoFix');
 const cpuFix = require('../lib/cpuFix');
 const psiFix = require('../lib/psiFix');
@@ -1516,15 +1519,36 @@ router.post('/:id/unlock', async (req, res) => {
 // start route runs, without touching the container itself. Per-instance failures are logged
 // and never stop the others (or the boot).
 async function reattachRunningInstances() {
+  const firstRun = preparedStarts.isFirstRun();
   for (const instance of store.readAll()) {
     try {
       if (!instance.containerId) continue;
       const info = await runtime.inspect(instance.containerId);
+      if (failedBootStart.failedForMissingAddress(info.State)) {
+        // Not awaited: it waits for the address, the other instances must not.
+        failedBootStart.startWhenReady(instance.name, {
+          inspectState: async () => {
+            const now = store.get(instance.id);
+            if (!now || now.locked || !now.containerId) return null;
+            return (await runtime.inspect(now.containerId)).State;
+          },
+          start: () => startInstanceRuntime(store.get(instance.id)),
+        }).catch((e) => console.warn(`[instances] "${instance.name}": ${e.message}`));
+        continue;
+      }
       if (info.State.Status !== 'running') continue;
       if (instance.locked) {
         // Locked but running: started outside this app (`docker start` by hand). Stop it.
         console.warn(`[instances] "${instance.name}" is locked but its container was running (started outside the app): stopping it`);
         await runtime.stop(instance.containerId, { graceSeconds: 2 });
+        continue;
+      }
+      if (firstRun) {
+        preparedStarts.record(instance.containerId, info.State.StartedAt, store.readAll().map((i) => i.containerId));
+      } else if (!preparedStarts.isPrepared(instance.containerId, info.State.StartedAt)) {
+        // Docker started it before this app was up (host reboot). Not awaited: waiting for one
+        // Android must not hold back the others.
+        externalStartWatcher.reconcile(instance, handleExternalStart);
         continue;
       }
       const requiredModuleIds = requiredModuleIdsFor(instance);

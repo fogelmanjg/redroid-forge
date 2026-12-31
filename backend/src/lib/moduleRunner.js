@@ -141,6 +141,8 @@ async function ensureHostInfraReady(requiredModuleIds) {
 // codec2Service.js). A stage-6 hook that does not need it (the large majority) just ignores
 // the extra argument, same as any JS function called with more arguments than it declares.
 function scheduleRuntimeFixups(requiredModuleIds, containerId, ctx = {}) {
+  const startedAt = startedAtOf(containerId);
+  const pending = [];
   for (const manifest of modulesForStage(requiredModuleIds, 6)) {
     let fn;
     try {
@@ -150,9 +152,9 @@ function scheduleRuntimeFixups(requiredModuleIds, containerId, ctx = {}) {
       // eslint-disable-next-line no-continue
       continue;
     }
-    Promise.resolve(fn(containerId, ctx)).catch((e) => {
+    pending.push(Promise.resolve(fn(containerId, ctx)).catch((e) => {
       warn(`stage 6 of module "${manifest.id}" failed for ${containerId}: ${e.message}`);
-    });
+    }));
   }
   // #50: not a module, but the same "after every start" moment: the per-app background choices and the
   // cached-apps limit the forge keeps for this instance.
@@ -160,6 +162,19 @@ function scheduleRuntimeFixups(requiredModuleIds, containerId, ctx = {}) {
   const instance = require('./store').readAll().find((i) => i.containerId === containerId);
   // eslint-disable-next-line global-require
   if (instance) require('./appMemory').reapply(instance).catch((e) => warn(`app settings could not be put back in ${instance.name}: ${e.message}`));
+  // Recorded when they finish, not now: if this app dies halfway, the next boot runs them again.
+  Promise.all([startedAt, ...pending]).then(([at]) => {
+    if (!at) return;
+    // eslint-disable-next-line global-require
+    require('./preparedStarts').record(containerId, at, require('./store').readAll().map((i) => i.containerId));
+  }).catch((e) => warn(`could not record the start of ${containerId}: ${e.message}`));
+}
+
+async function startedAtOf(containerId) {
+  try {
+    // eslint-disable-next-line global-require
+    return (await require('./dockerRuntime').inspect(containerId)).State.StartedAt;
+  } catch { return null; }
 }
 
 // Modules declaring stage 7 (periodic watchdog) among the ones required/requested

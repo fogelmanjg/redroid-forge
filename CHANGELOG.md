@@ -44,6 +44,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   `redroid-nvidia` GL daemon and guest driver; update both. Apps with an RGB565 window crashed the
   renderer, images uploaded to a shared buffer could be lost, and a buffer could be shown before it
   was finished.
+- **After a host reboot, instances came back without fake wifi or hardware codecs.** Docker started them
+  a moment before the forge was listening, so their post-start steps never ran. The forge now records
+  which start it already prepared and runs the steps at boot for any other.
+- **An instance could stay off after a host reboot.** If the address it is published on (Tailscale, for
+  example) was not up yet, Docker gave up on it. The forge now starts it when the address is ready.
 
 ### Changed
 
