@@ -31,6 +31,7 @@ const backupJobs = require('../lib/backupJobs');
 const fwknop = require('../lib/fwknop');
 const settings = require('../lib/settings');
 const permissions = require('../lib/permissions');
+const auth = require('../lib/auth');
 const quotas = require('../lib/quotas');
 const catalog = require('../../images.json');
 
@@ -346,6 +347,10 @@ router.post('/', async (req, res) => {
     instanceParams.assertSwapHasLimit(resources.memoryMb, resources.swapMb);
     const gpuModeChoice = instanceParams.parseGpuMode(req.body);
     const bindHosts = instanceParams.parseBindHosts(req.body);
+    instanceParams.assertNetworkExposureAllowed(bindHosts, { authMode: auth.AUTH_MODE });
+    // It used to be dropped here without a word: an instance asked for as "exposed, with a knock" was
+    // exposed without one until someone set it again.
+    const knockRequiredHosts = instanceParams.parseKnockRequiredHosts(req.body, bindHosts, []);
     // #85: lmkd post-kill cooldown, baked into the boot cmdline below. Defaults to 2000ms.
     const killTimeoutMs = instanceParams.parseKillTimeoutMs(req.body);
     if (!name || !imageId) throw httpError('name and imageId are required', 400);
@@ -481,6 +486,7 @@ router.post('/', async (req, res) => {
       swapMb: resources.swapMb || 0,
       cpusetCpus: resources.cpusetCpus || null,
       bindHosts,
+      knockRequiredHosts,
       killTimeoutMs,
       // A request with no account behind it (the loopback admin, auth "none") has no id: it used to
       // be stored as [null], and adding an owner later from the UI then failed with '"ownerIds"
@@ -505,6 +511,7 @@ router.post('/', async (req, res) => {
     await cpuFix.ensure(instance);
     await psiFix.ensure(instance);
     await runtime.start(containerId);
+    await applyKnockGuards(instance);
     scheduleWifiFixes(instance);
     meminfoFix.scheduleRefresh(instance);
     // Stage 6: fire-and-forget post-boot fixups (the same pattern as
@@ -900,6 +907,7 @@ router.post('/:id/display', async (req, res) => {
     const display = instanceParams.parseDisplay(req.body, instance.display);
     const gpuModeChoice = instanceParams.parseGpuMode(req.body);
     const bindHosts = instanceParams.parseBindHosts(req.body, instance.bindHosts || instanceParams.DEFAULT_BIND_HOSTS);
+    instanceParams.assertNetworkExposureAllowed(bindHosts, { authMode: auth.AUTH_MODE, current: instance.bindHosts || [] });
     // Same family as gpuMode above: a boot-time choice (Docker's PortBindings are immutable
     // once a container exists), so changing it always means this same recreate, never a live
     // update. Omitted = keep the current port, same convention as display's own `fallback`.
@@ -1138,8 +1146,9 @@ router.get('/:id/adb-access', (req, res) => {
 // Opens access for one guarded interface by having the BACKEND itself send the SPA knock --
 // never the connecting device (see fwknop.js's own header comment for why that is sound: this
 // project's role+ownership check just above IS the "prior authenticated channel"). `minutes`
-// defaults to 1 (the agreed window); anything longer comes back as a `warning`, never a 4xx --
-// explicit decision (ROADMAP Phase 9: "a riesgo del administrador").
+// defaults to 1 (the agreed window); anything longer comes back as a `warning`, up to an hour: the
+// window is only how long the port answers before something connects.
+const ADB_ACCESS_MAX_MINUTES = 60;
 router.post('/:id/adb-access', async (req, res) => {
   const instance = store.get(req.params.id);
   if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
@@ -1158,6 +1167,7 @@ router.post('/:id/adb-access', async (req, res) => {
     if (!Number.isFinite(minutes) || minutes <= 0) {
       throw httpError('"minutes" must be a positive number', 400);
     }
+    if (minutes > ADB_ACCESS_MAX_MINUTES) throw httpError(`"minutes" must be at most ${ADB_ACCESS_MAX_MINUTES}`, 400);
     const containerIp = await runtime.getBridgeIp(instance.containerId).catch(() => undefined);
     if (!containerIp) throw httpError("This instance is not running -- there is nothing to open access to", 409);
     const state = await fwknop.requestAccess({

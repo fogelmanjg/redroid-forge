@@ -5,7 +5,8 @@ const hwAccel = require('../lib/hwAccel');
 const httpListeners = require('../lib/httpListeners');
 const fwknop = require('../lib/fwknop');
 const portAllocator = require('../lib/portAllocator');
-const { IP_SHAPE_RE } = require('../lib/instanceParams');
+const { IP_SHAPE_RE, assertNetworkExposureAllowed } = require('../lib/instanceParams');
+const auth = require('../lib/auth');
 
 const router = express.Router();
 
@@ -126,6 +127,11 @@ router.put('/', async (req, res) => {
       if (typeof h !== 'string' || !IP_SHAPE_RE.test(h)) {
         return res.status(400).json({ error: `appBindHosts contains an invalid address: ${JSON.stringify(h)}` });
       }
+    }
+    try {
+      assertNetworkExposureAllowed(appBindHosts, { authMode: auth.AUTH_MODE, current: settings.get().appBindHosts || [] });
+    } catch (e) {
+      return res.status(e.httpStatus || 500).json({ error: e.message });
     }
   }
   // Shared ceiling across every operator at once (src/lib/quotas.js) -- null/empty = unlimited.

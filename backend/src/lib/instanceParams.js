@@ -47,6 +47,13 @@ function parseDisplay(body = {}, fallback = DEFAULTS) {
 const MEMORY_MB_LIMITS = [128, 65536];
 const SWAP_MB_LIMITS = [0, 65536];
 const CPUSET_RE = /^[\d,-]{1,64}$/;
+// CPUSET_RE checks the character SET, not the magnitude: it happily accepts "0-99999999999999". A
+// core index that large is nonsense (no host has it, Docker would reject it), but if one reaches
+// countCpus() -- used server-side for quota math -- the old enumerate-into-a-Set expansion would
+// spin the event loop and blow the Node heap, taking the whole forge down (a control-plane DoS).
+// So bound every index to a sane ceiling at parse time. 4095 covers any real host topology.
+const CPUSET_MAX_INDEX = 4095;
+
 
 // -> { memoryMb?, cpusetCpus? } -- only the keys that were actually given, so the caller (e.g.
 // dockerRuntime.create's `...(memoryMb ? {...} : {})`) keeps behaving exactly as it does for an
@@ -67,6 +74,19 @@ function parseResources(body = {}) {
   if (body.cpusetCpus !== undefined && body.cpusetCpus !== null && body.cpusetCpus !== '') {
     if (typeof body.cpusetCpus !== 'string' || !CPUSET_RE.test(body.cpusetCpus)) {
       throw httpError('"cpusetCpus" must look like "0,1,8,9" or "0-3" (digits, commas and hyphens only)', 400);
+    }
+    // Shape is not enough -- bound the magnitude (see CPUSET_MAX_INDEX) and reject backwards ranges
+    // before this value can reach countCpus or Docker. Malformed parts are left for Docker's own
+    // topology check, same leniency as countCpus.
+    for (const part of body.cpusetCpus.split(',')) {
+      const range = part.match(/^(\d+)-(\d+)$/);
+      if (range) {
+        const a = Number(range[1]); const b = Number(range[2]);
+        if (a > CPUSET_MAX_INDEX || b > CPUSET_MAX_INDEX) throw httpError(`"cpusetCpus" core index must be 0..${CPUSET_MAX_INDEX}`, 400);
+        if (b < a) throw httpError('"cpusetCpus" range must not be backwards (e.g. "0-3", not "3-0")', 400);
+      } else if (/^\d+$/.test(part) && Number(part) > CPUSET_MAX_INDEX) {
+        throw httpError(`"cpusetCpus" core index must be 0..${CPUSET_MAX_INDEX}`, 400);
+      }
     }
     out.cpusetCpus = body.cpusetCpus;
   }
@@ -147,6 +167,20 @@ function parseBindHosts(body = {}, fallback = DEFAULT_BIND_HOSTS) {
   return out;
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1']);
+
+// With authentication off, every request is an admin: that is only acceptable on localhost. Publishing
+// an instance's ADB (root, no access control of its own) or the app itself on a network interface needs
+// a login. `current` = the addresses already in use: keeping them is not refused, so an installation
+// that was already like this can still change anything else (Doctor warns about it). "local"/"both" with
+// nobody able to log in already run as "none" (auth.js), so the mode alone is enough here.
+function assertNetworkExposureAllowed(hosts, { authMode, current = [] } = {}) {
+  if (authMode !== 'none') return;
+  const added = (hosts || []).filter((h) => !LOOPBACK_HOSTS.has(h) && !current.includes(h));
+  if (added.length === 0) return;
+  throw httpError(`Not allowed while authentication is off: publishing on ${added.join(', ')} would give anyone on that network full control. Create an account and choose a login mode in Identities first.`, 400);
+}
+
 // Which of an instance's own `bindHosts` require a port-knock (docs/ROADMAP.md Phase 9) before
 // the ADB port answers at all -- a subset, never a value of its own. Default [] (nothing
 // gated) preserves today's behavior for every instance that never touches this.
@@ -207,16 +241,32 @@ function exposedInterfaces(instance = {}) {
 // used for counting, never for validating.
 function countCpus(cpusetCpus) {
   if (!cpusetCpus) return 0;
-  const set = new Set();
+  // Count DISTINCT cores by MERGING intervals -- never enumerate them into a Set. Enumerating is
+  // O(highest index), so a crafted "0-2000000000" (which passes CPUSET_RE's shape check) would spin
+  // the event loop for minutes and blow the Node heap, taking the forge down. Interval math is
+  // O(number of parts) and immune to how large the indices are. Same results as the old Set for any
+  // real input: "4,13"->2, "4-7"->4, "4-7,13"->5, overlaps deduped.
+  const intervals = [];
   for (const part of cpusetCpus.split(',')) {
     const range = part.match(/^(\d+)-(\d+)$/);
     if (range) {
-      for (let i = Number(range[1]); i <= Number(range[2]); i++) set.add(i);
+      const a = Number(range[1]); const b = Number(range[2]);
+      if (b >= a) intervals.push([a, b]);
     } else if (/^\d+$/.test(part)) {
-      set.add(Number(part));
+      const n = Number(part); intervals.push([n, n]);
     }
   }
-  return set.size;
+  if (!intervals.length) return 0;
+  intervals.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  let count = 0;
+  let [lo, hi] = intervals[0];
+  for (let i = 1; i < intervals.length; i += 1) {
+    const [a, b] = intervals[i];
+    if (a <= hi + 1) { if (b > hi) hi = b; } // overlapping or adjacent -> extend the run
+    else { count += hi - lo + 1; [lo, hi] = [a, b]; } // gap -> close the run, start a new one
+  }
+  count += hi - lo + 1;
+  return count;
 }
 
 // adbPort override -- same family as gpuMode (a boot-time/creation-time choice, not a live
@@ -269,5 +319,5 @@ module.exports = {
   parseDisplay, DEFAULTS, LIMITS, parseResources, MEMORY_MB_LIMITS, SWAP_MB_LIMITS, assertSwapHasLimit, CPUSET_RE, parseGpuMode, GPU_MODES,
   parseBindHosts, DEFAULT_BIND_HOSTS, IP_SHAPE_RE, countCpus, parseKnockRequiredHosts, parseAdbPort,
   parseKillTimeoutMs, KILL_TIMEOUT_MS_LIMITS, DEFAULT_KILL_TIMEOUT_MS,
-  exposedInterfaces,
+  exposedInterfaces, assertNetworkExposureAllowed, CPUSET_MAX_INDEX,
 };

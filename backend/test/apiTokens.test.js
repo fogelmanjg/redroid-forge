@@ -214,3 +214,16 @@ test('doctor: loopback-trust check warns only while it is on and login is on', (
   assert.match(w.fix, /API token/);
   assert.match(checkLoopbackTrust({ authMode: 'local', trust: { enabled: () => true, source: () => 'env' } }).fix, /REDROID_FORGE_TRUST_LOOPBACK=0/);
 });
+
+test('doctor: authentication check warns only under no-login ("none") mode', () => {
+  const { checkAuthentication } = require('../src/lib/doctor');
+  for (const mode of ['local', 'oidc', 'both']) {
+    const ok = checkAuthentication({ authMode: mode });
+    assert.equal(ok.status, 'ok');
+    assert.match(ok.detail, new RegExp(mode));
+  }
+  const w = checkAuthentication({ authMode: 'none' });
+  assert.equal(w.status, 'warn');
+  assert.match(w.detail, /full admin access/);
+  assert.match(w.fix, /setup wizard/);
+});

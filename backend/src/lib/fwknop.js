@@ -260,13 +260,21 @@ async function removeGuardRules(containerIp, hostIp, port, { exec = execFileAsyn
 // is the tagged temporary ACCEPT rule below. Losing this map on a restart is harmless on its own
 // (the next GET just shows "closed" until the sweep below restores it), which is exactly why the
 // rule itself carries its own expiry rather than relying on this map.
-const openState = new Map();
-const stateKey = (hostIp, port) => `${hostIp}:${port}`;
+//
+// Keyed per RULE (its exact iptables arguments), like the timers below, not per interface: a second
+// open on the same interface, from another device for example, used to cancel the first one's expiry
+// and leave its ACCEPT in the chain until the next restart.
+const openState = new Map(); // ruleId -> { hostIp, port, sourceIp, openUntil }
+const ruleId = (ruleArgs) => ruleArgs.join('\u0001');
 
+// Open if any rule of this interface is still live; reports the one that lasts longest.
 function getState(hostIp, port) {
-  const s = openState.get(stateKey(hostIp, port));
-  if (!s || s.openUntil < Date.now()) return { open: false };
-  return { open: true, sourceIp: s.sourceIp, openUntil: s.openUntil };
+  const now = Date.now();
+  let best = null;
+  for (const s of openState.values()) {
+    if (s.hostIp === hostIp && s.port === port && s.openUntil >= now && (!best || s.openUntil > best.openUntil)) best = s;
+  }
+  return best ? { open: true, sourceIp: best.sourceIp, openUntil: best.openUntil } : { open: false };
 }
 
 // The temporary ACCEPT rule a successful knock installs, tagged with its own expiry (no spaces,
@@ -286,19 +294,19 @@ const tempArgs = (containerIp, hostIp, port, sourceIp, openUntil) => [
   '-j', 'ACCEPT',
 ];
 
-// hostIp:port -> Node Timeout, so a fresh knock on an already-open window replaces the old timer
-// instead of stacking two that would both try to -D the (by then different-looking) rule.
-const openTimers = new Map();
+const openTimers = new Map(); // ruleId -> Node Timeout
 
-function armExpiry(hostIp, port, ruleArgs, remainingMs, { exec = execFileAsync } = {}) {
-  const key = stateKey(hostIp, port);
+function armExpiry({ hostIp, port, sourceIp, openUntil, ruleArgs }, remainingMs, { exec = execFileAsync } = {}) {
+  const key = ruleId(ruleArgs);
   const existing = openTimers.get(key);
-  if (existing) clearTimeout(existing);
+  if (existing) clearTimeout(existing); // this same rule again (the restart sweep)
   const timer = setTimeout(() => {
     exec('iptables', ['-D', DOCKER_USER_CHAIN, ...ruleArgs]).catch(() => {});
     openTimers.delete(key);
+    openState.delete(key);
   }, Math.max(0, remainingMs));
   openTimers.set(key, timer);
+  openState.set(key, { hostIp, port, sourceIp, openUntil });
 }
 
 // Finds this feature's own temporary ACCEPT rules directly in DOCKER-USER by their --comment tag,
@@ -316,7 +324,9 @@ async function listTempRules({ exec = execFileAsync } = {}) {
     if (!comment || !comment.startsWith(`${TEMP_TAG}:`)) continue;
     const [, hostIp, port, openUntilStr] = comment.split(':');
     // tokens[0] is '-A', tokens[1] is the chain name -- the rest replays exactly against a `-D`.
-    out.push({ hostIp, port: Number(port), openUntil: Number(openUntilStr), ruleArgs: tokens.slice(2) });
+    const source = tokens.indexOf('-s');
+    const sourceIp = source === -1 ? undefined : tokens[source + 1].replace(/\/(32|128)$/, '');
+    out.push({ hostIp, port: Number(port), sourceIp, openUntil: Number(openUntilStr), ruleArgs: tokens.slice(2) });
   }
   return out;
 }
@@ -332,8 +342,7 @@ async function sweepStaleTempRules({ exec = execFileAsync } = {}) {
       await exec('iptables', ['-D', DOCKER_USER_CHAIN, ...rule.ruleArgs]).catch(() => {});
       continue;
     }
-    openState.set(stateKey(rule.hostIp, rule.port), { sourceIp: undefined, openUntil: rule.openUntil });
-    armExpiry(rule.hostIp, rule.port, rule.ruleArgs, rule.openUntil - now, { exec });
+    armExpiry(rule, rule.openUntil - now, { exec });
   }
 }
 
@@ -366,8 +375,7 @@ async function requestAccess({
   // -I ... 1: ahead of every other rule in this chain, including other instances' own guard
   // pairs -- harmless, since none of them can match a different containerIp/ctorigdst anyway.
   await exec('iptables', ['-I', DOCKER_USER_CHAIN, '1', ...args]);
-  armExpiry(hostIp, port, args, seconds * 1000, { exec });
-  openState.set(stateKey(hostIp, port), { sourceIp, openUntil });
+  armExpiry({ hostIp, port, sourceIp, openUntil, ruleArgs: args }, seconds * 1000, { exec });
   return getState(hostIp, port);
 }
 

@@ -1964,6 +1964,7 @@ function buildAdbAccessEditRow(inst) {
     const minutesInput = document.createElement('input');
     minutesInput.type = 'number';
     minutesInput.min = '1';
+    minutesInput.max = '60';
     minutesInput.value = '1';
     minutesInput.style.width = '4em';
     row.appendChild(minutesInput);
