@@ -8,6 +8,7 @@ const runtime = require('./dockerRuntime');
 const store = require('./store');
 const instanceParams = require('./instanceParams');
 const hwAccel = require('./hwAccel');
+const moduleFiles = require('./moduleFiles');
 const nvencAccel = require('./nvencAccel');
 const venus3dAccel = require('./venus3dAccel');
 const glNvidiaAccel = require('./glNvidiaAccel');
@@ -288,57 +289,35 @@ async function checkHwAccel() {
   }
 }
 
-// nvenc's own daemon is NEVER spawned by this backend (see nvencAccel.js's top comment) --
-// unlike checkHwAccel above, "fail" here never means "the backend itself could not start it".
-// Same path-resolution convention as hwAccel.js's DAEMON_BIN (path.join(__dirname, ...)), so the
-// fix below always shows an ExecStart that actually matches THIS install, not a generic example.
-const NVENC_DAEMON_BIN = path.join(__dirname, '..', '..', 'native', 'nvenc-daemon', 'nvenc_scm_daemon');
-function nvencServiceUnit() {
-  return [
-    '[Unit]',
-    'Description=redroid-forge NVENC encode daemon (nvenc module, NVIDIA hosts only)',
-    'After=network.target',
-    '',
-    '[Service]',
-    `ExecStartPre=/bin/mkdir -p ${nvencAccel.NVENC_ROOT}`,
-    `ExecStart=${NVENC_DAEMON_BIN} ${nvencAccel.SOCKET_PATH}`,
-    'Restart=on-failure',
-    'RestartSec=2',
-    '',
-    '[Install]',
-    'WantedBy=multi-user.target',
-  ].join('\n');
+const usersOf = (...moduleIds) => store.readAll()
+  .filter((i) => (i.requiredModuleIds || []).some((m) => moduleIds.includes(m))).map((i) => i.name);
+
+// One of the host services scripts/setup-modules.sh installs (this app never starts them: they need
+// the host's own NVIDIA driver). Down with instances that need it is a failure (they do not start);
+// with none, only a notice.
+function hostServiceCheck({ service, what, socketPath, answers, users }) {
+  if (answers) return { status: 'ok', detail: `The ${service} service answers at ${socketPath}.` };
+  return {
+    status: users.length ? 'fail' : 'warn',
+    detail: `The ${service} service (${what}) does not answer at ${socketPath}. `
+      + (users.length ? `These instances need it and will not start: ${users.join(', ')}.` : 'No instance uses it.'),
+    fix: [
+      'On the host, see whether it is installed and why it stopped:',
+      `  systemctl status ${service}`,
+      `If it is installed, start it as root (systemctl restart ${service}).`,
+      'If it is not, from the redroid-forge folder, with the instances stopped:',
+      '  scripts/setup-modules.sh nvidia',
+    ].join('\n'),
+  };
 }
 
 async function checkNvenc() {
   const vendor = await hwAccel.detectGpuVendor();
-  if (vendor !== 'nvidia') {
-    return { status: 'ok', detail: `GPU detected: ${vendor}. The nvenc module is NVIDIA-only.` };
-  }
-  if (await nvencAccel.socketAnswers()) {
-    return {
-      status: 'ok',
-      detail: `NVIDIA GPU detected, nvenc daemon running at ${nvencAccel.SOCKET_PATH}.`,
-    };
-  }
-  const built = fs.existsSync(NVENC_DAEMON_BIN);
-  return {
-    status: 'warn',
-    detail: built
-      ? `NVIDIA GPU detected, the nvenc daemon binary is built, but nothing answers at ${nvencAccel.SOCKET_PATH} yet -- only relevant if an instance has the "nvenc" module enabled.`
-      : `NVIDIA GPU detected, but the nvenc daemon is not built yet (${NVENC_DAEMON_BIN} does not exist) -- only relevant if an instance has the "nvenc" module enabled.`,
-    fix: [
-      'Runs on the HOST, not inside this container (this backend cannot spawn it itself -- see backend/native/nvenc-daemon/README.md).',
-      ...(built ? [] : ['', 'Build it first:', '  cd backend/native/nvenc-daemon && make']),
-      '',
-      'Create /etc/systemd/system/nvenc-daemon.service on the HOST with exactly this content',
-      '(same as nvenc-daemon.service.example, but with the paths already resolved for this install):',
-      nvencServiceUnit(),
-      '',
-      'Then run:',
-      '  sudo systemctl daemon-reload && sudo systemctl enable --now nvenc-daemon',
-    ].join('\n'),
-  };
+  if (vendor !== 'nvidia') return { status: 'ok', detail: `GPU detected: ${vendor}. The nvenc module is NVIDIA-only.` };
+  return hostServiceCheck({
+    service: 'nvenc-daemon', what: 'hardware video encoding, module "nvenc"', socketPath: nvencAccel.SOCKET_PATH,
+    answers: await nvencAccel.socketAnswers(), users: usersOf('nvenc'),
+  });
 }
 
 // Host-side daemon for the venus3d module (real 3D on NVIDIA hosts). Same "never spawned by this
@@ -347,7 +326,7 @@ async function checkNvenc() {
 // backend/native/venus3d-daemon/README.md's "Where the binary comes from" -- proprietary-adjacent,
 // build-host-specific, deliberately not committed here, same criterion as
 // REDROID_HWENC_ARTIFACTS_DIR/REDROID_NVENC_ARTIFACTS_DIR). So there is no single expected binary
-// path the way NVENC_DAEMON_BIN has -- only the CONVENTIONAL one venus3d-daemon.service.example
+// path -- only the CONVENTIONAL one venus3d-daemon.service.example
 // uses, which an admin following that example would use but is also free not to.
 const VENUS3D_CONVENTIONAL_DIR = '/opt/redroid-forge/venus3d-daemon';
 const VENUS3D_BINARIES = ['virgl_test_server', 'virgl_render_server', 'libvirglrenderer.so.1'];
@@ -421,78 +400,28 @@ async function checkVenus3d() {
   };
 }
 
-// Host-side daemon for the gl-nvidia module (real 3D on NVIDIA hosts via the GL/virgl/vtest path,
-// the maintained successor to venus3d). Same "never spawned by this backend / not built from
-// source here" reasoning as checkVenus3d: it is the patched virglrenderer fork (dma-buf import +
-// fix B sampler-shadow) packaged in redroid-nvidia (patches/virglrenderer-gl/). Unlike the Venus
-// daemon it runs with --multi-clients --use-egl-surfaceless (GL, one fork per guest connection),
-// not --venus.
-const GL_NVIDIA_CONVENTIONAL_DIR = '/opt/redroid-forge/gl-nvidia-daemon';
-const GL_NVIDIA_BINARIES = ['virgl_test_server', 'libvirglrenderer.so.1'];
-function glNvidiaServiceUnit(installDir) {
-  return [
-    '[Unit]',
-    'Description=redroid-forge GL 3D renderer daemon (gl-nvidia module, NVIDIA hosts only)',
-    'After=network.target',
-    '',
-    '[Service]',
-    `ExecStartPre=/bin/mkdir -p ${glNvidiaAccel.GL_ROOT}`,
-    `WorkingDirectory=${installDir}`,
-    `Environment=LD_LIBRARY_PATH=${installDir}`,
-    `ExecStart=${installDir}/virgl_test_server --multi-clients --use-egl-surfaceless --rendernode /dev/dri/renderD128 --socket-path ${glNvidiaAccel.HOST_SOCKET_PATH}`,
-    'Restart=on-failure',
-    'RestartSec=2',
-    '',
-    '[Install]',
-    'WantedBy=multi-user.target',
-  ].join('\n');
-}
-
 async function checkGlNvidia() {
   const vendor = await hwAccel.detectGpuVendor();
-  if (vendor !== 'nvidia') {
-    return { status: 'ok', detail: `GPU detected: ${vendor}. The gl-nvidia module is NVIDIA-only.` };
-  }
-  if (await glNvidiaAccel.socketAnswers()) {
-    return {
-      status: 'ok',
-      detail: `NVIDIA GPU detected, gl-nvidia daemon running at ${glNvidiaAccel.HOST_SOCKET_PATH}.`,
-    };
-  }
-  const present = GL_NVIDIA_BINARIES.every((f) => fs.existsSync(path.join(GL_NVIDIA_CONVENTIONAL_DIR, f)));
-  if (present) {
-    return {
-      status: 'warn',
-      detail: `NVIDIA GPU detected, the gl-nvidia daemon binaries are present at ${GL_NVIDIA_CONVENTIONAL_DIR}, but nothing answers at ${glNvidiaAccel.HOST_SOCKET_PATH} yet -- only relevant if an instance has the "gl-nvidia" module enabled.`,
-      fix: [
-        'Runs on the HOST, not inside this container (see backend/native/gl-nvidia-daemon/README.md).',
-        '',
-        'Create /etc/systemd/system/gl-nvidia-daemon.service on the HOST with exactly this content',
-        `(paths resolved for ${GL_NVIDIA_CONVENTIONAL_DIR}):`,
-        glNvidiaServiceUnit(GL_NVIDIA_CONVENTIONAL_DIR),
-        '',
-        'Then run:',
-        '  sudo systemctl daemon-reload && sudo systemctl enable --now gl-nvidia-daemon',
-      ].join('\n'),
-    };
-  }
+  if (vendor !== 'nvidia') return { status: 'ok', detail: `GPU detected: ${vendor}. The gl-nvidia module is NVIDIA-only.` };
+  return hostServiceCheck({
+    service: 'gl-nvidia-daemon', what: '3D, module "gl-nvidia"', socketPath: glNvidiaAccel.HOST_SOCKET_PATH,
+    answers: await glNvidiaAccel.socketAnswers(), users: usersOf('gl-nvidia'),
+  });
+}
+
+// The files the optional modules put in an instance, compared with the versions this release pins
+// (lib/moduleFiles.js).
+function checkModuleFiles() {
+  const problems = moduleFiles.problems({ usersOf });
+  if (!problems.length) return { status: 'ok', detail: 'The files of the optional modules in use are in place.' };
   return {
-    status: 'warn',
-    detail: `NVIDIA GPU detected, but no gl-nvidia daemon binaries were found at the conventional path (${GL_NVIDIA_CONVENTIONAL_DIR}) -- only relevant if an instance has the "gl-nvidia" module enabled.`,
+    status: problems.some((p) => p.missing && p.users.length) ? 'fail' : 'warn',
+    detail: problems.map((p) => p.text).join(' '),
     fix: [
-      'This daemon is the patched virglrenderer fork (upstream virglrenderer + the vtest dma-buf',
-      'import + fix B "sampler-shadow"), packaged with its build recipe and validated prebuilt',
-      'binaries in redroid-nvidia (patches/virglrenderer-gl/) -- see backend/native/gl-nvidia-daemon/',
-      'README.md for how to obtain/build it.',
-      '',
-      `Provide these ${GL_NVIDIA_BINARIES.length} files from a build (or the redroid-nvidia prebuilt): ${GL_NVIDIA_BINARIES.join(', ')}.`,
-      `Place them together at a path of your choice (e.g. ${GL_NVIDIA_CONVENTIONAL_DIR})`,
-      'and create /etc/systemd/system/gl-nvidia-daemon.service on the HOST with this content',
-      '(adjust the paths below if you used a different directory):',
-      glNvidiaServiceUnit(GL_NVIDIA_CONVENTIONAL_DIR),
-      '',
-      'Then run:',
-      '  sudo systemctl daemon-reload && sudo systemctl enable --now gl-nvidia-daemon',
+      'From the redroid-forge folder on the host:',
+      ...[...new Set(problems.map((p) => p.group))].map((g) => `  scripts/setup-modules.sh ${g}`),
+      '  docker compose up -d --build',
+      'An existing instance gets the new files when it is recreated.',
     ].join('\n'),
   };
 }
@@ -529,28 +458,19 @@ async function checkFwknop() {
     base.fix = `${base.fix ? `${base.fix}\n\n` : ''}A foreign fwknopd is running on this host. This is safe as long as this project's own chain name (${fwknop.CHAIN_NAME}, fwknop.js's CHAIN_NAME) never collides with whatever chain that other process manages -- if you ever change CHAIN_NAME or re-enable FLUSH_IPT_AT_INIT/_EXIT in fwknop.js, check "iptables -L" for the other fwknopd's chain name first.`;
   }
 
-  // Real incident, 28/10/2026: an instance's traffic is DNAT'd (Docker's own bridge-network
-  // port publishing) before it ever reaches INPUT, so this project's guard rules live in
-  // DOCKER-USER instead (see fwknop.js's module header) -- an earlier, unrelated ACCEPT already
-  // in that chain for the same container/port would shadow them exactly the same way the host's
-  // own "ACCEPT * * tailscale0 -> 0.0.0.0/0" rule was first found doing in INPUT. Skips any
-  // instance that is not currently running: with no container, there is no bridge IP, and
-  // therefore no guard rule yet to be bypassed (applyKnockGuards only installs one once started).
-  const bypassNotes = [];
+  // Looks at the firewall itself: a gate that is configured but not in effect leaves an open port
+  // that the user believes closed (31/12/2026, see fwknop.js's KNOCK_CHAIN).
+  const open = [];
   for (const inst of store.readAll()) {
-    const hosts = inst.knockRequiredHosts || [];
-    if (hosts.length === 0) continue;
-    const containerIp = await runtime.getBridgeIp(inst.containerId).catch(() => undefined);
-    if (!containerIp) continue;
-    const bypassing = await fwknop.detectBypassingRules(containerIp).catch(() => []);
-    if (bypassing.length) {
-      bypassNotes.push(`"${inst.name}" (${hosts.join(', ')} on port ${inst.adbPort}) -- already let through by: ${bypassing.join(' | ')}`);
+    for (const host of inst.knockRequiredHosts || []) {
+      const why = await fwknop.guardProblem(host, inst.adbPort).catch((e) => `it could not be checked (${e.message})`);
+      if (why) open.push(`"${inst.name}" on ${host}:${inst.adbPort} -- ${why}`);
     }
   }
-  if (bypassNotes.length) {
-    if (base.status === 'ok') base.status = 'warn';
-    base.detail += ` Note: the knock requirement has NO ACTUAL EFFECT for ${bypassNotes.length} instance(s) -- an earlier rule in DOCKER-USER already accepts that traffic before this project's own DROP is ever reached: ${bypassNotes.join('; ')}.`;
-    base.fix = `${base.fix ? `${base.fix}\n\n` : ''}Either this is intentional (e.g. Tailscale is already a trusted network on this host, so gating its interface adds nothing -- in that case the knock requirement on that host can simply be turned off in Configure), or the earlier rule needs to be narrowed/moved so it stops shadowing this project's own DROP rule.`;
+  if (open.length) {
+    base.status = 'fail';
+    base.detail += ` The port-knock is NOT protecting ${open.length} interface(s): ${open.join('; ')}.`;
+    base.fix = `${base.fix ? `${base.fix}\n\n` : ''}Restart the redroid-forge container: it puts its rules back, ahead of the others. If it comes back, some other software on the host is changing the "mangle" table (iptables -t mangle -S).`;
   }
 
   return base;
@@ -1227,6 +1147,7 @@ async function runAll() {
     { id: 'hw-accel-nvenc', label: 'HW acceleration (nvenc, NVIDIA)', ...nvencCheck },
     { id: 'hw-accel-venus3d', label: 'HW acceleration (venus3d, NVIDIA 3D)', ...venus3dCheck },
     { id: 'hw-accel-gl-nvidia', label: 'HW acceleration (gl-nvidia, NVIDIA 3D)', ...glNvidiaCheck },
+    { id: 'module-files', label: 'Files of the optional modules', ...checkModuleFiles() },
     { id: 'known-db', label: 'Known-combinations database', ...knownDb },
     { id: 'fwknop', label: 'Port-knocking (fwknop)', ...fwknopCheck },
     { id: 'active-video-sessions', label: 'Active video sessions (scrcpy)', ...activeAdb },

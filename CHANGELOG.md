@@ -40,10 +40,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
   Set when the container is created: recreate older instances to get it.
 - **Pause between Android's memory kills** (`killTimeoutMs`, 2000 ms by default), so it does not close several
   apps in a row when one was enough. Also set at creation; editable when recreating.
+- **Doctor checks the optional modules**: a service that is down (with the instances that need it), and files
+  that are missing or are not the version this release uses.
 - **Doctor checks**: no login configured, ADB exposed without a knock, unsupported instances.
 
 ### Security
 
+- **The port-knock did not protect anything when Tailscale's firewall rules came before Docker's**, which
+  depends on which of the two started last: the ADB port answered with the access closed, and nothing warned
+  about it. The rules now act before any other, are in place before the instance starts and stay while it is
+  stopped, and Doctor checks that they are really in effect. The rules of earlier versions are removed when
+  the app starts. Until you update, do not rely on the knock on a host with Tailscale.
 - **Creating an instance with `knockRequiredHosts` now applies it.** It was ignored, and the instance stayed
   exposed without a knock until it was set again.
 - **ADB access windows last 60 minutes at most, and each one closes on its own time.** Opening a second one on

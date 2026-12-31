@@ -48,10 +48,8 @@ function socketAnswers(socketPath = HOST_SOCKET_PATH, timeoutMs = 1000) {
 async function ensureHostInfraReady() {
   if (await socketAnswers()) return;
   throw new Error(
-    `No GL/virgl_test_server daemon answers at ${HOST_SOCKET_PATH}. Install it as a systemd `
-    + 'service (see backend/native/gl-nvidia-daemon/README.md) and start it on the HOST, not '
-    + 'inside this container. It must run with --multi-clients --use-egl-surfaceless and '
-    + `--socket-path ${HOST_SOCKET_PATH}.`,
+    `The gl-nvidia-daemon service does not answer at ${HOST_SOCKET_PATH}. On the host, check it with `
+    + '"systemctl status gl-nvidia-daemon"; if it is not installed, run "scripts/setup-modules.sh nvidia".',
   );
 }
 

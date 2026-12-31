@@ -54,7 +54,8 @@ Consequences you should know about:
   should be considered root access to the host.**
 - That is why ADB ports bind to `127.0.0.1` by default, and why the per-instance network panel lets
   you put them behind **port knocking** (fwknop) when you do expose them: the port stays closed
-  until an authenticated user of the web UI opens it for a limited time.
+  until an authenticated user of the web UI opens it for a limited time. It gates connections that
+  come from other machines and from containers; someone already on the host can connect anyway.
 - Apps *inside* Android are sandboxed by Android as usual. A malicious app is not, by itself, a way
   out to the host; an attacker with ADB is.
 - **Android writes some of the host's kernel settings when an instance boots.** Its init scripts
@@ -79,8 +80,9 @@ While running, redroid-forge may:
 
 - **load kernel modules:** `binder_linux` (needed), `mac80211_hwsim` (only for images with fake
   WiFi), `virt_wifi` (only if you build and enable that experimental module);
-- **add iptables rules:** in the `DOCKER-USER` chain (to gate ADB ports per interface) and in its
-  own chain `REDROID_FORGE_FWKNOP_INPUT` (port knocking). It never flushes chains it did not
+- **add iptables rules:** in its own chains `REDROID_FORGE_KNOCK` (table `mangle`, called from the
+  top of `PREROUTING`: it gates ADB ports per interface) and `REDROID_FORGE_FWKNOP_INPUT` (port
+  knocking). It never flushes chains it did not
   create; a host that already runs its own `fwknopd` (for SSH, for example) is detected and left
   alone;
 - **create Docker containers, images and volumes** for the instances, named after them;

@@ -131,6 +131,7 @@ require('./lib/knownDbUpdate').startScheduler();
 // Port-knocking daemon (docs/ROADMAP.md Phase 9) -- idle until an instance actually opts an
 // interface into knockRequiredHosts; see lib/fwknop.js for why this is safe to always run.
 require('./lib/fwknop').start();
+require('./routes/instances').restoreKnockGuards().catch((e) => console.error(`[knock] ${e.message}`));
 
 // Android overwrites host kernel settings (/proc/sys) when a privileged instance boots: put the
 // host's own values back every minute (lib/hostSysctl.js; REDROID_FORGE_HOST_SYSCTL_GUARD=0 = off).

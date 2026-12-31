@@ -257,27 +257,25 @@ async function releaseWifiFixes(instance) {
   await hwsimWifi.releaseHwsimPhys(instance.id, instance.containerId);
 }
 
-// Guard rules (docs/ROADMAP.md Phase 9) live in DOCKER-USER, keyed by the instance's own
-// container bridge IP (fwknop.js's own header comment explains why) -- unlike the old INPUT-based
-// design, that address is only assigned while the container is actually running, and Docker does
-// not promise the SAME one back on the next start. So, same pattern as scheduleWifiFixes/
-// releaseWifiFixes just above (also netns-lifecycle-bound state): apply after every start/restart,
-// release before every stop/restart/delete, keyed off whatever containerIp is current at that
-// exact moment -- never cached across a start/stop cycle.
+// Port-knock rules (docs/ROADMAP.md Phase 9), keyed by the published address and port (lib/fwknop.js):
+// they go in BEFORE the container starts, so the port is never open in between and a failure here
+// stops the start, and they stay while the instance is stopped, so a start from outside the app is
+// covered too. Removed only when the interface stops being gated, the port changes, or on delete.
 async function applyKnockGuards(instance) {
-  const hosts = instance.knockRequiredHosts || [];
-  if (hosts.length === 0) return;
-  const containerIp = await runtime.getBridgeIp(instance.containerId).catch(() => undefined);
-  if (!containerIp) return; // not actually up yet -- nothing to guard until it is
-  for (const host of hosts) await fwknop.ensureGuardRules(containerIp, host, instance.adbPort);
+  for (const host of instance.knockRequiredHosts || []) await fwknop.ensureGuardRules(host, instance.adbPort);
 }
 
-async function releaseKnockGuards(instance) {
-  const hosts = instance.knockRequiredHosts || [];
-  if (hosts.length === 0 || !instance.containerId) return;
-  const containerIp = await runtime.getBridgeIp(instance.containerId).catch(() => undefined);
-  if (!containerIp) return; // already gone -- nothing left to remove
-  for (const host of hosts) await fwknop.removeGuardRules(containerIp, host, instance.adbPort);
+// `kept`: the same instance after a change; what it still gates is left alone.
+async function releaseKnockGuards(instance, kept) {
+  const still = kept && kept.adbPort === instance.adbPort ? new Set(kept.knockRequiredHosts || []) : new Set();
+  for (const host of instance.knockRequiredHosts || []) if (!still.has(host)) await fwknop.removeGuardRules(host, instance.adbPort);
+}
+
+// At startup: a host reboot (or anything that resets the firewall) loses the rules.
+async function restoreKnockGuards() {
+  const gated = store.readAll().filter((i) => (i.knockRequiredHosts || []).length);
+  for (const i of gated) await applyKnockGuards(i).catch((e) => console.error(`[knock] "${i.name}": the port-knock rule could not be installed: ${e.message}`));
+  await fwknop.removeLegacyRules(gated.flatMap((i) => i.knockRequiredHosts.map((hostIp) => ({ hostIp, port: i.adbPort }))));
 }
 
 async function withRuntimeStatus(instance) {
@@ -514,8 +512,8 @@ router.post('/', async (req, res) => {
     await moduleRunner.ensureHostInfraReady(requiredModuleIds);
     await cpuFix.ensure(instance);
     await psiFix.ensure(instance);
-    await runtime.start(containerId);
     await applyKnockGuards(instance);
+    await runtime.start(containerId);
     scheduleWifiFixes(instance);
     meminfoFix.scheduleRefresh(instance);
     // Stage 6: fire-and-forget post-boot fixups (the same pattern as
@@ -549,6 +547,7 @@ async function startInstanceRuntime(instance) {
   await cpuFix.ensure(instance); // Android sees the instance's own CPUs, not the host's (see cpuFix.js)
   await psiFix.ensure(instance); // lmkd sees the instance's own memory pressure, not the host's (see psiFix.js)
   await grallocFix.ensure(instance, requiredModuleIds); // instances created before a gralloc fix get it now
+  await applyKnockGuards(instance);
   await runtime.start(instance.containerId);
   const reconciled = await reconcileDeviceProfile(instance);
   scheduleWifiFixes(reconciled);
@@ -560,7 +559,6 @@ async function startInstanceRuntime(instance) {
   const startedImg = catalog.find((i) => i.id === reconciled.imageId);
   moduleRunner.scheduleRuntimeFixups(requiredModuleIds, reconciled.containerId, { androidVersion: startedImg?.androidVersion });
   moduleScheduler.start(reconciled.id, reconciled.containerId, requiredModuleIds);
-  await applyKnockGuards(reconciled);
   return reconciled;
 }
 
@@ -568,7 +566,6 @@ async function stopInstanceRuntime(instance) {
   moduleScheduler.stop(instance.id);
   meminfoFix.release(instance.id);
   await releaseWifiFixes(instance);
-  await releaseKnockGuards(instance);
   await runtime.stop(instance.containerId);
 }
 
@@ -630,11 +627,11 @@ async function restartInstanceRuntime(instance) {
   // Docker's own restart = stop + start under the hood -- the same netns teardown a plain
   // stop() does, so the phys have to be released here too (before, not after).
   await releaseWifiFixes(instance);
-  await releaseKnockGuards(instance);
   await meminfoFix.ensureRcTrigger(instance);
   await cpuFix.ensure(instance);
   await psiFix.ensure(instance);
   await grallocFix.ensure(instance, requiredModuleIds);
+  await applyKnockGuards(instance);
   await runtime.restart(instance.containerId);
   const reconciled = await reconcileDeviceProfile(instance);
   scheduleWifiFixes(reconciled);
@@ -644,7 +641,6 @@ async function restartInstanceRuntime(instance) {
   const restartedImg = catalog.find((i) => i.id === reconciled.imageId);
   moduleRunner.scheduleRuntimeFixups(requiredModuleIds, reconciled.containerId, { androidVersion: restartedImg?.androidVersion });
   moduleScheduler.start(reconciled.id, reconciled.containerId, requiredModuleIds);
-  await applyKnockGuards(reconciled);
   return reconciled;
 }
 
@@ -965,11 +961,6 @@ router.post('/:id/display', async (req, res) => {
     if (instance.containerId) {
       await releaseWifiFixes(instance);
       meminfoFix.release(instance.id);
-      // Guard rules (docs/ROADMAP.md Phase 9) are keyed by the OLD container's bridge IP --
-      // Docker's allocator can hand that exact address to a later, unrelated container, so
-      // this has to run before remove() below, not be skipped just because the instance keeps
-      // the same knockRequiredHosts setting across the recreate.
-      await releaseKnockGuards(instance);
       // 21/11/2026 (found on prod right after updating to 1.0.0-beta.1): the watchdog timers
       // captured THIS container's id, and moduleScheduler.start() at the end of this route
       // skips a module that is "already scheduled" -- so after a recreate the cifi watchdog
@@ -1070,6 +1061,9 @@ router.post('/:id/display', async (req, res) => {
       watchdogPaused: moduleScheduler.defaultPauseForNewModules(instance.watchdogPaused, requiredModuleIds),
     });
 
+    await applyKnockGuards(updated);
+    await releaseKnockGuards(instance, updated); // the old port, if it changed
+
     // A locked instance is always stopped (locking stops it), but never start one here either.
     if (wasRunning && !updated.locked) {
       await moduleRunner.ensureHostInfraReady(requiredModuleIds);
@@ -1087,10 +1081,6 @@ router.post('/:id/display', async (req, res) => {
       // all. scheduleFetch is idempotent (no-ops once instance.androidId is already set), so
       // this is harmless to call again for an instance that already had gapps before.
       if (updated.hasGapps) androidIdentity.scheduleFetch(updated.id);
-      // The NEW container almost certainly got a different bridge IP than the one just
-      // removed above -- re-apply against whatever it actually is now, same reasoning as
-      // scheduleWifiFixes right above it.
-      await applyKnockGuards(updated);
     }
 
     res.json(await withRuntimeStatus(updated));
@@ -1101,10 +1091,7 @@ router.post('/:id/display', async (req, res) => {
 
 // Which of this instance's own bound interfaces require a port-knock before the ADB port
 // answers at all (docs/ROADMAP.md Phase 9) -- deliberately separate from /:id/display: this
-// never needs a container recreate. Unlike the original (INPUT-based) design, the iptables rules
-// this installs are keyed by the container's OWN bridge IP (see fwknop.js's header comment on
-// why), which only exists while it is actually running -- if it is not, this just persists the
-// new list and leaves the firewall alone; /:id/start's applyKnockGuards picks it up from there.
+// never needs a container recreate, and it applies whether the instance is running or not.
 router.put('/:id/knock-hosts', async (req, res) => {
   const instance = store.get(req.params.id);
   if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
@@ -1114,13 +1101,9 @@ router.put('/:id/knock-hosts', async (req, res) => {
     const knockRequiredHosts = instanceParams.parseKnockRequiredHosts(
       req.body, bindHosts, instance.knockRequiredHosts || [],
     );
-    const before = new Set(instance.knockRequiredHosts || []);
-    const after = new Set(knockRequiredHosts);
-    const containerIp = await runtime.getBridgeIp(instance.containerId).catch(() => undefined);
-    if (containerIp) {
-      for (const host of after) if (!before.has(host)) await fwknop.ensureGuardRules(containerIp, host, instance.adbPort);
-      for (const host of before) if (!after.has(host)) await fwknop.removeGuardRules(containerIp, host, instance.adbPort);
-    }
+    const next = { ...instance, knockRequiredHosts };
+    await applyKnockGuards(next);
+    await releaseKnockGuards(instance, next);
     const updated = store.upsert({ ...instance, knockRequiredHosts });
     res.json(await withRuntimeStatus(updated));
   } catch (e) {
@@ -1177,7 +1160,7 @@ router.post('/:id/adb-access', async (req, res) => {
     const containerIp = await runtime.getBridgeIp(instance.containerId).catch(() => undefined);
     if (!containerIp) throw httpError("This instance is not running -- there is nothing to open access to", 409);
     const state = await fwknop.requestAccess({
-      containerIp, hostIp, port: instance.adbPort, sourceIp: resolvedSourceIp, seconds: Math.round(minutes * 60),
+      hostIp, port: instance.adbPort, sourceIp: resolvedSourceIp, seconds: Math.round(minutes * 60),
     });
     const warning = minutes > 1
       ? "A longer window leaves the port answering for longer before anything connects -- it does not extend how long an already-open session's own connection lasts."
@@ -1473,13 +1456,9 @@ router.delete('/:id', async (req, res) => {
     assertNotLocked(instance, 'delete');
     moduleScheduler.stop(instance.id);
     meminfoFix.release(instance.id);
-    // Guard rules (docs/ROADMAP.md Phase 9) are keyed by this instance's own container bridge
-    // IP -- Docker's allocator can hand that exact address to a completely different container
-    // later, so they must not outlive this one. Read BEFORE remove() below, while the
-    // container (and its address) still exist.
-    await releaseKnockGuards(instance);
     await releaseWifiFixes(instance);
     await runtime.remove(instance.containerId, { force: true });
+    await releaseKnockGuards(instance);
     if (instance.volumeName) await runtime.removeVolume(instance.volumeName);
     meminfoFix.cleanup(instance.volumeName);
     crashLogs.cleanup(instance.id);
@@ -1506,7 +1485,6 @@ router.post('/:id/lock', async (req, res) => {
       moduleScheduler.stop(instance.id);
       meminfoFix.release(instance.id);
       await releaseWifiFixes(instance);
-      await releaseKnockGuards(instance);
       await runtime.stop(instance.containerId);
     }
     // The loopback/none-mode admin bypass has no username; say so rather than leave it blank.
@@ -1606,6 +1584,7 @@ async function handleExternalStart(instance) {
     await runtime.stop(current.containerId, { graceSeconds: 2 });
     return;
   }
+  await applyKnockGuards(current);
   if (instanceLine.isUnsupported(current)) return;
   // Started by Docker (restart policy) or by hand on binder nodes another running Android already has:
   // it would break both -- stop it right away, same as a locked one.
@@ -1625,7 +1604,6 @@ async function handleExternalStart(instance) {
   const img = catalog.find((i) => i.id === reconciled.imageId);
   moduleRunner.scheduleRuntimeFixups(requiredModuleIds, reconciled.containerId, { androidVersion: img?.androidVersion });
   moduleScheduler.start(reconciled.id, reconciled.containerId, requiredModuleIds);
-  await applyKnockGuards(reconciled);
   console.log(`[instances] "${current.name}" reconciled after an external start`);
 }
 
@@ -1710,3 +1688,4 @@ module.exports.requiredModuleIdsFor = requiredModuleIdsFor;
 module.exports.reattachRunningInstances = reattachRunningInstances;
 module.exports.startAndroidRestartWatch = startAndroidRestartWatch;
 module.exports.handleExternalStart = handleExternalStart;
+module.exports.restoreKnockGuards = restoreKnockGuards;

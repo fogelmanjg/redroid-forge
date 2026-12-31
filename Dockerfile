@@ -127,6 +127,8 @@ RUN npm ci --omit=dev
 COPY backend ./
 COPY frontend ../frontend
 COPY launcher ../launcher
+# The Doctor reads from it which version of each module's files this release expects.
+COPY scripts/setup-modules.sh ../scripts/setup-modules.sh
 COPY --from=ffmpeg-lgpl /opt/ffmpeg-lgpl/lib/*.so* /usr/lib/
 COPY --from=redroid-hwenc-daemon /tmp/redroid-hwenc/tier5-vaapi-daemon/daemon native/vaapi-daemon/daemon
 # Re-declared here (ARGs don't cross FROM boundaries) just to freeze it into an ENV --

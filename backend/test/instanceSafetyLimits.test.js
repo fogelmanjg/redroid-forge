@@ -49,12 +49,12 @@ test('knock: a second open on the same interface does not cancel the expiry of t
   const calls = [];
   const exec = async (cmd, args) => { calls.push([cmd, ...args]); return { stdout: '' }; };
   const open = (sourceIp, seconds) => fwknop.requestAccess({
-    containerIp: '172.17.0.20', hostIp: '192.0.2.7', port: 5677, sourceIp, seconds, exec, keys: { rijndael: 'R', hmac: 'H' },
+    hostIp: '192.0.2.7', port: 5677, sourceIp, seconds, exec, keys: { rijndael: 'R', hmac: 'H' },
   });
   await open('198.51.100.1', 10);
   await open('198.51.100.2', 60);
   assert.strictEqual(fwknop.getState('192.0.2.7', 5677).sourceIp, '198.51.100.2');
-  const removed = () => calls.filter((c) => c[1] === '-D').map((c) => c[c.indexOf('-s') + 1]);
+  const removed = () => calls.filter((c) => c[0] === 'iptables' && c.includes('-D')).map((c) => c[c.indexOf('-s') + 1]);
   t.mock.timers.tick(10001);
   assert.deepStrictEqual(removed(), ['198.51.100.1']);
   assert.strictEqual(fwknop.getState('192.0.2.7', 5677).open, true);

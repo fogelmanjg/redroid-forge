@@ -80,8 +80,9 @@ Mientras corre, redroid-forge puede:
 
 - **cargar módulos del kernel:** `binder_linux` (necesario), `mac80211_hwsim` (solo para imágenes
   con WiFi falso), `virt_wifi` (solo si compilás y activás ese módulo experimental);
-- **agregar reglas de iptables:** en la cadena `DOCKER-USER` (para filtrar los puertos ADB por
-  interfaz) y en su propia cadena `REDROID_FORGE_FWKNOP_INPUT` (port knocking). Nunca vacía cadenas
+- **agregar reglas de iptables:** en sus propias cadenas `REDROID_FORGE_KNOCK` (tabla
+  `mangle`, llamada desde el principio de `PREROUTING`: filtra los puertos ADB por interfaz) y
+  `REDROID_FORGE_FWKNOP_INPUT` (port knocking). Nunca vacía cadenas
   que no creó; si el host ya corre su propio `fwknopd` (por ejemplo para SSH), lo detecta y no lo
   toca;
 - **crear contenedores, imágenes y volúmenes de Docker** para las instancias, con sus nombres;

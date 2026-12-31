@@ -204,56 +204,93 @@ async function detectForeignFwknopd({ exec = execFileAsync, fwknopdConf = FWKNOP
   }
 }
 
-// Real incident, 28/10/2026, found testing Phase 9 live for the first time against a real
-// instance: Docker publishes every instance's ADB port through bridge-network NAT (dockerRuntime
-// create()'s PortBindings), which DNATs in PREROUTING -- long before this host's own INPUT chain
-// (where this feature's rules used to live) ever runs. Confirmed with kernel packet counters
-// (temporary nft probes, removed after): zero hits in INPUT for a real connection, the hits are
-// all in FORWARD, via DOCKER-USER (the chain Docker itself reserves for exactly this -- user
-// rules that filter traffic to a published container). This was never just a Tailscale problem --
-// it never worked for ANY interface, because INPUT is simply the wrong chain for Docker-published
-// container traffic. Matching on the container's own bridge IP + its fixed internal port (5555,
-// see dockerRuntime.js's ExposedPorts/PortBindings, identical for every instance) plus the
-// ORIGINAL pre-NAT destination (`-m conntrack --ctorigdst`/`--ctorigdstport`, already fully
-// populated by the time a packet reaches FORWARD, even for its own first SYN -- confirmed live)
-// keeps this scoped to exactly the one host interface being gated, the precision `-d hostIp` used
-// to give for free back when the rules lived in INPUT.
-const CONTAINER_ADB_PORT = 5555;
-const DOCKER_USER_CHAIN = 'DOCKER-USER';
+// Where the gate lives: this project's own chain in the `mangle` table, jumped to from the top of
+// PREROUTING -- before Docker's DNAT and before any `filter` rule. Two earlier places did not hold:
+//   - INPUT (28/10/2026): Docker DNATs a published port in PREROUTING, so instance traffic goes
+//     through FORWARD and never reaches INPUT.
+//   - DOCKER-USER (31/12/2026): Tailscale puts its own chain (ts-forward) at the top of FORWARD and
+//     ACCEPTs everything that comes in through tailscale0. Whenever tailscaled (re)starts after
+//     Docker, that chain is first and a rule in DOCKER-USER is never evaluated: the port answered
+//     with the gate closed. Any other software that inserts an ACCEPT in FORWARD does the same.
+// In PREROUTING the packet still carries the published address and port, so the rules do not depend
+// on the container's bridge IP: they can be there before it starts, and stay while it is stopped.
+// RETURN, not ACCEPT, for what is let through: the rest of PREROUTING still has to see it.
+// Connections made on the host itself do not cross PREROUTING and are not gated (whoever is on the
+// host already has 127.0.0.1).
+const KNOCK_CHAIN = 'REDROID_FORGE_KNOCK';
+const DOCKER_USER_CHAIN = 'DOCKER-USER'; // only to clean up what earlier versions left there
 
-const matchArgs = (containerIp, hostIp, port) => [
-  '-d', containerIp, '-p', 'tcp', '--dport', String(CONTAINER_ADB_PORT),
-  '-m', 'conntrack', '--ctorigdst', hostIp, '--ctorigdstport', String(port),
-];
-const ESTABLISHED_ARGS = (containerIp, hostIp, port) => [...matchArgs(containerIp, hostIp, port), '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT'];
-const DROP_ARGS = (containerIp, hostIp, port) => [...matchArgs(containerIp, hostIp, port), '-j', 'DROP'];
+const ipt = (exec, ...args) => exec('iptables', ['-w', '5', '-t', 'mangle', ...args]);
+
+const matchArgs = (hostIp, port) => ['-d', hostIp, '-p', 'tcp', '--dport', String(port)];
+const ESTABLISHED_ARGS = (hostIp, port) => [...matchArgs(hostIp, port), '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'RETURN'];
+const DROP_ARGS = (hostIp, port) => [...matchArgs(hostIp, port), '-j', 'DROP'];
 
 async function ruleExists(args, exec) {
-  try {
-    await exec('iptables', ['-C', DOCKER_USER_CHAIN, ...args]);
-    return true;
-  } catch {
-    return false;
+  try { await ipt(exec, '-C', KNOCK_CHAIN, ...args); return true; } catch { return false; }
+}
+
+// One change at a time: two instances starting together must not both add the jump.
+let queue = Promise.resolve();
+function serialized(fn) {
+  const run = queue.then(fn);
+  queue = run.catch(() => {});
+  return run;
+}
+
+const appendedRules = (stdout, chain) => stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith(`-A ${chain} `));
+const isJump = (line) => line === `-A PREROUTING -j ${KNOCK_CHAIN}`;
+
+// The chain exists and is the first thing PREROUTING does.
+async function ensureChain(exec) {
+  await ipt(exec, '-N', KNOCK_CHAIN).catch(() => {}); // already there; a real failure shows up right below
+  const { stdout } = await ipt(exec, '-S', 'PREROUTING');
+  const at = appendedRules(stdout, 'PREROUTING').findIndex(isJump);
+  if (at === 0) return;
+  await ipt(exec, '-I', 'PREROUTING', '1', '-j', KNOCK_CHAIN);
+  if (at > 0) await ipt(exec, '-D', 'PREROUTING', String(at + 2)); // the old one, pushed down by the new one
+}
+
+// Idempotent. ESTABLISHED goes before DROP (both are appended).
+function ensureGuardRules(hostIp, port, { exec = execFileAsync } = {}) {
+  return serialized(async () => {
+    await ensureChain(exec);
+    for (const args of [ESTABLISHED_ARGS(hostIp, port), DROP_ARGS(hostIp, port)]) {
+      if (!(await ruleExists(args, exec))) await ipt(exec, '-A', KNOCK_CHAIN, ...args);
+    }
+  });
+}
+
+// Tolerant of "already gone". Also closes any window still open on this interface: the port can go
+// to another instance next.
+function removeGuardRules(hostIp, port, { exec = execFileAsync } = {}) {
+  return serialized(async () => {
+    for (const [key, st] of [...openState]) {
+      if (st.hostIp !== hostIp || st.port !== port) continue;
+      clearTimeout(openTimers.get(key));
+      openTimers.delete(key);
+      openState.delete(key);
+      await ipt(exec, '-D', KNOCK_CHAIN, ...st.ruleArgs).catch(() => {});
+    }
+    await ipt(exec, '-D', KNOCK_CHAIN, ...DROP_ARGS(hostIp, port)).catch(() => {});
+    await ipt(exec, '-D', KNOCK_CHAIN, ...ESTABLISHED_ARGS(hostIp, port)).catch(() => {});
+  });
+}
+
+// Up to 1.7.0-rc.1 the rules were in DOCKER-USER. Left there, the old DROP would keep the port
+// closed even with an open window. Only the given endpoints ([{ hostIp, port }]): another forge on
+// this host may still be using its own.
+async function removeLegacyRules(endpoints, { exec = execFileAsync } = {}) {
+  const ours = new Set(endpoints.map((e) => `${e.hostIp}:${e.port}`));
+  if (!ours.size) return 0;
+  let removed = 0;
+  const { stdout } = await exec('iptables', ['-w', '5', '-S', DOCKER_USER_CHAIN]).catch(() => ({ stdout: '' }));
+  for (const line of appendedRules(stdout, DOCKER_USER_CHAIN)) {
+    const tokens = line.split(/\s+/);
+    if (!ours.has(`${ruleTokenValue(tokens, '--ctorigdst')}:${ruleTokenValue(tokens, '--ctorigdstport')}`)) continue;
+    await exec('iptables', ['-w', '5', '-D', DOCKER_USER_CHAIN, ...tokens.slice(2)]).then(() => { removed += 1; }, () => {});
   }
-}
-
-// Idempotent: safe to call every time an instance's knockRequiredHosts gains this host, even
-// if the rules are somehow already there (process restart, a previous call that half-applied).
-// Call order matters -- both use -A (append), so ESTABLISHED must be appended BEFORE DROP to
-// land ahead of it in DOCKER-USER.
-async function ensureGuardRules(containerIp, hostIp, port, { exec = execFileAsync } = {}) {
-  const established = ESTABLISHED_ARGS(containerIp, hostIp, port);
-  const drop = DROP_ARGS(containerIp, hostIp, port);
-  if (!(await ruleExists(established, exec))) await exec('iptables', ['-A', DOCKER_USER_CHAIN, ...established]);
-  if (!(await ruleExists(drop, exec))) await exec('iptables', ['-A', DOCKER_USER_CHAIN, ...drop]);
-}
-
-// Tolerant of "already gone" (iptables -D exits non-zero with "Bad rule" if the rule is not
-// there) -- same reasoning as dockerRuntime's stop()/remove() tolerance of an already-stopped
-// container, turning this interface's knock requirement off twice in a row is not an error.
-async function removeGuardRules(containerIp, hostIp, port, { exec = execFileAsync } = {}) {
-  await exec('iptables', ['-D', DOCKER_USER_CHAIN, ...DROP_ARGS(containerIp, hostIp, port)]).catch(() => {});
-  await exec('iptables', ['-D', DOCKER_USER_CHAIN, ...ESTABLISHED_ARGS(containerIp, hostIp, port)]).catch(() => {});
+  return removed;
 }
 
 // In-memory only -- advisory display state for the UI ("open until HH:MM"); the real enforcement
@@ -264,7 +301,7 @@ async function removeGuardRules(containerIp, hostIp, port, { exec = execFileAsyn
 // Keyed per RULE (its exact iptables arguments), like the timers below, not per interface: a second
 // open on the same interface, from another device for example, used to cancel the first one's expiry
 // and leave its ACCEPT in the chain until the next restart.
-const openState = new Map(); // ruleId -> { hostIp, port, sourceIp, openUntil }
+const openState = new Map(); // ruleId -> { hostIp, port, sourceIp, openUntil, ruleArgs }
 const ruleId = (ruleArgs) => ruleArgs.join('\u0001');
 
 // Open if any rule of this interface is still live; reports the one that lasts longest.
@@ -277,21 +314,15 @@ function getState(hostIp, port) {
   return best ? { open: true, sourceIp: best.sourceIp, openUntil: best.openUntil } : { open: false };
 }
 
-// The temporary ACCEPT rule a successful knock installs, tagged with its own expiry (no spaces,
-// so a naive whitespace split -- same tokenizer detectBypassingRules uses -- never mis-parses
-// it). fwknopd's OWN dynamic rule-insertion (IPT_INPUT_ACCESS/CHAIN_NAME) cannot be reused for
-// this: it matches by port alone, in a chain jumped from INPUT, which (a) is the wrong chain (see
-// above) and (b) could not distinguish between instances anyway, since every container exposes
-// the SAME internal port 5555 -- there is no per-container destination in fwknopd's own rule
-// shape. The real fwknop client/daemon SPA exchange still happens below regardless (defense in
-// depth, same "prior authenticated channel" reasoning as this module's header comment); only the
-// rule that actually matters -- this one -- is reimplemented here instead of reused from it.
+// The temporary rule a successful knock installs, tagged with its own expiry (no spaces, so a
+// whitespace split never mis-parses it). fwknopd's OWN rule (IPT_INPUT_ACCESS/CHAIN_NAME) lands in a
+// chain jumped from INPUT, which instance traffic never reaches (see KNOCK_CHAIN). The real SPA
+// exchange still happens below; this is the rule that lets the connection through.
 const TEMP_TAG = 'redroid-forge-knock-open';
-const tempArgs = (containerIp, hostIp, port, sourceIp, openUntil) => [
-  '-d', containerIp, '-s', sourceIp, '-p', 'tcp', '--dport', String(CONTAINER_ADB_PORT),
-  '-m', 'conntrack', '--ctorigdst', hostIp, '--ctorigdstport', String(port),
+const tempArgs = (hostIp, port, sourceIp, openUntil) => [
+  '-d', hostIp, '-s', sourceIp, '-p', 'tcp', '--dport', String(port),
   '-m', 'comment', '--comment', `${TEMP_TAG}:${hostIp}:${port}:${openUntil}`,
-  '-j', 'ACCEPT',
+  '-j', 'RETURN',
 ];
 
 const openTimers = new Map(); // ruleId -> Node Timeout
@@ -301,20 +332,20 @@ function armExpiry({ hostIp, port, sourceIp, openUntil, ruleArgs }, remainingMs,
   const existing = openTimers.get(key);
   if (existing) clearTimeout(existing); // this same rule again (the restart sweep)
   const timer = setTimeout(() => {
-    exec('iptables', ['-D', DOCKER_USER_CHAIN, ...ruleArgs]).catch(() => {});
+    ipt(exec, '-D', KNOCK_CHAIN, ...ruleArgs).catch(() => {});
     openTimers.delete(key);
     openState.delete(key);
   }, Math.max(0, remainingMs));
   openTimers.set(key, timer);
-  openState.set(key, { hostIp, port, sourceIp, openUntil });
+  openState.set(key, { hostIp, port, sourceIp, openUntil, ruleArgs });
 }
 
-// Finds this feature's own temporary ACCEPT rules directly in DOCKER-USER by their --comment tag,
+// Finds this feature's own temporary rules directly in KNOCK_CHAIN by their --comment tag,
 // independent of in-memory state -- what lets sweepStaleTempRules self-heal after a restart
 // instead of leaking one open forever (the in-memory openTimers/openState above do not survive
 // one, unlike fwknopd's own built-in expiry, which this rule shape cannot reuse -- see TEMP_TAG).
 async function listTempRules({ exec = execFileAsync } = {}) {
-  const { stdout } = await exec('iptables', ['-S', DOCKER_USER_CHAIN]);
+  const { stdout } = await ipt(exec, '-S', KNOCK_CHAIN);
   const out = [];
   for (const rawLine of stdout.split('\n')) {
     const tokens = rawLine.trim().split(/\s+/);
@@ -339,7 +370,7 @@ async function sweepStaleTempRules({ exec = execFileAsync } = {}) {
   const now = Date.now();
   for (const rule of rules) {
     if (rule.openUntil <= now) {
-      await exec('iptables', ['-D', DOCKER_USER_CHAIN, ...rule.ruleArgs]).catch(() => {});
+      await ipt(exec, '-D', KNOCK_CHAIN, ...rule.ruleArgs).catch(() => {});
       continue;
     }
     armExpiry(rule, rule.openUntil - now, { exec });
@@ -351,9 +382,9 @@ async function sweepStaleTempRules({ exec = execFileAsync } = {}) {
 // the 1-minute default" lives, this function does not re-judge that, it just forwards whatever it
 // is given.
 async function requestAccess({
-  containerIp, hostIp, port, sourceIp, seconds = DEFAULT_KNOCK_SECONDS, exec = execFileAsync, keys,
+  hostIp, port, sourceIp, seconds = DEFAULT_KNOCK_SECONDS, exec = execFileAsync, keys,
 }) {
-  await ensureGuardRules(containerIp, hostIp, port, { exec });
+  await ensureGuardRules(hostIp, port, { exec });
   const k = keys || getOrGenerateKeys();
   const fwTimeout = String(Math.max(1, Math.round(seconds)));
   await exec('fwknop', [
@@ -371,28 +402,10 @@ async function requestAccess({
     '--no-rc-file',
   ]);
   const openUntil = Date.now() + seconds * 1000;
-  const args = tempArgs(containerIp, hostIp, port, sourceIp, openUntil);
-  // -I ... 1: ahead of every other rule in this chain, including other instances' own guard
-  // pairs -- harmless, since none of them can match a different containerIp/ctorigdst anyway.
-  await exec('iptables', ['-I', DOCKER_USER_CHAIN, '1', ...args]);
+  const args = tempArgs(hostIp, port, sourceIp, openUntil);
+  await ipt(exec, '-I', KNOCK_CHAIN, '1', ...args); // ahead of the DROP
   armExpiry({ hostIp, port, sourceIp, openUntil, ruleArgs: args }, seconds * 1000, { exec });
   return getState(hostIp, port);
-}
-
-// Deliberately narrow (not a general netfilter rule engine): only the common, realistic shape of
-// "an earlier ACCEPT with nothing that would exclude this container/port" (any rule whose match
-// criteria do not rule out containerIp:5555 for a fresh connection). Misses anything that requires
-// following a jump into another chain, or more exotic match modules (negated matches, -m recent,
-// ipsets, ...).
-function portInDportsSpec(port, spec) {
-  // "-m multiport --dports 22,80,25565:25569" -- comma list of single ports and n:m ranges.
-  return spec.split(',').some((part) => {
-    if (part.includes(':')) {
-      const [lo, hi] = part.split(':').map(Number);
-      return port >= lo && port <= hi;
-    }
-    return Number(part) === port;
-  });
 }
 
 function ruleTokenValue(tokens, flag) {
@@ -400,51 +413,30 @@ function ruleTokenValue(tokens, flag) {
   return i === -1 ? null : tokens[i + 1];
 }
 
-function isOurDropRule(tokens, containerIp) {
-  const d = ruleTokenValue(tokens, '-d');
-  const dport = ruleTokenValue(tokens, '--dport');
-  return tokens[tokens.length - 1] === 'DROP' && (d === containerIp || d === `${containerIp}/32`) && dport === String(CONTAINER_ADB_PORT);
-}
-
-function wouldBypassForFreshConnection(tokens, containerIp) {
-  if (tokens[tokens.length - 1] !== 'ACCEPT') return false;
-  const inIf = ruleTokenValue(tokens, '-i');
-  if (inIf === 'lo') return false; // locally-originated (then forwarded) -- same-host trust, not a meaningful bypass of a remote-access gate
-  const state = ruleTokenValue(tokens, '--state') || ruleTokenValue(tokens, '--ctstate');
-  if (state && !state.split(',').includes('NEW')) return false; // only admits already-established traffic, never a knock-less fresh connection
-  const d = ruleTokenValue(tokens, '-d');
-  if (d && d !== containerIp && d !== `${containerIp}/32`) return false; // scoped to a different destination
-  const proto = ruleTokenValue(tokens, '-p');
-  if (proto && proto !== 'tcp') return false;
-  const dport = ruleTokenValue(tokens, '--dport');
-  if (dport && dport !== String(CONTAINER_ADB_PORT)) return false;
-  const dports = ruleTokenValue(tokens, '--dports');
-  if (dports && !portInDportsSpec(CONTAINER_ADB_PORT, dports)) return false;
-  return true;
-}
-
-// Returns the raw `-A DOCKER-USER ...` lines (iptables-save syntax) of any rule that would
-// already ACCEPT a fresh connection to this instance's container before this project's own DROP
-// rule is ever reached -- i.e. the knock requirement recorded in knockRequiredHosts has no actual
-// effect at the firewall. `containerIp`: the instance's own bridge IP (dockerRuntime.getBridgeIp),
-// not the host-facing address -- see this module's own header comment on why DOCKER-USER, keyed
-// by the container, is the only chain that ever actually sees this traffic.
-async function detectBypassingRules(containerIp, { exec = execFileAsync } = {}) {
-  const { stdout } = await exec('iptables', ['-S', DOCKER_USER_CHAIN]);
-  const lines = stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith(`-A ${DOCKER_USER_CHAIN}`));
-  const bypassing = [];
-  for (const line of lines) {
-    const tokens = line.split(/\s+/);
-    if (isOurDropRule(tokens, containerIp)) break; // nothing after this point can matter -- it's our own gate
-    if (wouldBypassForFreshConnection(tokens, containerIp)) bypassing.push(line);
-  }
-  return bypassing;
+// Is the gate really in effect for this interface? null = yes, otherwise why not (for the Doctor).
+// Reads what is in the kernel now, not what this process believes it installed.
+async function guardProblem(hostIp, port, { exec = execFileAsync } = {}) {
+  const { stdout } = await ipt(exec, '-S');
+  const pre = appendedRules(stdout, 'PREROUTING');
+  const jump = pre.findIndex(isJump);
+  const hasDrop = appendedRules(stdout, KNOCK_CHAIN).some((l) => {
+    const t = l.split(/\s+/);
+    return t[t.length - 1] === 'DROP' && ruleTokenValue(t, '-d') === `${hostIp}/32` && ruleTokenValue(t, '--dport') === String(port);
+  });
+  if (jump === -1 || !hasDrop) return 'its firewall rule is missing';
+  const before = pre.slice(0, jump).find((l) => {
+    const t = l.split(/\s+/);
+    const state = ruleTokenValue(t, '--ctstate') || ruleTokenValue(t, '--state');
+    return t[t.length - 1] === 'ACCEPT' && !(state && !state.split(',').includes('NEW'))
+      && [null, hostIp, `${hostIp}/32`].includes(ruleTokenValue(t, '-d'));
+  });
+  return before ? `another rule lets the traffic through first: ${before}` : null;
 }
 
 module.exports = {
   DEFAULT_KNOCK_SECONDS, MAX_FW_TIMEOUT_SECONDS, CHAIN_NAME, FWKNOPD_CONF,
-  CONTAINER_ADB_PORT, DOCKER_USER_CHAIN,
+  KNOCK_CHAIN, DOCKER_USER_CHAIN,
   getOrGenerateKeys, buildOpenPortsList, renderAccessConf, renderFwknopdConf, ensureConfigFiles,
   start, stop, restart, isRunning, detectForeignFwknopd, sweepStaleTempRules,
-  ensureGuardRules, removeGuardRules, requestAccess, getState, detectBypassingRules,
+  ensureGuardRules, removeGuardRules, requestAccess, getState, guardProblem, removeLegacyRules,
 };
