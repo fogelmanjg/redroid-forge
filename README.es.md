@@ -40,11 +40,11 @@ sin depender de ninguna otra infraestructura.
 
 ## Qué versión instalar
 
-redroid-forge tiene dos caminos. **Hoy, instalá la 1.7.0-rc.4.** Cuando la 2.0.0 esté lista, se va a recomendar esa.
+redroid-forge tiene dos caminos. **Hoy, instalá la 1.7.0-rc.5.** Cuando la 2.0.0 esté lista, se va a recomendar esa.
 
 | | **1.7: privilegiada** | **2.0: walled (aislada)** |
 |---|---|---|
-| **Estado** | ✅ Candidata a versión final, en prueba. Se espera que la rc.4 sea la 1.7.0 | 🚧 En desarrollo (beta) |
+| **Estado** | ✅ Candidata a versión final, en prueba. Se espera que la rc.5 sea la 1.7.0 | 🚧 En desarrollo (beta) |
 | **Instalación** | Fácil: Docker y un comando | Más compleja: hay más para preparar en el host |
 | **Seguridad** | La forge y sus instancias corren privilegiadas: quien tome control de una puede llegar a root en tu máquina | Pensada para que una instancia no pueda llegar a root en tu máquina |
 | **3D y video en NVIDIA** | ✅ 3D, encode y decode | Todavía no: va a llegar desde la 1.7 |
@@ -53,16 +53,16 @@ redroid-forge tiene dos caminos. **Hoy, instalá la 1.7.0-rc.4.** Cuando la 2.0.
 ```bash
 git clone https://github.com/fogelmanjg/redroid-forge.git
 cd redroid-forge
-git checkout v1.7.0-rc.4
+git checkout v1.7.0-rc.5
 cp .env.example .env   # revisá que PORT esté libre en esta máquina
 docker compose up -d --build
 ```
 
 Después abrí `http://localhost:8080`. Para WiFi falso, video por hardware o NVIDIA, corré antes `scripts/setup-modules.sh`:
-lo explica [el README de la 1.7](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.4/README.md#optional-modules-fake-wifi-hardware-video-and-3d) (en inglés).
+lo explica [el README de la 1.7](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.5/README.md#optional-modules-fake-wifi-hardware-video-and-3d) (en inglés).
 
 Una forge no maneja los dos tipos de instancia, y no hay actualización directa entre la 1.7 y la 2.0, ni desde la 1.6 o
-anteriores. [La guía de migración](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.4/docs/MIGRATING.es.md) dice qué es compatible y cómo mover tus instancias con un backup.
+anteriores. [La guía de migración](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.5/docs/MIGRATING.es.md) dice qué es compatible y cómo mover tus instancias con un backup.
 
 ## Capturas de pantalla
 

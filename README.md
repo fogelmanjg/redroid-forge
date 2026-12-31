@@ -38,11 +38,11 @@ without depending on any other infrastructure.
 
 ## Which version to install
 
-redroid-forge has two paths. **Today, install 1.7.0-rc.4.** When 2.0.0 is ready, that will be the recommended one.
+redroid-forge has two paths. **Today, install 1.7.0-rc.5.** When 2.0.0 is ready, that will be the recommended one.
 
 | | **1.7: privileged** | **2.0: walled** |
 |---|---|---|
-| **Status** | ✅ Release candidate, being tested. rc.4 is expected to become 1.7.0 | 🚧 In development (beta) |
+| **Status** | ✅ Release candidate, being tested. rc.5 is expected to become 1.7.0 | 🚧 In development (beta) |
 | **Setup** | Easy: Docker and one command | Harder: more to set up on the host |
 | **Security** | The forge and its instances run privileged: whoever takes over one of them can become root on your machine | Built so that an instance cannot get root on your machine |
 | **3D and video on NVIDIA** | ✅ 3D, encode and decode | Not yet: it will come from 1.7 |
@@ -51,16 +51,16 @@ redroid-forge has two paths. **Today, install 1.7.0-rc.4.** When 2.0.0 is ready,
 ```bash
 git clone https://github.com/fogelmanjg/redroid-forge.git
 cd redroid-forge
-git checkout v1.7.0-rc.4
+git checkout v1.7.0-rc.5
 cp .env.example .env   # check that PORT is free on this machine
 docker compose up -d --build
 ```
 
 Then open `http://localhost:8080`. For fake WiFi, hardware video or NVIDIA, run `scripts/setup-modules.sh` first:
-[the 1.7 README](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.4/README.md#optional-modules-fake-wifi-hardware-video-and-3d) explains it.
+[the 1.7 README](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.5/README.md#optional-modules-fake-wifi-hardware-video-and-3d) explains it.
 
 One forge does not handle both kinds of instance, and there is no direct update between 1.7 and 2.0, or from 1.6 and
-older. [The migration guide](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.4/docs/MIGRATING.md) says what is compatible and how to move your instances with a backup.
+older. [The migration guide](https://github.com/fogelmanjg/redroid-forge/blob/v1.7.0-rc.5/docs/MIGRATING.md) says what is compatible and how to move your instances with a backup.
 
 ## Screenshots
 
