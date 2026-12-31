@@ -373,6 +373,20 @@ async function ensureSidecarDaemon({ force = false } = {}) {
     sidecarReady = true;
     return;
   }
+  // Reaching here means we would run the daemon in our OWN container (the adopt/reuse paths above
+  // already returned). On NVIDIA that cannot work: this image is Alpine/musl and the NVIDIA VA-API
+  // stack (nvidia-vaapi-driver, libcuda/libnvcuvid) is glibc-only, so the daemon would crash-loop on
+  // va_openDriver(). NVIDIA hardware decode (nvdec) comes from the host-side VA-API daemon shipped by
+  // redroid-nvidia (like nvenc/venus3d); if it is not serving the socket, say so clearly instead of
+  // spawning a sidecar that can only fail. AMD/Intel is unaffected (their VA-API runs on the render
+  // node inside this image).
+  if ((await detectGpuVendor().catch(() => 'unknown')) === 'nvidia') {
+    throw new Error('NVIDIA host: the forge cannot run the VA-API decode daemon in its own '
+      + 'container (Alpine/musl, while the NVIDIA VA-API stack is glibc-only). Hardware decode '
+      + `(nvdec) needs the host-side VA-API daemon from redroid-nvidia serving ${SOCKET_PATH} `
+      + '-- install and start vaapi-daemon.service (see redroid-nvidia docs/DECODE-HOST-DAEMON.md), '
+      + 'or leave decode off.');
+  }
   if (action === 'replace') {
     warn(`replacing the VA-API daemon container ${SIDECAR_NAME} (${current.running ? 'the daemon changed' : 'it was not running'}): open video sessions drop and reconnect`);
     await sidecar().remove(SIDECAR_NAME);
