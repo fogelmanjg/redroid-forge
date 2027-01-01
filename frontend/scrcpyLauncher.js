@@ -94,7 +94,18 @@ const ScrcpyLauncher = (() => {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
   }
-  function open(inst, profile = inst.scrcpyProfile) {
+  let openAccess = async () => true;
+  async function open(inst, profile = inst.scrcpyProfile) {
+    // An instance that requires a knock answers nobody until it is opened for this computer.
+    if ((inst.knockRequiredHosts || []).length) {
+      toast(t('scrcpyLauncher.knocking', { name: inst.name }));
+      try {
+        if (!await openAccess(inst)) { toast(t('scrcpyLauncher.knockAsk', { name: inst.name })); return; }
+      } catch (e) {
+        toast(t('scrcpyLauncher.knockFailed', { name: inst.name, error: e.message }));
+        return;
+      }
+    }
     handOff(linkFor(inst, profile));
     toast(t(profileIgnored(profile) ? 'scrcpyLauncher.openingOldLauncher' : 'scrcpyLauncher.opening', { name: inst.name }));
   }
@@ -221,8 +232,9 @@ const ScrcpyLauncher = (() => {
     onChange();
   }
 
-  function init({ button, dialogEl, changed, adbHost }) {
+  function init({ button, dialogEl, changed, adbHost, openAccess: opener }) {
     if (adbHost) host = adbHost;
+    if (opener) openAccess = opener;
     btn = button;
     dialog = dialogEl;
     onChange = changed || onChange;

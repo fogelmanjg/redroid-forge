@@ -544,3 +544,9 @@ tr.instance-row-secondary > td { padding-top: 0.2rem; }
 .events-on-screen td:nth-child(5) { font-weight: 600; }
 .events-crash td:nth-child(4), .events-crash-native td:nth-child(4), .events-anr td:nth-child(4), .events-android-restart td:nth-child(4) { color: var(--danger, #c0392b); }
 .events-download { display: block; white-space: nowrap; }
+
+/* Sub-tabs inside Settings. One form spans the three panels. */
+.settings-subnav { display: flex; gap: 0.25rem; margin-bottom: 1rem; border-bottom: 1px solid var(--border); }
+.settings-subnav button { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 0.5rem 0.9rem; background: transparent; color: var(--fg); cursor: pointer; font: inherit; }
+.settings-subnav button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.settings-tab-panel[hidden] { display: none; }

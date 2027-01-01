@@ -82,6 +82,8 @@ const DEFAULTS = {
   // ADB too, wrong when the page goes through a name ADB cannot (a public domain behind a reverse
   // proxy, while ADB is only on the LAN/VPN address). Falls back to REDROID_FORGE_ADB_HOST.
   adbHost: null,
+  // Reverse proxies whose X-Forwarded-For says which computer opened the page (lib/clientAddress.js).
+  trustedProxies: [],
   // #58: legacy "loopback is admin" trust -- null until decided at startup (loopbackTrust.js).
   trustLoopback: null,
   // #59: legacy "any site may frame the UI" -- null until decided at startup (frameAncestors.js).

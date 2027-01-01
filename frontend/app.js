@@ -1942,6 +1942,40 @@ function buildLocalIpHelp(host) {
   return details;
 }
 
+// Which address to open the knock for: this computer's, when the server can tell and it is on the same
+// network as `host`; otherwise the last one used for that host in this browser.
+const knockSourceKey = (host) => `redroid-forge.knockSource.${host}`;
+async function proposeKnockSource(inst, host) {
+  const state = await api(`/instances/${inst.id}/adb-access?hostIp=${encodeURIComponent(host)}`);
+  let last = null;
+  try { last = localStorage.getItem(knockSourceKey(host)); } catch (e) { /* no storage */ }
+  return { state, ip: state.detectedSourceIp || last, detected: !!state.detectedSourceIp };
+}
+async function openKnock(inst, hostIp, sourceIp, minutes) {
+  const state = await api(`/instances/${inst.id}/adb-access`, { method: 'POST', body: JSON.stringify({ hostIp, sourceIp, minutes }) });
+  try { localStorage.setItem(knockSourceKey(hostIp), sourceIp); } catch (e) { /* no storage */ }
+  return state;
+}
+
+// Before handing an instance to the local scrcpy: open the knock for this computer if its address
+// needs one. false = the address is not known, and the panel is open to ask for it.
+const SCRCPY_KNOCK_MINUTES = 2;
+async function openAccessForScrcpy(inst) {
+  const gated = inst.knockRequiredHosts || [];
+  const target = adbHost();
+  // The links go to one address; a host name can be any of them.
+  const hosts = (inst.bindHosts || []).includes(target) ? gated.filter((h) => h === target) : gated;
+  const proposals = await Promise.all(hosts.map(async (host) => ({ host, ...(await proposeKnockSource(inst, host)) })));
+  const known = proposals.filter((p) => p.ip);
+  if (proposals.length && !known.length) {
+    openAdbAccessId = inst.id;
+    loadInstances({ silent: true });
+    return false;
+  }
+  await Promise.all(known.map((p) => openKnock(inst, p.host, p.ip, SCRCPY_KNOCK_MINUTES)));
+  return true;
+}
+
 // The actual "open access" controls (docs/ROADMAP.md Phase 9) -- which interfaces are gated at
 // all is decided in the Configure panel (rare, admin-y); this row is the frequent action of
 // actually opening one, one per `knockRequiredHosts` entry, same toggle pattern as
@@ -2019,19 +2053,26 @@ function buildAdbAccessEditRow(inst) {
         : t('instances.knock.stateClosed');
     };
 
-    api(`/instances/${inst.id}/adb-access?hostIp=${encodeURIComponent(host)}`)
-      .then((state) => renderState(state))
-      .catch(() => {});
+    const sourceLine = document.createElement('div');
+    sourceLine.className = 'muted';
+    ipInput.after(sourceLine);
+    const ready = proposeKnockSource(inst, host).then(({ state, ip, detected }) => {
+      renderState(state);
+      if (ip && !ipInput.value) ipInput.value = ip;
+      if (detected) sourceLine.textContent = t('instances.knock.sourceDetected');
+      else if (ip) sourceLine.textContent = t('instances.knock.sourceLast');
+      else if (state.undeclaredProxy) sourceLine.textContent = t('instances.knock.sourceProxy', { proxy: state.undeclaredProxy });
+    }).catch(() => {});
 
     openBtn.addEventListener('click', async () => {
       openBtn.disabled = true;
       try {
+        await ready;
+        const sourceIp = ipInput.value.trim();
+        if (!sourceIp) { stateLine.textContent = t('instances.knock.sourceNeeded'); return; }
         const minutes = Number(minutesInput.value) || 1;
         warnLine.style.display = minutes > 1 ? '' : 'none';
-        const body = { hostIp: host, minutes };
-        if (ipInput.value) body.sourceIp = ipInput.value;
-        const state = await api(`/instances/${inst.id}/adb-access`, { method: 'POST', body: JSON.stringify(body) });
-        renderState(state);
+        renderState(await openKnock(inst, host, sourceIp, minutes));
       } catch (err) {
         stateLine.textContent = err.message;
       } finally {
@@ -3529,6 +3570,7 @@ async function loadSettings() {
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
     $('#settings-adb-host').value = settings.adbHost || '';
     $('#settings-adb-port-end').value = settings.adbPortEnd || '';
+    $('#settings-trusted-proxies').value = (settings.trustedProxies || []).join(', ');
     loadHwencDaemonStatus();
   } catch (e) {
     alert(e.message);
@@ -3566,6 +3608,18 @@ async function checkAdbPortRangeLive() {
   $('#settings-adb-port-end').addEventListener('blur', checkAdbPortRangeLive);
 }
 
+// Settings sub-tabs: one form, three panels. Save sends every field, so switching drops no edit.
+function showSettingsTab(tab) {
+  $$('.settings-subnav button').forEach((b) => b.classList.toggle('active', b.dataset.settingsTab === tab));
+  $$('#settings-form .settings-tab-panel').forEach((p) => { p.hidden = p.dataset.settingsPanel !== tab; });
+}
+$$('.settings-subnav button').forEach((b) => b.addEventListener('click', () => showSettingsTab(b.dataset.settingsTab)));
+// A wrong value in a hidden panel would block Save with no message: show that panel.
+$('#settings-form').addEventListener('invalid', (ev) => {
+  const panel = ev.target.closest('.settings-tab-panel');
+  if (panel && panel.hidden) showSettingsTab(panel.dataset.settingsPanel);
+}, true);
+
 $('#settings-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const saved = $('#settings-saved');
@@ -3583,9 +3637,14 @@ $('#settings-form').addEventListener('submit', async (ev) => {
       if (chk.checked === heuristic) delete networkInterfaceOverrides[chk.dataset.iface];
       else networkInterfaceOverrides[chk.dataset.iface] = chk.checked;
     }
-    const appBindHosts = $$('#settings-app-bind-hosts-list input[type="checkbox"]')
-      .filter((chk) => chk.checked && chk.dataset.address !== '127.0.0.1')
-      .map((chk) => chk.dataset.address);
+    // Same reason: a saved address whose interface is absent right now (a VPN that is down) has no
+    // checkbox, and saving any setting would drop it.
+    const bindChecks = $$('#settings-app-bind-hosts-list input[type="checkbox"]');
+    const shown = new Set(bindChecks.map((chk) => chk.dataset.address));
+    const appBindHosts = [
+      ...bindChecks.filter((chk) => chk.checked && chk.dataset.address !== '127.0.0.1').map((chk) => chk.dataset.address),
+      ...(current.appBindHosts || []).filter((a) => a !== '127.0.0.1' && !shown.has(a)),
+    ];
     const vcpusVal = $('#settings-pool-max-vcpus').value;
     const memVal = $('#settings-pool-max-memory-mb').value;
     const adbStartVal = $('#settings-adb-port-start').value;
@@ -3602,6 +3661,7 @@ $('#settings-form').addEventListener('submit', async (ev) => {
         adbPortStart: adbStartVal ? Number(adbStartVal) : null,
         adbHost: $('#settings-adb-host').value.trim() || null,
         adbPortEnd: adbEndVal ? Number(adbEndVal) : null,
+        trustedProxies: $('#settings-trusted-proxies').value.split(/[\s,]+/).filter(Boolean),
       }),
     });
     fillBackupDirSelect(settings);
@@ -3611,6 +3671,7 @@ $('#settings-form').addEventListener('submit', async (ev) => {
     $('#settings-adb-port-start').value = settings.adbPortStart || '';
     $('#settings-adb-host').value = settings.adbHost || '';
     $('#settings-adb-port-end').value = settings.adbPortEnd || '';
+    $('#settings-trusted-proxies').value = (settings.trustedProxies || []).join(', ');
     networkInterfacesCache = null; // the new filter (if changed above) applies to this list too, and to the per-instance Configure panel next time it opens
     renderAppBindHostsList(settings.appBindHosts || [], await loadNetworkInterfacesCache());
     saved.hidden = false;
@@ -4557,6 +4618,7 @@ ScrcpyLauncher.init({
   dialogEl: $('#scrcpy-launcher-dialog'),
   changed: () => loadInstances({ silent: true }),
   adbHost,
+  openAccess: openAccessForScrcpy,
 });
 $('#btn-refresh-modules').addEventListener('click', loadModules);
 $('#btn-refresh-user-modules').addEventListener('click', loadUserModulesTab);

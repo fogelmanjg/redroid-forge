@@ -4,6 +4,7 @@ const binder = require('../lib/binder');
 const hwsimWifi = require('../lib/hwsimWifi');
 const preparedStarts = require('../lib/preparedStarts');
 const failedBootStart = require('../lib/failedBootStart');
+const { clientAddress, knockSource } = require('../lib/clientAddress');
 const externalStartWatcher = require('../lib/externalStartWatcher');
 const meminfoFix = require('../lib/meminfoFix');
 const cpuFix = require('../lib/cpuFix');
@@ -1113,12 +1114,9 @@ router.put('/:id/knock-hosts', async (req, res) => {
   }
 });
 
-// Current knock state for one guarded interface (closed, or open until when -- advisory only,
-// see fwknop.js's own comment on its in-memory openState), plus the request's own source IP so
-// the UI can pre-fill the "open access" control (ROADMAP Phase 9: the device browsing the UI
-// and the device that will run scrcpy are very often behind the same home NAT/public IP even
-// when they are not the same device). `req.ip` is the raw socket address -- a known future gap
-// if this app ever sits behind a reverse proxy (documented in ROADMAP, not fixed here).
+// Current knock state for one guarded interface (closed, or open until when -- advisory only, see
+// fwknop.js's own comment on its in-memory openState), plus the address of the computer browsing the
+// UI so it can pre-fill the "open access" control. null when it cannot be known (lib/clientAddress.js).
 router.get('/:id/adb-access', (req, res) => {
   const instance = store.get(req.params.id);
   if (!instance) return res.status(404).json({ error: 'Instancia no encontrada' });
@@ -1128,7 +1126,8 @@ router.get('/:id/adb-access', (req, res) => {
     if (!hostIp || !(instance.knockRequiredHosts || []).includes(hostIp)) {
       throw httpError(`This instance's interface ${JSON.stringify(hostIp)} does not require a knock`, 400);
     }
-    res.json({ ...fwknop.getState(hostIp, instance.adbPort), detectedSourceIp: req.ip });
+    const found = knockSource(req, hostIp, { trustedProxies: settings.get().trustedProxies });
+    res.json({ ...fwknop.getState(hostIp, instance.adbPort), detectedSourceIp: found.ip, undeclaredProxy: found.undeclaredProxy });
   } catch (e) {
     sendError(res, e);
   }
@@ -1149,7 +1148,9 @@ router.post('/:id/adb-access', async (req, res) => {
     if (!hostIp || !(instance.knockRequiredHosts || []).includes(hostIp)) {
       throw httpError(`This instance's interface ${JSON.stringify(hostIp)} does not require a knock`, 400);
     }
-    const resolvedSourceIp = sourceIp || req.ip;
+    // Through a proxy the connection is the proxy's: opening for that address would let nobody in.
+    const resolvedSourceIp = sourceIp || clientAddress(req, settings.get().trustedProxies).ip || (req.headers['x-forwarded-for'] ? null : req.ip);
+    if (!resolvedSourceIp) throw httpError('Cannot tell which address you will connect from: give it in "sourceIp"', 400);
     if (typeof resolvedSourceIp !== 'string' || !instanceParams.IP_SHAPE_RE.test(resolvedSourceIp)) {
       throw httpError('"sourceIp" must be a valid IP address', 400);
     }

@@ -32,10 +32,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 - **"Open access" is now a button on the instance's network line**, next to the addresses it opens, instead of
   being inside the ⚙ menu.
+- **"Open access" fills in your computer's address** when it can tell, or the last one you used. Behind a reverse
+  proxy on another computer, declare the proxy in Settings > Network > Trusted reverse proxies. Through a proxy that
+  is not declared, `POST /api/instances/:id/adb-access` without `sourceIp` is now an error: it used to open the port
+  for the proxy.
+- **📲 opens the access by itself** before launching scrcpy, and asks for the address if it does not know it.
+- **Settings is split in three tabs**: Network, Resources and Maintenance.
 
 ### Fixed
 
 - The address of an instance that publishes ADB without a knock is shown in red again: the color had no style.
+- Saving Settings while a VPN was down dropped the app's address on that VPN.
+- `@grpc/grpc-js` updated to 1.14.7 (security advisory, low severity).
 
 ## [1.7.0-rc.5] - 2026-12-31
 

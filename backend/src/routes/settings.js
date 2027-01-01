@@ -1,3 +1,4 @@
+const net = require('net');
 const express = require('express');
 const settings = require('../lib/settings');
 const permissions = require('../lib/permissions');
@@ -91,7 +92,7 @@ router.put('/', async (req, res) => {
   if (!permissions.canManageSettings(req.user)) return res.status(403).json({ error: 'Admin only' });
   const {
     backupDir, networkInterfaceOverrides, appBindHosts, operatorPoolMaxVcpus, operatorPoolMaxMemoryMb, encodeBackend,
-    adbPortStart, adbPortEnd, adbHost, backupKeepPerInstance, videoSessionMemoryMb,
+    adbPortStart, adbPortEnd, adbHost, backupKeepPerInstance, videoSessionMemoryMb, trustedProxies,
   } = req.body || {};
   if (videoSessionMemoryMb !== undefined && !(Number.isInteger(videoSessionMemoryMb) && videoSessionMemoryMb >= 0 && videoSessionMemoryMb <= 4096)) {
     return res.status(400).json({ error: 'videoSessionMemoryMb must be an integer from 0 (off) to 4096' });
@@ -102,6 +103,10 @@ router.put('/', async (req, res) => {
   if (adbHost !== undefined && adbHost !== null && adbHost !== ''
     && (typeof adbHost !== 'string' || !ADB_HOST_RE.test(adbHost.trim()))) {
     return res.status(400).json({ error: 'adbHost must be a host name or an IP address (no port, no scheme), or empty' });
+  }
+  if (trustedProxies !== undefined
+    && !(Array.isArray(trustedProxies) && trustedProxies.length <= 20 && trustedProxies.every((p) => typeof p === 'string' && net.isIP(p)))) {
+    return res.status(400).json({ error: 'trustedProxies must be a list of IP addresses' });
   }
   if (backupDir !== undefined && !settings.isAllowedBackupDir(backupDir)) {
     // #72: only a folder the forge owns or one fixed outside the UI (REDROID_FORGE_BACKUP_DIRS).
@@ -175,6 +180,7 @@ router.put('/', async (req, res) => {
   if (adbPortStart !== undefined) patch.adbPortStart = adbPortStart === '' ? null : adbPortStart;
   if (adbPortEnd !== undefined) patch.adbPortEnd = adbPortEnd === '' ? null : adbPortEnd;
   if (adbHost !== undefined) patch.adbHost = adbHost ? adbHost.trim() : null;
+  if (trustedProxies !== undefined) patch.trustedProxies = [...new Set(trustedProxies)];
   if (backupKeepPerInstance !== undefined) patch.backupKeepPerInstance = backupKeepPerInstance;
   const beforeVideoMemory = settings.get().videoSessionMemoryMb;
   if (videoSessionMemoryMb !== undefined) patch.videoSessionMemoryMb = videoSessionMemoryMb;
