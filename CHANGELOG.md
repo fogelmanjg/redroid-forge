@@ -28,6 +28,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versio
 
 ## [Unreleased]
 
+## [1.7.0-rc.6] - 2026-12-31
+
 ### Changed
 
 - **"Open access" is now a button on the instance's network line**, next to the addresses it opens, instead of
